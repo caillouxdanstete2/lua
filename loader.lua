@@ -113,11 +113,16 @@ local function replaceAllPlain(code, needle, replacement)
     return code, count
 end
 
--- Patch tag display [RISK] (red) / [DYNASTY] (violet) / [SEED] (green)
+-- Patch tag display [RISK] (red) / [DYNASTY] (violet) / [SEED] (green) and
+-- the optional per-row name tint. A row may set item.nameColor = {r,g,b}
+-- (0..1); only its label takes that colour. Every row without it keeps
+-- Menu.Colors.TextWhite exactly as before, and the [RISK]/[DYNASTY]/[SEED]
+-- tags keep their own fixed colours. The Online player list sets nameColor on
+-- staff rows so the pseudo reads in the same alert red as the staff marker.
 LibraryCode = string.gsub(
     LibraryCode,
     'Menu%.DrawText%(textX, textY, item%.name, 19, Menu%.Colors%.TextWhite%.r / 255%.0, Menu%.Colors%.TextWhite%.g / 255%.0, Menu%.Colors%.TextWhite%.b / 255%.0, 1%.0%)',
-    'Menu.DrawText(textX, textY, item.name, 19, Menu.Colors.TextWhite.r / 255.0, Menu.Colors.TextWhite.g / 255.0, Menu.Colors.TextWhite.b / 255.0, 1.0); if (item.risk or item.dynasty or item.seed) and Susano and Susano.GetTextWidth then local _sc = 19 * (Menu.Scale or 1.0); local _ox = Susano.GetTextWidth(item.name, _sc); if item.risk then Menu.DrawText(textX + _ox, textY, "  [RISK]", 19, 1.0, 0.15, 0.15, 1.0); _ox = _ox + Susano.GetTextWidth("  [RISK]", _sc) end; if item.dynasty then Menu.DrawText(textX + _ox, textY, "  [DYNASTY]", 19, 0.6, 0.2, 1.0, 1.0); _ox = _ox + Susano.GetTextWidth("  [DYNASTY]", _sc) end; if item.seed then Menu.DrawText(textX + _ox, textY, "  [SEED]", 19, 0.35, 0.75, 0.42, 1.0) end end'
+    'Menu.DrawText(textX, textY, item.name, 19, (item.nameColor and item.nameColor.r) or Menu.Colors.TextWhite.r / 255.0, (item.nameColor and item.nameColor.g) or Menu.Colors.TextWhite.g / 255.0, (item.nameColor and item.nameColor.b) or Menu.Colors.TextWhite.b / 255.0, 1.0); if (item.risk or item.dynasty or item.seed) and Susano and Susano.GetTextWidth then local _sc = 19 * (Menu.Scale or 1.0); local _ox = Susano.GetTextWidth(item.name, _sc); if item.risk then Menu.DrawText(textX + _ox, textY, "  [RISK]", 19, 1.0, 0.15, 0.15, 1.0); _ox = _ox + Susano.GetTextWidth("  [RISK]", _sc) end; if item.dynasty then Menu.DrawText(textX + _ox, textY, "  [DYNASTY]", 19, 0.6, 0.2, 1.0, 1.0); _ox = _ox + Susano.GetTextWidth("  [DYNASTY]", _sc) end; if item.seed then Menu.DrawText(textX + _ox, textY, "  [SEED]", 19, 0.35, 0.75, 0.42, 1.0) end end'
 )
 
 -- ============================================
@@ -6595,6 +6600,14 @@ function Menu.__vgdIdentityIsModerator(identity)
         or group:find("super", 1, true) ~= nil
 end
 
+-- Staff rows tint their pseudo with the alert text red already used by the
+-- dossier Group row, in the same red family as the staff marker. The table
+-- lives on Menu so the list rebuild, which runs every frame, does not allocate
+-- a colour table per row. The name tint itself is applied by the library patch
+-- above through item.nameColor.
+Menu.__vgdStaffRowColor = Menu.__vgdStaffRowColor
+    or { r = 0.94, g = 0.38, b = 0.34 }
+
 -- Vehicle badge state for the Online list. A row is a driver when its ped
 -- owns the driver seat; every other occupant is a passenger. The seat read is
 -- a plain native query, no event and no state write.
@@ -6733,11 +6746,13 @@ local function UpdatePlayerList()
                     -- Online row label: "ID - Name" plus the replicated radio
                     -- channel, truncated to the width left by the status badges
                     -- and the toggle. The identity reader is passive and cached;
-                    -- the row builder only reads its result.
+                    -- the row builder only reads its result. A staff row also
+                    -- carries nameColor so the library paints its pseudo red.
                     local function playerRowLabel(playerId, playerName, identity, statusCount)
                         local label = tostring(playerId) .. " - " .. tostring(playerName)
-                        if type(identity) == "table" and identity.radio and identity.radio ~= "-" then
-                            label = label .. " | Radio " .. tostring(identity.radio)
+                        local radio = type(identity) == "table" and identity.radio or nil
+                        if radio ~= nil and radio ~= "" and radio ~= "-" then
+                            label = label .. " | Radio " .. tostring(radio)
                         end
                         local sp = type(Menu.GetScaledPosition) == "function" and Menu.GetScaledPosition() or nil
                         local menuWidth = (sp and tonumber(sp.width)) or (360 * (Menu.Scale or 1.0))
@@ -6835,6 +6850,7 @@ local function UpdatePlayerList()
                         playerDead = selfDead,
                         playerModerator = selfModerator,
                         playerInApartment = selfInApartment,
+                        nameColor = selfModerator and Menu.__vgdStaffRowColor or nil,
                     }
                     selfToggle.onClick = function(value)
                         togglePlayerSelection(selfToggle.playerId)
@@ -6860,6 +6876,7 @@ local function UpdatePlayerList()
                             playerDead = playerData.dead,
                             playerModerator = moderator,
                             playerInApartment = playerData.inApartment,
+                            nameColor = moderator and Menu.__vgdStaffRowColor or nil,
                         }
                         playerToggle.onClick = function(value)
                             togglePlayerSelection(playerToggle.playerId)
@@ -37234,9 +37251,11 @@ local TP = (function(O,Menu)
 --
 -- Identity fields (Character / Phone / Radio / Job / Group) are framework data.
 -- A client only sees them when the server replicates them through a state bag
--- (QBox and most modern frameworks do). When a field is not replicated the
--- card shows "-", exactly like the reference card's empty Character value. The
--- reader never writes the bag and never asks the server for anything.
+-- (QBox and most modern frameworks do). Character, Job and Group keep the
+-- reference card's "-" when the server replicates nothing; Phone and Radio
+-- leave the value column empty instead, because a fabricated default would
+-- read as a number the card never received. The reader never writes the bag
+-- and never asks the server for anything.
 --
 -- Health and armour use the same vertical micro-gauge as the reference: a
 -- filled tick directly after the icon, before the label. Every value is
@@ -37255,6 +37274,10 @@ local LABEL_R, LABEL_G, LABEL_B = 0.720, 0.740, 0.780
 local VALUE_R, VALUE_G, VALUE_B = 1.000, 1.000, 1.000
 local HEAD_R, HEAD_G, HEAD_B = 0.970, 0.975, 0.985
 local ID_R, ID_G, ID_B = 0.560, 0.580, 0.610
+-- Staff tint: the same alert red the staff marker and the Group value use,
+-- lifted just enough to stay legible as text on the anthracite body. The
+-- dossier pseudo and the Group row share it so both staff cues read as one.
+local STAFF_R, STAFF_G, STAFF_B = 0.940, 0.380, 0.340
 local ICON_R, ICON_G, ICON_B = 0.470, 0.620, 0.830
 local TRACK_R, TRACK_G, TRACK_B = 0.155, 0.165, 0.180
 local HEALTH_R, HEALTH_G, HEALTH_B = 0.380, 0.760, 0.900
@@ -39021,10 +39044,13 @@ function Menu.DrawPlayerInfoPanel()
         local maxValueWidth = effectiveRight - (labelX + labelWidth + 10 * scale)
         if maxValueWidth < 0 then maxValueWidth = 0 end
         local shownValue = fitText(value, maxValueWidth, FONT_ROW, scale)
-        local valueWidth = textWidth(shownValue, FONT_ROW, scale)
-
-        text(effectiveRight - valueWidth, textY, shownValue, FONT_ROW,
-            valueR or VALUE_R, valueG or VALUE_G, valueB or VALUE_B, 1.0)
+        -- An empty value draws nothing at all: optional fields such as Phone
+        -- and Radio stay blank instead of printing a default dash.
+        if shownValue ~= "" then
+            local valueWidth = textWidth(shownValue, FONT_ROW, scale)
+            text(effectiveRight - valueWidth, textY, shownValue, FONT_ROW,
+                valueR or VALUE_R, valueG or VALUE_G, valueB or VALUE_B, 1.0)
+        end
 
         if gauge then
             -- Vertical micro-gauge: a five-pixel track next to the icon,
@@ -39045,7 +39071,8 @@ function Menu.DrawPlayerInfoPanel()
 
     -- Header: player name on the left, staff marker, server id on the right.
     -- Identity is read before the header so the staff marker reserves its slot
-    -- in the name truncation. The read is passive and cached.
+    -- in the name truncation. The read is passive and cached. A staff pseudo
+    -- takes the alert text red so the name and the marker read together.
     local identity = resolveIdentity(info.localId, info.ped, info.serverId)
     local isStaff = identity.isStaff == true
 
@@ -39059,9 +39086,14 @@ function Menu.DrawPlayerInfoPanel()
     if nameMax < 0 then nameMax = innerWidth end
     local shownName = fitText(name, nameMax, FONT_HEADER, scale)
 
+    local headerR, headerG, headerB = HEAD_R, HEAD_G, HEAD_B
+    if isStaff then
+        headerR, headerG, headerB = STAFF_R, STAFF_G, STAFF_B
+    end
+
     local headerCenter = cy + headerHeight * 0.5
     text(cx, centeredTextY(headerCenter, FONT_HEADER, scale), shownName,
-        FONT_HEADER, HEAD_R, HEAD_G, HEAD_B, 1.0)
+        FONT_HEADER, headerR, headerG, headerB, 1.0)
     if isStaff then
         local shownWidth = textWidth(shownName, FONT_HEADER, scale)
         drawStaffBadge(cx + shownWidth + staffGap,
@@ -39074,11 +39106,17 @@ function Menu.DrawPlayerInfoPanel()
     sectionGap()
 
     -- Section 1: identity. All five values come from the passive state-bag
-    -- reader; missing fields fall back to "-" and never trigger a request.
+    -- reader and never trigger a request. Character, Job and Group fall back
+    -- to "-"; Phone and Radio stay empty when the server replicates neither,
+    -- so the card never prints a number the client did not receive.
+    local function optionalIdentityValue(value)
+        if value == nil or value == "" or value == "-" then return "" end
+        return tostring(value)
+    end
     local identityData = {
         { icon = "character", label = "Character", value = identity.character },
-        { icon = "phone",     label = "Phone",     value = identity.phone },
-        { icon = "radio",     label = "Radio",     value = identity.radio },
+        { icon = "phone",     label = "Phone",     value = optionalIdentityValue(identity.phone) },
+        { icon = "radio",     label = "Radio",     value = optionalIdentityValue(identity.radio) },
         { icon = "job",       label = "Job",       value = identity.job },
         { icon = "group",     label = "Group",     value = identity.group },
     }
@@ -39089,7 +39127,7 @@ function Menu.DrawPlayerInfoPanel()
         if row.icon == "group" then
             rowIconSize = (ICON_SIZE + 4) * scale
             if isStaff then
-                valueR, valueG, valueB = 0.94, 0.38, 0.34
+                valueR, valueG, valueB = STAFF_R, STAFF_G, STAFF_B
             end
         end
         drawRow(cy + (index - 0.5) * rowHeight, row.icon, row.label,
@@ -46506,7 +46544,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-11-28-r132"
+local MENU_REV = "2026-11-29-r133"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
