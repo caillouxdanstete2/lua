@@ -3391,7 +3391,7 @@ Menu.Categories = {
         }},
         { name = "Servers", items = {
             { name = "", isSeparator = true, separatorText = "Dynasty" },
-            { name = "Staff Mode", type = "toggle", value = false, dynasty = true },
+            { name = "Staff Mode", type = "action", dynasty = true },
             { name = "Disable Weapon Damage", type = "toggle", value = false, dynasty = true },
             { name = "Revive", type = "action", dynasty = true },
             { name = "", isSeparator = true, separatorText = "Seed" },
@@ -6600,13 +6600,14 @@ function Menu.__vgdIdentityIsModerator(identity)
         or group:find("super", 1, true) ~= nil
 end
 
--- Staff rows tint their pseudo with the alert text red already used by the
--- dossier Group row, in the same red family as the staff marker. The table
--- lives on Menu so the list rebuild, which runs every frame, does not allocate
--- a colour table per row. The name tint itself is applied by the library patch
--- above through item.nameColor.
+-- Staff rows tint their pseudo with the staff red already used by the dossier
+-- header, Group row and staff marker. It is a saturated red, not the old
+-- coral: on the anthracite body the name has to read as an alert, not as a
+-- warm tint. The table lives on Menu so the list rebuild, which runs every
+-- frame, does not allocate a colour table per row. The name tint itself is
+-- applied by the library patch above through item.nameColor.
 Menu.__vgdStaffRowColor = Menu.__vgdStaffRowColor
-    or { r = 0.94, g = 0.38, b = 0.34 }
+    or { r = 1.00, g = 0.22, b = 0.19 }
 
 -- Vehicle badge state for the Online list. A row is a driver when its ped
 -- owns the driver seat; every other occupant is a passenger. The seat read is
@@ -18667,12 +18668,25 @@ do
 end
 
 
+    -- Staff Mode is an action button, not a toggle: one click arms the
+    -- shoot-to-select loop and a second click disarms it. The label turns
+    -- green while armed so the state stays visible without a switch control.
     Actions.staffModeItem = FindItem("Visual", "Servers", "Staff Mode")
     if Actions.staffModeItem then
-        Actions.staffModeItem.onClick = function(value)
-            Menu.StaffModeEnabled = value
-            if value then
-                CreateThread(function()
+        local staffModeRow = Actions.staffModeItem
+        local staffModeColor = { r = 0.35, g = 0.75, b = 0.42 }
+        staffModeRow.onClick = function()
+            if Menu.StaffModeEnabled then
+                Menu.StaffModeEnabled = false
+                staffModeRow.nameColor = nil
+                return
+            end
+            Menu.StaffModeEnabled = true
+            staffModeRow.nameColor = staffModeColor
+            if staffModeRow.threadActive then return end
+            staffModeRow.threadActive = true
+            CreateThread(function()
+                local ok, err = pcall(function()
                     while Menu.StaffModeEnabled do
                         Wait(0)
                         if IsPedShooting(PlayerPedId()) or IsControlJustPressed(0, 24) then
@@ -18746,7 +18760,13 @@ end
                         end
                     end
                 end)
-            end
+                staffModeRow.threadActive = false
+                if not ok then
+                    Menu.StaffModeEnabled = false
+                    staffModeRow.nameColor = nil
+                    print("[Menu] staff mode loop error: " .. tostring(err))
+                end
+            end)
         end
     end
 
@@ -19229,6 +19249,9 @@ end
                                             -- Config loaded successfully
                                             if type(Menu.__vgdAcEventSync) == "function" then
                                                 Menu.__vgdAcEventSync()
+                                            end
+                                            if type(Menu.__vgdBypassProfileSync) == "function" then
+                                                Menu.__vgdBypassProfileSync()
                                             end
                                         else
                                             print("ApplyConfig error: " .. tostring(applyErr))
@@ -20338,6 +20361,120 @@ local function SpawnGate()
 end
 
 --------------------------------------------------------------------------------
+-- SERVER PROFILE / WAVE SHIELD PROP ROUTE
+--------------------------------------------------------------------------------
+
+-- The Bypass tab owns the session profile. "waveshield" routes prop creation
+-- through the guard's own whitelist event; every other profile keeps the
+-- direct network path. One string on Menu is the whole contract, so the Seed
+-- module and the VANGUARD installer cannot drift into two profile states.
+local function ActiveProfile()
+    if type(Menu) ~= "table" then return nil end
+    local key = Menu.BypassProfile
+    if type(key) ~= "string" or key == "" then return nil end
+    return key
+end
+
+local function WaveShieldRoute()
+    return ActiveProfile() == "waveshield"
+end
+
+local function MenuHelper(name)
+    if type(Menu) ~= "table" then return nil end
+    local fn = Menu[name]
+    if type(fn) ~= "function" then return nil end
+    return fn
+end
+
+local function WsObjectPolicy(hash)
+    local fn = MenuHelper("__vgd_wsObjectPolicy")
+    if not fn then return nil end
+    local ok, policy = pcall(fn, hash)
+    if not ok or type(policy) ~= "string" then return nil end
+    return policy
+end
+
+local function WsWhitelist(hash)
+    local fn = MenuHelper("__vgd_wsWhitelist")
+    if not fn then return false, "helper" end
+    local ok, allowed, why = pcall(fn, hash)
+    if not ok then return false, tostring(allowed) end
+    return allowed == true, why
+end
+
+local function WsCooldownMs()
+    local fn = MenuHelper("__vgd_wsCooldownMs")
+    if not fn then return 0 end
+    local ok, ms = pcall(fn)
+    if not ok or type(ms) ~= "number" or ms < 0 then return 0 end
+    return ms
+end
+
+-- One guard-facing spawn at a time. The limiter counts every objectCreating
+-- in a rolling window, so both a whitelist round-trip and a direct create
+-- must be spaced by the guard's own cooldown, not a guessed constant.
+local wsRouteBusy = false
+local wsLastRouteAt = 0
+
+local function WsRouteGate(fn)
+    while wsRouteBusy do Citizen.Wait(25) end
+    wsRouteBusy = true
+
+    local ok, a, b = pcall(function()
+        local cooldown = WsCooldownMs()
+        if cooldown > 0 then
+            local wait = (wsLastRouteAt + cooldown) - GetGameTimer()
+            if wait > 0 then Citizen.Wait(wait) end
+        end
+        wsLastRouteAt = GetGameTimer()
+        return fn()
+    end)
+
+    wsRouteBusy = false
+    if not ok then return false, tostring(a) end
+    return true, a, b
+end
+
+-- One decision point for every prop that goes through the WaveShield profile.
+-- Returns ok, whitelisted, reason. `reason` is "blocked" for a policy refusal,
+-- the wrapper's mode on success ("plain"/"v4"/"allowed"), or the failure mode.
+local function PrepareWsProp(hash, model, route)
+    if route == nil then route = WaveShieldRoute() end
+    if not route then return true, false, "direct" end
+
+    local policy = WsObjectPolicy(hash)
+    if policy == "blocked" then return false, false, "blocked" end
+
+    local callOk, allowed, why = WsRouteGate(function()
+        if policy == "allowed" then return true, "allowed" end
+        return WsWhitelist(hash)
+    end)
+    if not callOk then return false, false, tostring(allowed) end
+    if allowed ~= true then return false, false, tostring(why or allowed) end
+    return true, (why == "plain" or why == "v4"), why
+end
+
+local function WsFailureText(model, reason)
+    if reason == "blocked" then
+        return ("WaveShield blocks %s"):format(model)
+    end
+    return ("WaveShield whitelist failed for %s (%s)"):format(
+        model, tostring(reason or "route"))
+end
+
+-- A burst (effect rain, multi-target spawn) must not paint the same refusal
+-- eight times. One line per model/reason pair per four seconds is enough for
+-- the operator; a different failure on the same model still gets through.
+local wsFailureAt = {}
+local function WsNotifyFailure(model, reason)
+    local now = GetGameTimer()
+    local key = tostring(model) .. "\0" .. tostring(reason)
+    if (wsFailureAt[key] or 0) + 4000 > now then return end
+    wsFailureAt[key] = now
+    Notify(WsFailureText(model, reason), C.red)
+end
+
+--------------------------------------------------------------------------------
 -- SHARED CONTEXT
 --------------------------------------------------------------------------------
 
@@ -20831,9 +20968,20 @@ local function TrimSpawned()
     end
 end
 
-local function SpawnProp(entry, extra, targetPed, targetName, attachToTarget)
+-- Assigned in the target-selection section below; declared here so the prop
+-- spawner can re-resolve a target after the guard round-trip.
+local ResolveTargetPed
+
+local function SpawnProp(entry, extra, target, attachToTarget)
     local model = entry.model
     local world = entry.world == true
+
+    if type(target) == "number" then target = { ped = target } end
+
+    -- Pin the route at click time. The menu can be moved to another profile
+    -- while this thread is queued; the spawn must stay on the route the
+    -- operator chose when he pressed the row.
+    local wsRoute = WaveShieldRoute()
 
     Citizen.CreateThread(function()
         -- Randomised start: when a burst is sent to several players, the
@@ -20841,13 +20989,50 @@ local function SpawnProp(entry, extra, targetPed, targetName, attachToTarget)
         Citizen.Wait(math.random(20, 160))
 
         local hash = GetHashKey(model)
+
+        -- Policy first: a blacklisted model must not even be streamed. The
+        -- whitelist round-trip then runs with the model already resident, so
+        -- the ack and the network create are one tick apart instead of one
+        -- model load apart.
+        if wsRoute and WsObjectPolicy(hash) == "blocked" then
+            WsNotifyFailure(model, "blocked")
+            return
+        end
+
         local loaded, reason = LoadModel(hash, model)
         if not loaded then
             Notify(reason, C.red)
             return
         end
 
+        -- WaveShield profile: the guard's object policy is read before any
+        -- network create. A blocked model is refused here, not sent and
+        -- canceled, because a canceled entityCreating is itself a report.
+        local wsOk, whitelisted, wsReason = PrepareWsProp(hash, model, wsRoute)
+        if not wsOk then
+            SetModelAsNoLongerNeeded(hash)
+            WsNotifyFailure(model, wsReason)
+            return
+        end
+
+        -- Re-resolve after the guard round-trip: the target can respawn or
+        -- stream out while the whitelist request is in flight. A selection
+        -- that no longer resolves is a failure, never a silent spawn on the
+        -- operator.
         local localPed = PlayerPedId()
+        local targetPed = target and target.ped or nil
+        local targetName = target and target.name or nil
+        if target and target.serverId then
+            local resolved = ResolveTargetPed(target.serverId)
+            if resolved then
+                targetPed = resolved
+            else
+                Notify("Target ped is gone", C.red)
+                SetModelAsNoLongerNeeded(hash)
+                return
+            end
+        end
+
         local remote = targetPed ~= nil and targetPed ~= 0 and targetPed ~= localPed
         local ped = remote and targetPed or localPed
         local who = remote and (targetName or "player") or nil
@@ -20873,7 +21058,7 @@ local function SpawnProp(entry, extra, targetPed, targetName, attachToTarget)
         local heading = GetEntityHeading(inVehicle and vehicle or ped)
         local pitch = 0.0
         local roll = 0.0
-        local target
+        local spawnPos
 
         if world or inVehicle then
             local base = inVehicle and vehicle or ped
@@ -20899,16 +21084,16 @@ local function SpawnProp(entry, extra, targetPed, targetName, attachToTarget)
                     pos.z)
             end
 
-            target = vector3(pos.x, pos.y, pos.z)
+            spawnPos = vector3(pos.x, pos.y, pos.z)
         else
             pitch = GetEntityPitch(ped)
             roll = GetEntityRoll(ped)
-            target = GetOffsetFromEntityInWorldCoords(ped, 0.0, 3.0 + (extra or 0.0), 0.0)
+            spawnPos = GetOffsetFromEntityInWorldCoords(ped, 0.0, 3.0 + (extra or 0.0), 0.0)
         end
 
         -- isNetwork = true, netMissionEntity = true: the object is replicated
         -- to every player in scope, not just this client.
-        local obj = CreateObject(hash, target.x, target.y, target.z, true, true, false)
+        local obj = CreateObject(hash, spawnPos.x, spawnPos.y, spawnPos.z, true, true, false)
         if not obj or obj == 0 then
             Notify(("CreateObject failed: %s"):format(model), C.red)
             SetModelAsNoLongerNeeded(hash)
@@ -20967,7 +21152,8 @@ local function SpawnProp(entry, extra, targetPed, targetName, attachToTarget)
             suffix = ""
         end
 
-        Notify(("Spawned %s%s (net %d)"):format(model, suffix, netId), C.green)
+        local route = whitelisted and ", ws" or ""
+        Notify(("Spawned %s%s (net %d%s)"):format(model, suffix, netId, route), C.green)
         SetModelAsNoLongerNeeded(hash)
     end)
 end
@@ -21021,6 +21207,42 @@ local function SelectedServerIds()
     return ids
 end
 
+-- Resolve one server id to a live ped. Used by the selection resolver and by
+-- the WaveShield spawn path, which re-resolves after the guard round-trip so a
+-- respawn during the whitelist wait cannot land the prop on a stale handle.
+ResolveTargetPed = function(serverId)
+    local localPed = PlayerPedId()
+    local myServerId = tonumber(GetPlayerServerId(PlayerId())) or -1
+
+    if serverId == myServerId then
+        if localPed and localPed ~= 0 and DoesEntityExist(localPed) then
+            return localPed
+        end
+        return nil
+    end
+
+    local okPlayer, player = pcall(GetPlayerFromServerId, serverId)
+    if not okPlayer or type(player) ~= "number" or player < 0 then
+        return nil
+    end
+
+    if player == PlayerId() then
+        -- A server-id read can fail independently of the player index; treat
+        -- the resolved local index as self anyway.
+        if localPed and localPed ~= 0 and DoesEntityExist(localPed) then
+            return localPed
+        end
+        return nil
+    end
+
+    local okPed, value = pcall(GetPlayerPed, player)
+    if okPed and type(value) == "number" and value ~= 0
+        and value ~= localPed and DoesEntityExist(value) then
+        return value
+    end
+    return nil
+end
+
 -- Resolve every selected server id to a streamed ped. `missing` counts the
 -- selected ids that are gone or outside streaming range, so the caller can
 -- say so instead of silently skipping them.
@@ -21030,48 +21252,28 @@ local function ResolveSelectedTargets()
     if #ids == 0 then return targets, missing end
 
     local localPed = PlayerPedId()
-    local myServerId = tonumber(GetPlayerServerId(PlayerId())) or -1
 
     for i = 1, #ids do
         local serverId = ids[i]
-        local ped, name = nil, nil
+        local ped = ResolveTargetPed(serverId)
 
-        if serverId == myServerId then
-            if localPed and localPed ~= 0 and DoesEntityExist(localPed) then
-                ped = localPed
+        if ped then
+            local name = nil
+            if ped == localPed then
                 local okName, value = pcall(GetPlayerName, PlayerId())
                 name = (okName and type(value) == "string" and #value > 0)
                     and value or "you"
-            end
-        else
-            local okPlayer, player = pcall(GetPlayerFromServerId, serverId)
-            if okPlayer and type(player) == "number" and player >= 0 then
-                if player == PlayerId() then
-                    -- A server-id read can fail independently of the player
-                    -- index; treat the resolved local index as self anyway.
-                    if localPed and localPed ~= 0 and DoesEntityExist(localPed) then
-                        ped = localPed
-                        local okName, value = pcall(GetPlayerName, PlayerId())
-                        name = (okName and type(value) == "string" and #value > 0)
-                            and value or "you"
-                    end
+            else
+                local okPlayer, player = pcall(GetPlayerFromServerId, serverId)
+                local okName, playerName = pcall(GetPlayerName, player)
+                if okPlayer and okName and type(playerName) == "string"
+                    and #playerName > 0 then
+                    name = playerName
                 else
-                    local okPed, value = pcall(GetPlayerPed, player)
-                    if okPed and type(value) == "number" and value ~= 0
-                        and value ~= localPed and DoesEntityExist(value) then
-                        ped = value
-                        local okName, playerName = pcall(GetPlayerName, player)
-                        if okName and type(playerName) == "string" and #playerName > 0 then
-                            name = playerName
-                        else
-                            name = "player " .. tostring(serverId)
-                        end
-                    end
+                    name = "player " .. tostring(serverId)
                 end
             end
-        end
 
-        if ped then
             targets[#targets + 1] = {
                 serverId = serverId,
                 ped = ped,
@@ -21106,7 +21308,7 @@ local function SpawnOnTargets(entry)
 
     for i = 1, #targets do
         local target = targets[i]
-        SpawnProp(entry, entry.extra, target.ped, target.name, S.attachTarget)
+        SpawnProp(entry, entry.extra, target, S.attachTarget)
     end
 
     if missing > 0 then
@@ -21228,6 +21430,26 @@ local function SelectionStatusText()
     return text
 end
 
+-- Live route row for the Props tab. It mirrors the Bypass tab's server
+-- profile: the operator sees whether the next prop uses the direct network
+-- path or the WaveShield whitelist before clicking a spawn row.
+local profileStatus = {
+    name = "Prop route: Direct",
+}
+
+local function ProfileStatusText()
+    if WaveShieldRoute() then
+        return "Prop route: WaveShield (guard whitelist)"
+    end
+    return "Prop route: Direct"
+end
+
+-- Called by the Bypass profile switch so the route row flips on the same
+-- click instead of waiting for the one-second poll.
+Menu.__vgdRefreshPropRoute = function()
+    profileStatus.name = ProfileStatusText()
+end
+
 local function SpawnPropOnTargets(entry)
     if not SpawnGate() then
         Notify("Spawning too fast - throttled", C.grey)
@@ -21275,9 +21497,22 @@ end
 -- props, but no attachment: the physics does the show.
 local function FxProp(model, x, y, z, heading, freeze)
     local hash = GetHashKey(model)
-    local loaded = LoadModel(hash, model)
+    local wsRoute = WaveShieldRoute()
 
+    if wsRoute and WsObjectPolicy(hash) == "blocked" then
+        WsNotifyFailure(model, "blocked")
+        return 0
+    end
+
+    local loaded = LoadModel(hash, model)
     if not loaded then return 0 end
+
+    local wsOk, _, wsReason = PrepareWsProp(hash, model, wsRoute)
+    if not wsOk then
+        SetModelAsNoLongerNeeded(hash)
+        WsNotifyFailure(model, wsReason)
+        return 0
+    end
 
     local obj = CreateObject(hash, x, y, z, true, true, false)
     if not obj or obj == 0 then
@@ -21600,6 +21835,32 @@ for i = 1, #PROP_LIST do
     end)
 end
 
+-- Framework drop -------------------------------------------------------------
+--
+-- ox_lib already exposes a replicated state channel that spawns and owns the
+-- prop. Handing the spawn to the framework removes the local CreateObject
+-- fingerprint: the entity belongs to ox_lib, not to this script. The drop is
+-- local (player position), not on the Player List selection.
+
+local frameworkActions = {
+    Sep("Framework drop"),
+    Action("Spawn Prop (ox_lib)", function()
+        local plyState = LocalPlayer and LocalPlayer.state
+        if plyState and plyState.set then
+            local props = {{
+                model     = "xm3_prop_xm3_box_wood03a",
+                coords    = GetEntityCoords(PlayerPedId()),
+                rot       = vector3(0.0, 0.0, GetEntityHeading(PlayerPedId())),
+                collision = false
+            }}
+            plyState:set('lib:progressProps', props, true)
+            Notify("Prop drop sent (ox_lib)", C.green)
+        else
+            Notify("ox_lib state unavailable", C.red)
+        end
+    end),
+}
+
 -- Player Props ---------------------------------------------------------------
 
 local effectActions = {
@@ -21617,10 +21878,13 @@ local function BuildPlayerItems()
     local items = {
         Sep("Target: Online > Player List"),
         selectionStatus,
+        Sep("Route"),
+        profileStatus,
         Sep("Spawn on target"),
     }
 
     for i = 1, #propActions do items[#items + 1] = propActions[i] end
+    for i = 1, #frameworkActions do items[#items + 1] = frameworkActions[i] end
     for i = 1, #effectActions do items[#items + 1] = effectActions[i] end
 
     return items
@@ -21800,6 +22064,7 @@ Citizen.CreateThread(function()
     Citizen.Wait(1000)
     while true do
         selectionStatus.name = SelectionStatusText()
+        profileStatus.name = ProfileStatusText()
         Citizen.Wait(1000)
     end
 end)
@@ -21850,6 +22115,7 @@ end)
 
 -- Nothing is armed until the Seed entry is clicked in Exploit > Bypass.
 selectionStatus.name = SelectionStatusText()
+profileStatus.name = ProfileStatusText()
 
 Log("INFO", "loaded - props + effects, seed entry in Bypass, keys untouched")
 Log("INFO", "seed=%s", tostring(S.hooks))
@@ -24079,19 +24345,19 @@ V.profiles = {
     electron = profile {
         label = "Electron AC", confidence = "inferred",
         vector = "author metadata, own event family, client detection",
-        technique = "ghost entities, read repair, no event touched",
+        technique = "ghost entities, read repair; an explicit apply fires Electron's own bypass event only after the vendor is detected and the resource is started",
         hooks = { quiet = true, ghost = true, stealth = true },
         keys = "any", events = "never block",
-        residual = "no source available; tier 0-1 only",
+        residual = "no source available; the bypass event is the guard's own family and is a no-op on a build that does not register it; tier 0-1 surface otherwise",
     },
 
     eagle = profile {
         label = "Eagle AC", confidence = "inferred",
         vector = "resource EC_AC, wide event family, entity and spawn checks",
-        technique = "ghost entities, local-only vehicles, read repair",
+        technique = "ghost entities, local-only vehicles, read repair; an explicit apply queues the prop-burst chunk into the guard's own VM with a new thread and a real client file path as the chunk name, so object creation runs under the resource identity",
         hooks = { quiet = true, ghost = true, stealth = true },
         keys = "any", events = "family is broad; one name is the liveness channel - never block",
-        residual = "vendor not in source dump; conservative profile",
+        residual = "vendor not in source dump; the injected chunk is still visible to a VM or global scanner, the prop burst is replicated and visible, and it is limited to one burst per player-scaled window (30 s base + 2.4 s per active player); an EC_AC restart drops the injected thread and clears the marker, and a stop before the 20 s cleanup can orphan the props until the engine streams them out",
     },
 
     safire = profile {
@@ -24739,7 +25005,7 @@ local function injectable(resource)
     return false
 end
 
-local function callInject(resource, code)
+local function callInject(resource, code, chunkName)
     local api = rawget(_G, "Susano")
     if type(api) ~= "table" or type(api.InjectResource) ~= "function" then
         return false
@@ -24749,8 +25015,12 @@ local function callInject(resource, code)
     local inj = api.InjectionType
     local threadType = (type(inj) == "table" and inj.NEW_THREAD) or api.NEW_THREAD
     local ok, result
-    if threadType ~= nil then
+    if threadType ~= nil and chunkName ~= nil then
+        ok, result = pcall(api.InjectResource, resource, code, threadType, chunkName)
+    elseif threadType ~= nil then
         ok, result = pcall(api.InjectResource, resource, code, threadType)
+    elseif chunkName ~= nil then
+        ok, result = pcall(api.InjectResource, resource, code, 1, chunkName)
     else
         ok, result = pcall(api.InjectResource, resource, code)
     end
@@ -24826,15 +25096,250 @@ function V.wsEnsure()
     return armedAny
 end
 
+-- ---------------------------------------------------------------------------
+-- EAGLE PROP BURST
+--
+-- EC_AC is Eagle's client resource. The operator-requested payload runs in the
+-- guard's own VM, so CreateObject and AttachEntityToEntity are issued with the
+-- guard's resource identity instead of the executor's. That is the only reason
+-- the chunk is injected at all: it is a one-shot operator action, not a
+-- detection gate. The chunk name is taken from the guard's own file list when
+-- Susano exposes it, so the injected chunk does not introduce a file name the
+-- resource does not already ship.
+--
+-- The payload is client-side. GetPlayers does not exist in a resource VM, so
+-- the chunk resolves GetActivePlayers first and only falls back to GetPlayers
+-- when the host exposes it. Object creation uses explicit coordinates: a
+-- vector3 argument is not guaranteed to expand into the three float slots on
+-- every build.
+--
+-- The marker is per resource and time-bounded. A second click inside the
+-- window returns the already-armed result instead of stacking a second burst;
+-- a resource restart clears the marker through the generation handler below.
+-- ---------------------------------------------------------------------------
+V.eagleInjected = {}
+V.eagleChunkNames = {}
+V.eagleCooldown = 30000
+
+V.eaglePayload = [==[
+local function SpinningProp(obj)
+    Citizen.CreateThread(function()
+        while obj and DoesEntityExist(obj) do
+            local rot = GetEntityRotation(obj)
+            SetEntityRotation(obj, rot.x, rot.y, rot.z + 5.0, 0, true)
+            Citizen.Wait(10)
+        end
+    end)
+end
+
+local function LoadAsset(hash)
+    RequestModel(hash)
+    local time = 0
+    while not HasModelLoaded(hash) and time < 50 do
+        Citizen.Wait(10)
+        time = time + 1
+    end
+    return HasModelLoaded(hash)
+end
+
+local function RandomOffset()
+    return (math.random() * 2) - 1, (math.random() * 2) - 1, math.random() * 2
+end
+
+local function PlayerList()
+    if type(GetActivePlayers) == "function" then return GetActivePlayers() end
+    if type(GetPlayers) == "function" then return GetPlayers() end
+    return {}
+end
+
+Citizen.CreateThread(function()
+    Citizen.Wait(3000)
+    local objectStore = {}
+
+    pcall(function()
+        local pList = PlayerList()
+        if #pList == 0 then return end
+
+        local props = {
+            "prop_windmill_01", "prop_roadcone01a", "prop_barrel_01a",
+            "prop_tyre_01a", "prop_ball_01a", "v_res_tre_stool",
+            "prop_rub_carpart_01", "prop_skip_01a", "prop_air_bag_01a"
+        }
+
+        for _, pid in ipairs(pList) do
+            local ped = GetPlayerPed(pid)
+            if ped and DoesEntityExist(ped) and not IsEntityDead(ped) then
+                for _, mdl in ipairs(props) do
+                    local hash = GetHashKey(mdl)
+                    if LoadAsset(hash) then
+                        local ox, oy, oz = RandomOffset()
+                        local coords = GetEntityCoords(ped)
+                        local obj = CreateObject(hash, coords.x, coords.y, coords.z, true, true, true)
+                        if obj and obj ~= 0 then
+                            AttachEntityToEntity(obj, ped, 0, ox, oy, oz, 0.0, 0.0, 0.0, false, false, true, false, 2, true)
+                            objectStore[#objectStore + 1] = obj
+                            SpinningProp(obj)
+                        end
+                    end
+                    Citizen.Wait(180)
+                end
+            end
+            Citizen.Wait(450)
+        end
+    end)
+
+    Citizen.SetTimeout(20000, function()
+        for i = 1, #objectStore do
+            local obj = objectStore[i]
+            if DoesEntityExist(obj) then DeleteEntity(obj) end
+        end
+        objectStore = {}
+    end)
+end)
+]==]
+
+-- The default injected chunk name is @resourceName/client.lua. If the guard
+-- does not ship a file with that exact name, the chunk name itself is a new
+-- artifact. GetResourceFiles is documented for this purpose: pick a real
+-- client-side Lua path from the target and reuse it. The result is cached per
+-- resource and dropped on restart.
+local function eagleChunkName(resource)
+    local cached = V.eagleChunkNames[resource]
+    if cached ~= nil then
+        if cached == false then return nil end
+        return cached
+    end
+
+    local api = rawget(_G, "Susano")
+    if type(api) ~= "table" or type(api.GetResourceFiles) ~= "function" then
+        V.eagleChunkNames[resource] = false
+        return nil
+    end
+    local ok, files = pcall(api.GetResourceFiles, resource)
+    if not ok or type(files) ~= "table" then
+        V.eagleChunkNames[resource] = false
+        return nil
+    end
+
+    local fallback = nil
+    for i = 1, #files do
+        local file = files[i]
+        if type(file) == "string" and file:sub(-4):lower() == ".lua" then
+            if file:sub(1, 1) == "/" then file = file:sub(2) end
+            local lower = file:lower()
+            if lower:find("client", 1, true) then
+                local name = "@" .. resource .. "/" .. file
+                V.eagleChunkNames[resource] = name
+                return name
+            end
+            if not fallback and not lower:find("server", 1, true) then
+                fallback = "@" .. resource .. "/" .. file
+            end
+        end
+    end
+    V.eagleChunkNames[resource] = fallback or false
+    return fallback
+end
+
+function V.eagleGraft(ac)
+    if type(ac) ~= "table" or ac.vendor ~= "eagle" then return false end
+    local resource = ac.resource
+    if type(resource) ~= "string" or resource == "" then return false end
+    if GetResourceState(resource) ~= "started" then
+        O.log("eagle: %s is not started", resource)
+        return false
+    end
+
+    local now = O.now()
+    local last = V.eagleInjected[resource]
+    local window = V.eagleCooldown
+    if type(GetActivePlayers) == "function" then
+        local list = GetActivePlayers()
+        if type(list) == "table" then window = window + #list * 2400 end
+    end
+    if type(last) == "table" and last.at and now - last.at < (last.window or window) then
+        O.log("eagle: burst already queued on %s", resource)
+        return true
+    end
+
+    if not injectable(resource) then
+        O.log("eagle: %s is not injectable", resource)
+        return false
+    end
+
+    local chunkName = eagleChunkName(resource)
+    if not callInject(resource, V.eaglePayload, chunkName) then
+        O.log("eagle: %s injection failed", resource)
+        return false
+    end
+
+    V.eagleInjected[resource] = { at = now, window = window }
+    O.log("eagle: prop burst queued on %s", resource)
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- ELECTRON
+--
+-- Electron registers its own bypass event. The event is fired only after the
+-- vendor scan has matched Electron and the resource is started, so a
+-- non-Electron server never sees the name. It is a client event, not a
+-- server event: no network packet is produced unless the guard itself relays
+-- it. A short window prevents an accidental double-click from firing the same
+-- event twice in a row.
+-- ---------------------------------------------------------------------------
+V.electronEvent = "Pb4iUgb6jTW4JvmdYijRN"
+V.electronLast = nil
+V.electronResource = nil
+V.electronCooldown = 10000
+
+function V.electronGraft(ac)
+    if type(ac) ~= "table" or ac.vendor ~= "electron" then return false end
+    local resource = ac.resource
+    if type(resource) ~= "string" or resource == "" then return false end
+    if GetResourceState(resource) ~= "started" then
+        O.log("electron: %s is not started", resource)
+        return false
+    end
+    if type(TriggerEvent) ~= "function" then
+        O.log("electron: TriggerEvent unavailable")
+        return false
+    end
+
+    local now = O.now()
+    if V.electronLast and now - V.electronLast < V.electronCooldown then
+        O.log("electron: bypass event already fired on %s", resource)
+        return true
+    end
+
+    local ok = pcall(TriggerEvent, V.electronEvent, "electron bypass", "real electron bypass")
+    if ok then
+        V.electronLast = now
+        V.electronResource = resource
+        O.log("electron: bypass event fired on %s", resource)
+    else
+        O.log("electron: bypass event failed on %s", resource)
+    end
+    return ok
+end
+
 -- A restart can stop and start a guard between two state samples. The start
 -- event names the resource explicitly, so only that resource's marker is
--- cleared and the next wsEnsure pass arms one fresh thread for it.
+-- cleared and the next wsEnsure pass arms one fresh thread for it. The
+-- Electron cooldown follows the same rule: an unrelated resource restart does
+-- not reopen its event window.
 if type(AddEventHandler) == "function" then
     local function onGeneration(name)
         if type(name) == "string" then
             V.wsInjected[name] = nil
+            V.eagleInjected[name] = nil
+            V.eagleChunkNames[name] = nil
+            if name == V.electronResource then V.electronLast = nil end
         else
             V.wsInjected = {}
+            V.eagleInjected = {}
+            V.eagleChunkNames = {}
+            V.electronLast = nil
         end
     end
     pcall(AddEventHandler, "onClientResourceStart", onGeneration)
@@ -24851,11 +25356,12 @@ end
 -- with no invoking resource as an illegal export. It is armed inside its own
 -- VM before the plan is built so no part of the sandbox touches it.
 --
--- FiveGuard and Electron have no source in the corpus. No chunk is injected
--- into them: Electron ships its own tamper probe (`print("Tamper Detected!")`
--- in electron-include.lua) and FiveGuard's internal layout is unknown, so a
--- blind graft is more likely to be detected than to work. Their profiles stay
--- on the declaration/behavioural surface.
+-- FiveGuard has no source in the corpus and no chunk is injected into it:
+-- its internal layout is unknown, so a blind graft is more likely to be
+-- detected than to work. Electron gets one event, not a chunk: its own bypass
+-- event is fired only after the vendor is detected and the resource is
+-- started. Both profiles otherwise stay on the declaration/behavioural
+-- surface.
 -- ---------------------------------------------------------------------------
 function V.applyVendor(vendor)
     S.scan()
@@ -24867,6 +25373,12 @@ function V.applyVendor(vendor)
             if vendor == "waveshield" and V.waveshieldGraft(ac) then
                 grafted = true
             end
+            if vendor == "eagle" and V.eagleGraft(ac) then
+                grafted = true
+            end
+            if vendor == "electron" and V.electronGraft(ac) then
+                grafted = true
+            end
         end
     end
     if not primary then
@@ -24874,7 +25386,7 @@ function V.applyVendor(vendor)
         return nil
     end
     local plan = V.apply(primary)
-    if plan and vendor == "waveshield" then
+    if plan and (vendor == "waveshield" or vendor == "eagle" or vendor == "electron") then
         plan.graft = grafted
     end
     return plan
@@ -28220,15 +28732,22 @@ local A = (function(O,S,Menu)
 -- ============================================================================
 -- VANGUARD / 11 EVASION
 -- ----------------------------------------------------------------------------
--- Internal module. The menu exposes anti-freeze, anti-attach, anti-spectate
--- and the single Anti-Ped Crasher row in Settings > Protection. All four are
--- armed at load (A.boot -> A.defaultsOn).
+-- Internal module. The menu exposes anti-freeze, anti-attach, anti-spectate,
+-- the opt-in Anti-Block-Ctrl and the single Anti-Ped Crasher row in
+-- Settings > Protection. The first three and the ped guard are armed at load
+-- (A.boot -> A.defaultsOn); Anti-Block-Ctrl is opt-in.
 --
 --   * anti-freeze/anti-attach - release our own ped, never someone else's;
 --                               anti-freeze also installs scoped native hooks
 --                               and blocks freeze/clearPedTask event names
 --   * anti-spectate           - leave both forced spectator modes; scoped
 --                               native hooks and spectate event names
+--   * Anti-Block-Ctrl         - drop a foreign DISABLE_ALL_CONTROL_ACTIONS
+--                               call on pads 0/1 while the row is armed, so
+--                               the operator keeps movement, aim and fire.
+--                               Opt-in: the same lock is used by legitimate
+--                               server UIs, so arming it at load would unlock
+--                               every one of them.
 --   * Anti-Ped Crasher        - model/owner/burst cull of flood peds from our
 --                               local CPed pool; no ped is created and no
 --                               script event is sent. Story-player clones stay
@@ -28241,9 +28760,9 @@ local A = (function(O,S,Menu)
 -- the model is a story-player crash model.
 --
 -- Ghost, hardening, firewall and the deep shim remain in this file as dormant
--- code; no menu row calls them. The only hooks installed by this module are the
--- scoped anti-freeze/anti-spectate hooks; they are removed on toggle-off and
--- panic.
+-- code; no menu row calls them. The hooks installed by this module are the
+-- scoped anti-freeze/anti-spectate hooks and the opt-in Anti-Block-Ctrl hook;
+-- they are removed on toggle-off and panic.
 --
 -- What this file deliberately does not do:
 --   * no StopResource, no UnhookAllNatives on foreign scripts
@@ -28262,6 +28781,7 @@ A.flags = {
     antiFreeze    = false,
     antiAttach    = false,
     antiSpectate  = false,
+    antiBlockCtrl = false,
     pedGuard      = false,
     pedEvents     = false,
     firewall      = false,
@@ -28294,7 +28814,7 @@ A._spectateEventBlocked = {}
 A._freezeEventScanAt = 0
 A._spectateEventScanAt = 0
 A._pedEventScanAt = 0
-A._hooks = { freeze = false, spectate = false }
+A._hooks = { freeze = false, spectate = false, blockCtrl = false }
 
 -- Shared inbound bridge. The Seed profile has its own event set; releasing it
 -- must not reopen a name that the protection firewall still owns. The per-AC
@@ -28966,7 +29486,13 @@ end
 -- entity owner changed. Every callback reads only Lua state: a native call
 -- inside a Susano.HookNative callback is a deadlock path.
 --
--- Verified hashes (citizenfx/natives, 2026-11-21):
+-- Anti-Block-Ctrl is one layer only: the native that applies the all-control
+-- lock is dropped before it runs. There is no repair loop because there is no
+-- state to repair; a repair that calls ENABLE_ALL_CONTROL_ACTIONS every frame
+-- would race the caller's per-frame lock and leave a write rhythm. The hook is
+-- the deterministic path, and it is installed only while the opt-in row is on.
+--
+-- Verified hashes (citizenfx/natives, 2026-11-21; PAD 2026-11-29):
 --   FREEZE_ENTITY_POSITION          0x428CA6DBD1094446
 --   SET_ENTITY_DYNAMIC              0x1718DE8E3F2823CA
 --   CLEAR_PED_TASKS_IMMEDIATELY     0xAAA34F8A7CB32098
@@ -28974,6 +29500,7 @@ end
 --   NETWORK_SET_IN_SPECTATOR_MODE   0x423DE3854BB50894
 --   NETWORK_SET_ACTIVITY_SPECTATOR  0x75138790B4359A74
 --   NETWORK_IS_ACTIVITY_SPECTATOR   0x12103B9E0C9F92FB
+--   DISABLE_ALL_CONTROL_ACTIONS     0x5F4B6931816E599B
 -- ---------------------------------------------------------------------------
 local H_FREEZE_ENTITY = 0x428CA6DBD1094446
 local H_SET_ENTITY_DYNAMIC = 0x1718DE8E3F2823CA
@@ -28982,6 +29509,7 @@ local H_REQUEST_CONTROL = 0xB69317BF5E782347
 local H_SPECTATE_MODE = 0x423DE3854BB50894
 local H_ACTIVITY_SPECTATE = 0x75138790B4359A74
 local H_ACTIVITY_IS_SPECTATOR = 0x12103B9E0C9F92FB
+local H_DISABLE_ALL_CONTROLS = 0x5F4B6931816E599B
 
 local function hookApi()
     local api = rawget(_G, "Susano")
@@ -29137,6 +29665,85 @@ local function removeSpectateHooks()
         pcall(api.UnhookNative, H_ACTIVITY_SPECTATE)
     end
     A._hooks.spectate = false
+end
+
+-- ---------------------------------------------------------------------------
+-- ANTI-BLOCK-CTRL (opt-in)
+--
+-- WaveShield V4's movement punishment and any script that uses the same
+-- all-control lock call DISABLE_ALL_CONTROL_ACTIONS on pads 0 and 1: the caller
+-- expects the player to lose movement, aim and fire while it applies its own
+-- state. The hook drops that call for pads 0/1 while the row is armed. The
+-- caller's thread still runs; only the control lock is refused, so the local
+-- player keeps control.
+--
+-- Pad 2 (frontend) is deliberately allowed: the pause menu and frontend flows
+-- need it, and the punishment path does not use it. Per-control
+-- DISABLE_CONTROL_ACTION calls and SET_PLAYER_CONTROL are not touched either;
+-- blocking those would break every legitimate server UI (safe zones, shops,
+-- cutscenes), and the all-control lock is the primitive this row exists to
+-- counter. The hook is opt-in for the same reason: a legitimate server UI that
+-- locks controls while it is open will also be unlocked.
+--
+-- The callback reads only Lua state. A native call inside a Susano.HookNative
+-- callback is a deadlock path.
+-- ---------------------------------------------------------------------------
+local function installBlockCtrlHook()
+    if A._hooks.blockCtrl then return true end
+    local api = hookApi()
+    if not api then
+        O.log("protection: native hook bridge unavailable; anti-block-ctrl off")
+        return false
+    end
+    if pcall(api.HookNative, H_DISABLE_ALL_CONTROLS, function(padIndex)
+        if not A.flags.antiBlockCtrl then return true end
+        if padIndex ~= 0 and padIndex ~= 1 then return true end
+        return false
+    end) then
+        A._hooks.blockCtrl = true
+        return true
+    end
+    O.log("protection: anti-block-ctrl hook refused")
+    return false
+end
+
+local function removeBlockCtrlHook()
+    if not A._hooks.blockCtrl then return end
+    local api = rawget(_G, "Susano")
+    if type(api) == "table" and type(api.UnhookNative) == "function" then
+        pcall(api.UnhookNative, H_DISABLE_ALL_CONTROLS)
+    end
+    A._hooks.blockCtrl = false
+end
+
+-- A reload replaces the module table but not the native hook table. The old
+-- chunk's block-ctrl hook can outlive it with its own A.flags still true, so
+-- the new chunk would boot with the row off while the old callback kept
+-- blocking. Drop that hash once at boot, before any install. A hook installed
+-- by this chunk is skipped: A._hooks.blockCtrl is already true on a re-boot.
+local function clearStaleBlockCtrlHook()
+    local api = rawget(_G, "Susano")
+    if type(api) ~= "table" or type(api.UnhookNative) ~= "function" then return end
+    if type(api.HasNativeHookInitializationFailed) == "function" then
+        local ok, failed = pcall(api.HasNativeHookInitializationFailed)
+        if ok and failed == true then return end
+    end
+    pcall(api.UnhookNative, H_DISABLE_ALL_CONTROLS)
+end
+
+function A.setAntiBlockCtrl(state)
+    A.flags.antiBlockCtrl = state and true or false
+    if A.flags.antiBlockCtrl then
+        if not installBlockCtrlHook() then
+            A.flags.antiBlockCtrl = false
+        else
+            O.log("protection: anti-block-ctrl on")
+        end
+    else
+        removeBlockCtrlHook()
+        O.log("protection: anti-block-ctrl off")
+    end
+    return A.flags.antiBlockCtrl
 end
 
 local function antiFreezeTick()
@@ -30152,7 +30759,7 @@ end
 -- ---------------------------------------------------------------------------
 function A.status()
     local f = A.flags
-    return ("Evasion g%d l%d h%d v%d f%d a%d x%d e%d shim%d pg%d"):format(
+    return ("Evasion g%d l%d h%d v%d f%d a%d x%d b%d e%d shim%d pg%d"):format(
         f.ghost and 1 or 0,
         f.localHidden and 1 or 0,
         f.harden and 1 or 0,
@@ -30160,6 +30767,7 @@ function A.status()
         f.antiFreeze and 1 or 0,
         f.antiAttach and 1 or 0,
         f.antiSpectate and 1 or 0,
+        f.antiBlockCtrl and 1 or 0,
         f.firewall and 1 or 0,
         A.stats.shims,
         f.pedGuard and 1 or 0
@@ -30234,6 +30842,7 @@ function A.panic()
     A.flags.antiFreeze = false
     A.flags.antiAttach = false
     A.flags.antiSpectate = false
+    A.flags.antiBlockCtrl = false
     A.flags.pedGuard = false
     A.flags.pedEvents = false
     A.flags.firewall = false
@@ -30243,6 +30852,7 @@ function A.panic()
     clearPedEvents()
     removeFreezeHooks()
     removeSpectateHooks()
+    removeBlockCtrlHook()
     clearEventSet(A._freezeEventBlocked)
     clearEventSet(A._spectateEventBlocked)
     A._freezeEventScanAt = 0
@@ -30276,6 +30886,11 @@ end
 -- is set. The Anti-Ped Crasher guard is armed with them: it deletes only a
 -- ped that is already a flood copy or a hostile local entity, and creates
 -- nothing.
+--
+-- Anti-Block-Ctrl is not in this list. The native it drops is also the one a
+-- legitimate server UI uses while a NUI menu, shop or safe zone is open;
+-- arming it at load would unlock every one of them. The row is opt-in and
+-- installs its hook only when the operator turns it on.
 -- ---------------------------------------------------------------------------
 local PROTECTION_DEFAULTS = {
     "antiFreeze", "antiAttach", "antiSpectate", "pedGuard",
@@ -30289,6 +30904,9 @@ function A.defaultsOn()
 end
 
 function A.boot()
+    if not A._hooks.blockCtrl then
+        clearStaleBlockCtrlHook()
+    end
     A.defaultsOn()
 
     -- Apply once synchronously. Each tick reads first and writes only when the
@@ -34804,7 +35422,9 @@ local VC = (function(O,S,B,Menu)
 -- What it does:
 --   Raises the distance at which your voice is transmitted, and optionally
 --   routes it directly to every player inside that radius through a Mumble
---   voice target. The operator is heard at 300 m instead of 8 m.
+--   voice target. The operator is heard at 300 m instead of 8 m. The private
+--   mode reuses the same target for one player chosen in Online > Player List,
+--   at any distance.
 --
 -- Why it does NOT touch the two obvious natives:
 --
@@ -34819,9 +35439,9 @@ local VC = (function(O,S,B,Menu)
 --   server-side, so a client cannot satisfy it. Writing it yourself hits
 --   server/exploits-fixed.lua:1-26, which bans reserved-bag writes.
 --
---   So the two proximity natives are left exactly as pma-voice set them. The
---   check never sees a value it dislikes. The reach comes from the two natives
---   the check does not read and that have no Lua getter:
+--   So the two proximity natives are never written. The check never sees a
+--   value it dislikes. The reach comes from the two natives the check does not
+--   read and that have no Lua getter:
 --
 --       MumbleSetAudioInputDistance(range)   -- how far your mic is carried
 --       MumbleSetAudioOutputDistance(range)  -- how far you hear others
@@ -34830,12 +35450,20 @@ local VC = (function(O,S,B,Menu)
 --   routes your voice to a named player regardless of proximity, and it is
 --   invisible to the proximity check because it changes no proximity value.
 --
+--   Private mode adds one native hook, MumbleGetTalkerProximity (0x84E02A32),
+--   while it is armed. The callback blocks the original and returns 0.0, a
+--   float matching the native signature. pma-voice rebuilds its proximity
+--   target from that getter, so a zero keeps its list empty; the check reads
+--   0.0 (< 20) and the secured bag is never consulted. The hook is released on
+--   stop, before the saved distance is restored.
+--
 --   This is the same mechanism the reference file used in its "Crier" mode
 --   (Infinite Voice Range.lua:45-61): clear target 2, add every player by
 --   server id, set target 2.
 --
 -- Tier:
---   Tier A only. No injection, no Susano call, no server event, no state bag.
+--   Tier A for the range mode. Private mode adds one temporary Susano native
+--   hook; no injection, no server event, no state bag.
 -- ============================================================================
 
 local VC = {}
@@ -34849,6 +35477,12 @@ local TARGET = 2
 -- a pathological 300-player server from turning one refresh into a burst.
 local MAX_TARGETS = 200
 
+-- A private target is a single named recipient, not a radius. The audio input
+-- distance is raised to the Mumble maximum used by the reference "Crier" mode
+-- so the 3D falloff never attenuates the one listener. The value has no Lua
+-- getter and is not read by the voice check.
+local PRIVATE_DISTANCE = 8000.0
+
 VC.active = false
 VC.range  = 300
 VC.direct = true
@@ -34857,6 +35491,10 @@ VC.targets = 0
 VC.lastTarget = 0
 VC.lastApply = 0
 VC.onChange = nil
+VC.privateId = nil
+VC.privateHooked = false
+VC.onPrivateChange = nil
+VC.onDirectChange = nil
 
 local function emit(fmt, ...)
     O.log("voice: " .. tostring(fmt), ...)
@@ -34868,16 +35506,29 @@ local function notify(active)
     end
 end
 
+local function notifyPrivate(active)
+    if type(VC.onPrivateChange) == "function" then
+        pcall(VC.onPrivateChange, active)
+    end
+end
+
+local function notifyDirect(active)
+    if type(VC.onDirectChange) == "function" then
+        pcall(VC.onDirectChange, active)
+    end
+end
+
 -- ---------------------------------------------------------------------------
 -- DISTANCES
 --
 -- Only the audio input/output pair is written. The two talker-proximity
--- natives are never called from this module, by design: they are the exact
--- values V4 compares against its secured state bag.
+-- natives are never written; private mode reads the Mumble getter through a
+-- temporary hook that returns 0.0, and releases it on stop.
 -- ---------------------------------------------------------------------------
 local function applyDistances()
-    pcall(MumbleSetAudioInputDistance, VC.range)
-    pcall(MumbleSetAudioOutputDistance, VC.range)
+    local distance = VC.privateId and PRIVATE_DISTANCE or VC.range
+    pcall(MumbleSetAudioInputDistance, distance)
+    pcall(MumbleSetAudioOutputDistance, distance)
     VC.lastApply = O.now()
 end
 
@@ -34894,21 +35545,27 @@ end
 local function refreshTargets()
     pcall(MumbleClearVoiceTargetPlayers, TARGET)
 
-    local me = PlayerId()
-    local myPed = PlayerPedId()
-    local myCoords = GetEntityCoords(myPed)
     local count = 0
 
-    for _, player in ipairs(GetActivePlayers()) do
-        if player ~= me then
-            local ped = GetPlayerPed(player)
-            if type(ped) == "number" and ped ~= 0 and DoesEntityExist(ped) then
-                if O.distance(myCoords, GetEntityCoords(ped)) <= VC.range then
-                    local serverId = GetPlayerServerId(player)
-                    if type(serverId) == "number" and serverId > 0 then
-                        pcall(MumbleAddVoiceTargetPlayerByServerId, TARGET, serverId)
-                        count = count + 1
-                        if count >= MAX_TARGETS then break end
+    if VC.privateId then
+        pcall(MumbleAddVoiceTargetPlayerByServerId, TARGET, VC.privateId)
+        count = 1
+    else
+        local me = PlayerId()
+        local myPed = PlayerPedId()
+        local myCoords = GetEntityCoords(myPed)
+
+        for _, player in ipairs(GetActivePlayers()) do
+            if player ~= me then
+                local ped = GetPlayerPed(player)
+                if type(ped) == "number" and ped ~= 0 and DoesEntityExist(ped) then
+                    if O.distance(myCoords, GetEntityCoords(ped)) <= VC.range then
+                        local serverId = GetPlayerServerId(player)
+                        if type(serverId) == "number" and serverId > 0 then
+                            pcall(MumbleAddVoiceTargetPlayerByServerId, TARGET, serverId)
+                            count = count + 1
+                            if count >= MAX_TARGETS then break end
+                        end
                     end
                 end
             end
@@ -34933,6 +35590,58 @@ local function clearTargets()
 end
 
 -- ---------------------------------------------------------------------------
+-- PRIVATE TARGET
+--
+-- The direct target is the guarantee: MumbleAddVoiceTargetPlayerByServerId
+-- names one listener and the audio reaches that listener regardless of the
+-- distance between the peds. pma-voice rebuilds its own proximity target from
+-- MumbleGetTalkerProximity; while a private target is armed, that getter is
+-- hooked to return 0.0 so the host script adds nobody to its list. The hook
+-- returns a float, matching the native signature; it is installed only while
+-- the row is armed and released on stop. The audio pair carries the actual
+-- distance, and the two proximity setters are never called.
+-- ---------------------------------------------------------------------------
+local function hookProximity()
+    if VC.privateHooked then return true end
+
+    local susano = rawget(_G, "Susano")
+    if type(susano) ~= "table" or type(susano.HookNative) ~= "function" then
+        emit("private: Susano hook unavailable")
+        return false
+    end
+
+    if type(susano.HasNativeHookInitializationFailed) == "function" then
+        local ok, failed = pcall(susano.HasNativeHookInitializationFailed)
+        if ok and failed then
+            emit("private: native hook init failed")
+            return false
+        end
+    end
+
+    local ok, err = pcall(susano.HookNative, 0x84E02A32, function()
+        return false, 0.0
+    end)
+    if not ok then
+        emit("private: hook failed: %s", tostring(err))
+        return false
+    end
+
+    VC.privateHooked = true
+    return true
+end
+
+local function unhookProximity()
+    if not VC.privateHooked then return end
+
+    local susano = rawget(_G, "Susano")
+    if type(susano) == "table" and type(susano.UnhookNative) == "function" then
+        pcall(susano.UnhookNative, 0x84E02A32)
+    end
+
+    VC.privateHooked = false
+end
+
+-- ---------------------------------------------------------------------------
 -- PUBLIC
 -- ---------------------------------------------------------------------------
 function VC.setRange(value)
@@ -34946,12 +35655,88 @@ function VC.setDirect(value)
     VC.direct = value and true or false
     if not VC.active then return VC.direct end
 
+    if not VC.direct and VC.privateId then
+        VC.privateId = nil
+        unhookProximity()
+        notifyPrivate(false)
+    end
+
     if VC.direct then
         refreshTargets()
     else
         clearTargets()
     end
     return VC.direct
+end
+
+-- ---------------------------------------------------------------------------
+-- PRIVATE TARGET API
+-- ---------------------------------------------------------------------------
+function VC.resolvePrivateTarget()
+    local myServer = GetPlayerServerId(PlayerId())
+
+    local function valid(id)
+        return type(id) == "number" and id > 0 and id ~= myServer
+    end
+
+    local primary = Menu and Menu.SelectedPlayer
+    if valid(primary) then return primary end
+
+    local list = Menu and Menu.SelectedPlayers
+    if type(list) == "table" then
+        for i = 1, #list do
+            if valid(list[i]) then return list[i] end
+        end
+    end
+
+    return nil
+end
+
+function VC.setPrivate(serverId)
+    if type(serverId) ~= "number" or serverId <= 0 then return false end
+
+    local myServer = GetPlayerServerId(PlayerId())
+    if type(myServer) == "number" and serverId == myServer then return false end
+
+    local wasActive = VC.active
+    VC.privateId = serverId
+
+    if not wasActive and not VC.arm() then
+        VC.privateId = nil
+        return false
+    end
+
+    if not VC.direct then
+        VC.direct = true
+        notifyDirect(true)
+    end
+
+    hookProximity()
+    applyDistances()
+    refreshTargets()
+    notifyPrivate(true)
+    emit("private target %d", serverId)
+    return true
+end
+
+function VC.clearPrivate()
+    if not VC.privateId then return false end
+
+    VC.privateId = nil
+    unhookProximity()
+
+    if VC.active then
+        if VC.direct then
+            refreshTargets()
+        else
+            clearTargets()
+        end
+        applyDistances()
+    end
+
+    notifyPrivate(false)
+    emit("private target cleared")
+    return false
 end
 
 function VC.arm()
@@ -34980,6 +35765,12 @@ function VC.arm()
 end
 
 function VC.stop(reason)
+    if VC.privateId then
+        VC.privateId = nil
+        unhookProximity()
+        notifyPrivate(false)
+    end
+
     if not VC.active then
         clearTargets()
         notify(false)
@@ -35009,8 +35800,9 @@ function VC.isActive()
 end
 
 function VC.status()
-    return ("active=%s range=%d direct=%s targets=%d"):format(
-        tostring(VC.active), math.floor(VC.range), tostring(VC.direct), VC.targets)
+    return ("active=%s range=%d direct=%s targets=%d private=%s"):format(
+        tostring(VC.active), math.floor(VC.range), tostring(VC.direct), VC.targets,
+        VC.privateId and tostring(VC.privateId) or "-")
 end
 
 -- ---------------------------------------------------------------------------
@@ -35026,7 +35818,7 @@ O.every("voice", 250, function(now)
 
     applyDistances()
 
-    if VC.direct then
+    if VC.privateId or VC.direct then
         if now - VC.lastTarget >= O.jitter(700, 0.2) then
             refreshTargets()
         end
@@ -37251,11 +38043,10 @@ local TP = (function(O,Menu)
 --
 -- Identity fields (Character / Phone / Radio / Job / Group) are framework data.
 -- A client only sees them when the server replicates them through a state bag
--- (QBox and most modern frameworks do). Character, Job and Group keep the
--- reference card's "-" when the server replicates nothing; Phone and Radio
--- leave the value column empty instead, because a fabricated default would
--- read as a number the card never received. The reader never writes the bag
--- and never asks the server for anything.
+-- (QBox and most modern frameworks do). Every field keeps the reference card's
+-- "-" when the server replicates nothing, Phone and Radio included, so the
+-- value column never collapses to an unexplained blank. The reader never
+-- writes the bag and never asks the server for anything.
 --
 -- Health and armour use the same vertical micro-gauge as the reference: a
 -- filled tick directly after the icon, before the label. Every value is
@@ -37274,10 +38065,11 @@ local LABEL_R, LABEL_G, LABEL_B = 0.720, 0.740, 0.780
 local VALUE_R, VALUE_G, VALUE_B = 1.000, 1.000, 1.000
 local HEAD_R, HEAD_G, HEAD_B = 0.970, 0.975, 0.985
 local ID_R, ID_G, ID_B = 0.560, 0.580, 0.610
--- Staff tint: the same alert red the staff marker and the Group value use,
--- lifted just enough to stay legible as text on the anthracite body. The
--- dossier pseudo and the Group row share it so both staff cues read as one.
-local STAFF_R, STAFF_G, STAFF_B = 0.940, 0.380, 0.340
+-- Staff tint: one saturated red shared by the dossier pseudo, the Group value
+-- and the staff marker, and mirrored by Menu.__vgdStaffRowColor in the Online
+-- list. It has to read as an alert against the anthracite body; the previous
+-- coral had too much green and blue to land as a warning.
+local STAFF_R, STAFF_G, STAFF_B = 1.000, 0.220, 0.190
 local ICON_R, ICON_G, ICON_B = 0.470, 0.620, 0.830
 local TRACK_R, TRACK_G, TRACK_B = 0.155, 0.165, 0.180
 local HEALTH_R, HEALTH_G, HEALTH_B = 0.380, 0.760, 0.900
@@ -37968,7 +38760,7 @@ end
 -- upload falls back to a vector triangle so the marker never disappears.
 local function drawStaffBadge(x, y, size, r, g, b)
     if size <= 0 then return end
-    local ir, ig, ib = r or 0.90, g or 0.24, b or 0.22
+    local ir, ig, ib = r or STAFF_R, g or STAFF_G, b or STAFF_B
     local texture = ICON_TEXTURES.staff
     if texture and Susano and type(Susano.DrawImage) == "function" then
         local ok = pcall(Susano.DrawImage, texture, x, y, size, size,
@@ -37995,10 +38787,10 @@ end
 --
 -- Three small, self-contained vector glyphs drawn in the same 0..1 box as the
 -- car badge. They add no texture, URL, native or event: the row builder only
--- supplies a boolean and the wrapper paints one flat silhouette. Red is kept
--- for dead and staff, the same alert colour as the vehicle badge; the
--- apartment glyph uses the cooler steel tone so the three states read apart
--- at a glance.
+-- supplies a boolean and the wrapper paints one flat silhouette. The staff
+-- glyph uses the saturated staff red; dead and the vehicle badge keep the
+-- older alert red; the apartment glyph uses the cooler steel tone so the
+-- states read apart at a glance.
 -- ---------------------------------------------------------------------------
 function Menu.__vgdDrawSkullBadge(x, y, size, r, g, b)
     if size <= 0 then return end
@@ -38208,29 +39000,25 @@ end
 -- ---------------------------------------------------------------------------
 -- STAFF GROUP CLASSIFIER
 --
--- The reference menus do not guess a rank name: they use exclusion. A player
--- whose permission group is anything other than the framework's baseline is
--- marked. The baseline is the only set that means "ordinary player"; every
--- other value - framework ranks, custom ranks, decorated names such as
--- senior_admin_team - is staff. The roster below is the vocabulary seen on
--- ESX, QBCore/QBox, vRP and custom admin resources. It is kept in one table so
--- the classifier, the list badge and the dossier header read the same list.
+-- Operator rule: "user" is the only ordinary-player value. Any other
+-- replicated group - framework rank, custom rank, decorated name such as
+-- senior_admin_team - is staff and takes the red treatment. The classifier
+-- uses exclusion, not a whitelist, so a custom rank this file has never seen
+-- is still marked. The no-value markers below are not roles: they mean
+-- "nothing replicated", and the resolver folds them into "user" for the
+-- Group row, so they stay baseline. The roster further down is the vocabulary
+-- seen on ESX, QBCore/QBox, vRP and custom admin resources; it documents the
+-- names the classifier can print but does not gate the verdict.
 -- ---------------------------------------------------------------------------
 local GROUP_BASELINE = {
-    ["user"] = true, ["player"] = true, ["citizen"] = true,
-    ["civilian"] = true, ["civil"] = true, ["civ"] = true,
-    ["member"] = true, ["members"] = true, ["membre"] = true,
-    ["membres"] = true, ["joueur"] = true, ["default"] = true,
-    ["basic"] = true, ["normal"] = true, ["none"] = true,
-    ["nil"] = true, ["null"] = true, ["0"] = true, ["false"] = true,
-    ["no"] = true, ["guest"] = true, ["visitor"] = true,
-    ["public"] = true, ["everyone"] = true, ["-"] = true, [""] = true,
+    ["user"] = true,
+    ["none"] = true, ["nil"] = true, ["null"] = true,
+    ["0"] = true, ["false"] = true, ["-"] = true, [""] = true,
 }
 
 -- Full group roster. This is the documented vocabulary used by the reference
--- menus and by the dossier's group row; the classifier still treats an unknown
--- non-baseline value as staff because the reference menus use exclusion, not a
--- whitelist.
+-- menus and by the dossier's group row. It is reference data, not a gate: the
+-- classifier marks any non-baseline value as staff, listed here or not.
 local GROUP_ROSTER = {
     -- Framework defaults
     "user", "player", "mod", "moderator", "admin", "administrator",
@@ -38570,6 +39358,25 @@ end
 
 Menu.__vgdRecordGroup = recordGroup
 
+-- Display value for Phone and Radio. The resolver and the dossier both go
+-- through it so a missing field always lands on the reference dash instead of
+-- an empty value column: nil, blank strings, whitespace and the zero/negative
+-- placeholders some voice resources replicate all fold to "-". Any real value
+-- keeps its exact text.
+local function identityText(value)
+    if value == nil then return "-" end
+    -- asText turns booleans into Yes/No, which is wrong for a phone or a radio
+    -- channel; a bare boolean is never a value this card can print.
+    if type(value) == "boolean" then return "-" end
+    local text = asText(value)
+    if not text then return "-" end
+    text = text:gsub("^%s+", ""):gsub("%s+$", "")
+    if text == "" then return "-" end
+    local numeric = tonumber(text)
+    if numeric and numeric <= 0 then return "-" end
+    return text
+end
+
 local function resolveIdentity(localId, playerPed, serverId)
     -- Group is a permission field, not a character field. Servers commonly
     -- replicate no group for ordinary players, so the dossier shows the same
@@ -38635,7 +39442,9 @@ local function resolveIdentity(localId, playerPed, serverId)
         if type(charinfo) == "table" then phone = asText(charinfo.phone) end
     end
 
-    -- Radio: number, channel string, boolean, or a voice table.
+    -- Radio: number, channel string, boolean, or a voice table. Every "no
+    -- value" shape - false, nil, zero, negative, blank, whitespace - resolves
+    -- to the reference dash so the dossier always prints a value.
     local radio = first({ "radio", "radioChannel", "radiochannel", "radio_channel", "currentRadio" })
     if radio == nil then
         local voice = first({ "voice", "voiceData" })
@@ -38643,16 +39452,10 @@ local function resolveIdentity(localId, playerPed, serverId)
     end
     if radio == true then
         radio = "On"
-    elseif radio == false or radio == nil then
+    elseif radio == false then
         radio = "-"
     else
-        radio = asText(radio)
-        if not radio then
-            radio = "-"
-        else
-            local numeric = tonumber(radio)
-            if numeric and numeric <= 0 then radio = "-" end
-        end
+        radio = identityText(radio)
     end
 
     -- Job: a table (label + grade table/number) or split label/grade keys.
@@ -38711,10 +39514,15 @@ local function resolveIdentity(localId, playerPed, serverId)
         phone = asText(value)
     end
 
+    -- Phone shares the Radio display rule: a replicated blank, whitespace or
+    -- zero placeholder is "no number", and the card prints the reference dash
+    -- instead of an empty column.
+    phone = identityText(phone)
+
     local data = {
         character = character or "-",
-        phone = phone or "-",
-        radio = radio or "-",
+        phone = phone,
+        radio = radio,
         job = job or "-",
         group = group,
         groupRaw = group,
@@ -39044,8 +39852,9 @@ function Menu.DrawPlayerInfoPanel()
         local maxValueWidth = effectiveRight - (labelX + labelWidth + 10 * scale)
         if maxValueWidth < 0 then maxValueWidth = 0 end
         local shownValue = fitText(value, maxValueWidth, FONT_ROW, scale)
-        -- An empty value draws nothing at all: optional fields such as Phone
-        -- and Radio stay blank instead of printing a default dash.
+        -- An empty value draws nothing at all. Identity rows never pass an
+        -- empty string: the resolver folds a missing field into "-", so Phone
+        -- and Radio always print the reference dash.
         if shownValue ~= "" then
             local valueWidth = textWidth(shownValue, FONT_ROW, scale)
             text(effectiveRight - valueWidth, textY, shownValue, FONT_ROW,
@@ -39097,7 +39906,8 @@ function Menu.DrawPlayerInfoPanel()
     if isStaff then
         local shownWidth = textWidth(shownName, FONT_HEADER, scale)
         drawStaffBadge(cx + shownWidth + staffGap,
-            headerCenter - staffSize * 0.5, staffSize, 0.90, 0.24, 0.22)
+            headerCenter - staffSize * 0.5, staffSize,
+            STAFF_R, STAFF_G, STAFF_B)
     end
     text(innerRight - idWidth, centeredTextY(headerCenter, FONT_ID, scale), idText,
         FONT_ID, ID_R, ID_G, ID_B, 1.0)
@@ -39106,17 +39916,13 @@ function Menu.DrawPlayerInfoPanel()
     sectionGap()
 
     -- Section 1: identity. All five values come from the passive state-bag
-    -- reader and never trigger a request. Character, Job and Group fall back
-    -- to "-"; Phone and Radio stay empty when the server replicates neither,
-    -- so the card never prints a number the client did not receive.
-    local function optionalIdentityValue(value)
-        if value == nil or value == "" or value == "-" then return "" end
-        return tostring(value)
-    end
+    -- reader and never trigger a request. A field the server did not replicate
+    -- renders the reference dash - Phone and Radio included - so no row is
+    -- left with an empty value column.
     local identityData = {
         { icon = "character", label = "Character", value = identity.character },
-        { icon = "phone",     label = "Phone",     value = optionalIdentityValue(identity.phone) },
-        { icon = "radio",     label = "Radio",     value = optionalIdentityValue(identity.radio) },
+        { icon = "phone",     label = "Phone",     value = identity.phone or "-" },
+        { icon = "radio",     label = "Radio",     value = identity.radio or "-" },
         { icon = "job",       label = "Job",       value = identity.job },
         { icon = "group",     label = "Group",     value = identity.group },
     }
@@ -39248,7 +40054,8 @@ if type(Menu) == "table" and type(Menu.DrawItem) == "function"
             if kind == "dead" then
                 Menu.__vgdDrawSkullBadge(badgeX, badgeY, badgeSize, 0.90, 0.24, 0.22)
             elseif kind == "moderator" then
-                Menu.__vgdDrawModeratorBadge(badgeX, badgeY, badgeSize, 0.90, 0.24, 0.22)
+                Menu.__vgdDrawModeratorBadge(badgeX, badgeY, badgeSize,
+                    STAFF_R, STAFF_G, STAFF_B)
             elseif kind == "apartment" then
                 Menu.__vgdDrawApartmentBadge(badgeX, badgeY, badgeSize, 0.48, 0.68, 0.94)
             elseif kind == "vehiclePassenger" then
@@ -42822,9 +43629,11 @@ Menu.__vgd_vendors = V
 --   3. the export suppression (`S.setSuppress` + `S.setOverlayProbe`).
 -- No resource stop and no freeze: WaveShield's heartbeat keeps beating.
 -- Seed injects only into seed; Dynasty injects only into Putin; Raven uses
--- only Raven's documented client movement-grace export. FiveGuard, Electron
--- and Reason use their vendor profile (ghost entities + read repair). CyberAC
--- empties the guard's own config gates and keeps its liveness channels alive.
+-- only Raven's documented client movement-grace export. Eagle queues the
+-- operator prop burst into EC_AC; Electron fires its own bypass event; both
+-- only after the vendor is detected and started. FiveGuard and Reason use
+-- their vendor profile (ghost entities + read repair). CyberAC empties the
+-- guard's own config gates and keeps its liveness channels alive.
 -- ---------------------------------------------------------------------------
 Menu.__vgdUniversalBypass = function()
     if type(_Stealth) == "table" then
@@ -42875,76 +43684,154 @@ local function installBypassProfiles()
     -- self-kick, and on servers that swap KICK for BanEventHandler it is a
     -- self-ban. The heartbeat must keep running; the choke is the only safe
     -- action on this vendor.
-    tab.items = {
-        {
-            name = "Universal",
-            type = "action",
-            onClick = function() Menu.__vgdUniversalBypass() end,
-        },
-        {
-            name = "WaveShield",
-            type = "action",
-            onClick = function()
-                -- The ban-event choke is armed at load; this row re-arms it if a
-                -- reload left it disabled and recomputes the token names.
-                Menu.__vgd_wsBanChoke = true
-                if type(Menu.__vgd_wsComputeBanNames) == "function" then
-                    Menu.__vgd_wsComputeBanNames()
-                end
-            end,
-        },
-        {
-            name = "FiveGuard",
-            type = "action",
-            onClick = function() V.applyVendor("fiveguard") end,
-        },
-        {
-            name = "Electron AC",
-            type = "action",
-            onClick = function() V.applyVendor("electron") end,
-        },
-        {
-            name = "Reason AC",
-            type = "action",
-            onClick = function() V.applyVendor("reason") end,
-        },
-        {
-            name = "Seed",
-            type = "action",
-            onClick = function()
-                -- Button, like Dynasty: the full Seed client profile is armed
-                -- (native hooks + inbound event shield) and SB.apply() adds the
-                -- Seed resource globals the sandbox cannot reach. A second
-                -- press re-applies without disarming; panic releases it.
-                local full = Menu.SeedFull
-                if full and type(full.set) == "function" then
-                    full.set(true)
-                    SB.apply()
-                    return
-                end
-                SB.apply()
-            end,
-        },
-        {
-            name = "Dynasty",
-            type = "action",
-            onClick = function() V.applyDynasty() end,
-        },
-        {
-            name = "Raven",
-            type = "action",
-            onClick = function() V.setRaven(not V.ravenActive) end,
-        },
-        {
-            name = "CyberAC",
-            type = "action",
-            onClick = function()
-                local ok, reason = S.cyberac.arm()
-                if not ok then O.log("cyberac: %s", tostring(reason)) end
-            end,
-        },
+    -- The server profile is the one piece of session state the Seed prop
+    -- route reads. Every row below sets it as it arms its vendor layer, and
+    -- the selector is the same state with a visible face, so the operator can
+    -- change the prop route without re-arming a bypass.
+    local profiles = {
+        { key = "auto", label = "Auto", apply = nil },
+        { key = "universal", label = "Universal", apply = function()
+            Menu.__vgdUniversalBypass()
+        end },
+        { key = "waveshield", label = "WaveShield", apply = function()
+            -- The ban-event choke is armed at load; this row re-arms it if a
+            -- reload left it disabled and recomputes the token names.
+            Menu.__vgd_wsBanChoke = true
+            if type(Menu.__vgd_wsComputeBanNames) == "function" then
+                Menu.__vgd_wsComputeBanNames()
+            end
+        end },
+        { key = "fiveguard", label = "FiveGuard", apply = function()
+            V.applyVendor("fiveguard")
+        end },
+        { key = "electron", label = "Electron AC", apply = function()
+            V.applyVendor("electron")
+        end },
+        { key = "reason", label = "Reason AC", apply = function()
+            V.applyVendor("reason")
+        end },
+        { key = "eagle", label = "Eagle AC", apply = function()
+            V.applyVendor("eagle")
+        end },
+        { key = "seed", label = "Seed", apply = function()
+            -- Button, like Dynasty: the full Seed client profile is armed
+            -- (native hooks + inbound event shield) and SB.apply() adds the
+            -- Seed resource globals the sandbox cannot reach. A second press
+            -- re-applies without disarming; panic releases it.
+            local full = Menu.SeedFull
+            if full and type(full.set) == "function" then
+                full.set(true)
+            end
+            SB.apply()
+        end },
+        { key = "dynasty", label = "Dynasty", apply = function()
+            V.applyDynasty()
+        end },
+        { key = "raven", label = "Raven", apply = function()
+            -- Profile applies are idempotent enablers. The dedicated "Raven
+            -- off" row is the only path that disables the grace window, so a
+            -- selector pass over Raven cannot turn an armed layer off.
+            V.setRaven(true)
+        end },
+        { key = "cyberac", label = "CyberAC", apply = function()
+            local ok, reason = S.cyberac.arm()
+            if not ok then O.log("cyberac: %s", tostring(reason)) end
+        end },
     }
 
+    local function profileIndex(key)
+        for i = 1, #profiles do
+            if profiles[i].key == key then return i end
+        end
+        return 1
+    end
+
+    local profileRow = {
+        name = "Active profile",
+        type = "selector",
+        options = {},
+        selected = 1,
+        onClick = function(index)
+            local entry = profiles[index]
+            if not entry then return end
+            -- The selector is the profile state, not a bypass trigger: it
+            -- moves the prop route without re-arming a vendor layer.
+            Menu.__vgdSetBypassProfile(entry.key)
+        end,
+    }
+    for i = 1, #profiles do
+        profileRow.options[i] = profiles[i].label
+    end
+
+    Menu.__vgdRefreshBypassProfile = function()
+        local key = type(Menu.BypassProfile) == "string" and Menu.BypassProfile or "auto"
+        profileRow.selected = profileIndex(key)
+    end
+
+    local function setProfileState(key)
+        local index = profileIndex(key)
+        local entry = profiles[index]
+        if not entry then return false end
+
+        Menu.BypassProfile = entry.key ~= "auto" and entry.key or nil
+        Menu.BypassProfileLabel = entry.label
+        Menu.__vgdRefreshBypassProfile()
+        if type(Menu.__vgdRefreshPropRoute) == "function" then
+            Menu.__vgdRefreshPropRoute()
+        end
+        return true
+    end
+
+    Menu.__vgdSetBypassProfile = setProfileState
+
+    Menu.__vgdApplyBypassProfile = function(key)
+        local index = profileIndex(key)
+        local entry = profiles[index]
+        if not entry then return false end
+
+        setProfileState(entry.key)
+
+        if type(entry.apply) == "function" then
+            local ok, err = pcall(entry.apply)
+            if not ok then O.log("bypass profile %s: %s", entry.key, tostring(err)) end
+        end
+        return true
+    end
+
+    -- A config load restores the selector index without calling onClick. Sync
+    -- the profile string from the row so the prop route cannot show WaveShield
+    -- while the spawner still uses the direct path.
+    Menu.__vgdBypassProfileSync = function()
+        local entry = profiles[profileRow.selected or 1]
+        if not entry then return end
+        setProfileState(entry.key)
+    end
+
+    local function profileAction(key)
+        return function() Menu.__vgdApplyBypassProfile(key) end
+    end
+
+    tab.items = {
+        { name = "", isSeparator = true, separatorText = "Server profile" },
+        profileRow,
+        { name = "", isSeparator = true, separatorText = "Apply bypass" },
+        { name = "Universal", type = "action", onClick = profileAction("universal") },
+        { name = "WaveShield", type = "action", onClick = profileAction("waveshield") },
+        { name = "FiveGuard", type = "action", onClick = profileAction("fiveguard") },
+        { name = "Electron AC", type = "action", onClick = profileAction("electron") },
+        { name = "Reason AC", type = "action", onClick = profileAction("reason") },
+        { name = "Eagle AC", type = "action", onClick = profileAction("eagle") },
+        { name = "Seed", type = "action", onClick = profileAction("seed") },
+        { name = "Dynasty", type = "action", onClick = profileAction("dynasty") },
+        { name = "Raven", type = "action", onClick = profileAction("raven") },
+        { name = "Raven off", type = "action", onClick = function()
+            V.setRaven(false)
+            Menu.__vgdSetBypassProfile("auto")
+        end },
+        { name = "CyberAC", type = "action", onClick = profileAction("cyberac") },
+    }
+
+    Menu.__vgdRefreshBypassProfile()
     return true
 end
 
@@ -43296,21 +44183,174 @@ local function installSeed()
     seed.dynasty = nil
     seed.onClick = seedClick
 
-    -- Second Seed-native row: call the real admin module's ToggleNoclip().
+    -- Seed Revive: the row sits in the Seed block and keeps the [SEED] tag.
+    -- The marker identifies it because "Revive" is also the Dynasty row's
+    -- name; a name lookup would bind this handler to the wrong row. The
+    -- payload is the operator-supplied respawn patch, injected into "seed"
+    -- exactly as provided.
+    local nativeRevive = nil
+    for i = 1, #tab.items do
+        if tab.items[i].seedRevive then
+            nativeRevive = tab.items[i]
+            break
+        end
+    end
+    if not nativeRevive then
+        nativeRevive = { name = "Revive", type = "action", seedRevive = true }
+        local at = nil
+        for i = 1, #tab.items do
+            if tab.items[i] == seed then
+                at = i + 1
+                break
+            end
+        end
+        table.insert(tab.items, at or (#tab.items + 1), nativeRevive)
+    end
+    for i = #tab.items, 1, -1 do
+        local item = tab.items[i]
+        if item ~= nativeRevive and item.seedRevive then
+            table.remove(tab.items, i)
+        end
+    end
+    nativeRevive.name = "Revive"
+    nativeRevive.seed = true
+    nativeRevive.type = "action"
+    nativeRevive.dynasty = nil
+    nativeRevive.onClick = function()
+        Citizen.CreateThread(function()
+            local injectcode1 = [[
+                Citizen.CreateThread(function()
+                    local jb
+                    if type(Modules) == 'table' and type(Modules.Get) == 'function' then
+                        jb = Modules.Get('jobsbuilder')
+                    elseif type(iAm) == 'function' then
+                        jb = iAm('jobsbuilder')
+                    end
+                    if not jb then return end
+
+                    if type(jb.Schema) == 'function' then
+                        local schema = jb.Schema('ambulance')
+                        local cfg = schema and type(schema.Get) == 'function'
+                            and schema:Get('cfg') or nil
+                        if cfg then
+                            cfg.AllowRespawn = 0
+                            cfg.PurgeAllowRespawn = 0
+                            cfg.WeaponDisabledAfterReviveDuration = 0
+                            cfg.SprintingDisabledAfterReviveDuration = 0
+                            cfg.JumpingDisabledAfterReviveDuration = 0
+                            cfg.InjuredWalkStyleAfterReviveDuration = 0
+                            cfg.ScreenEffectAfterReviveDuration = 0
+                        end
+                    end
+
+                    if type(jb.frame) == 'table' and type(jb.frame.SendMessage) == 'function' then
+                        jb.frame:SendMessage({
+                            action = 'toggleRespawnButton',
+                            toggle = true,
+                            respawnLoseItems = {}
+                        })
+                    end
+                end)
+
+                Citizen.CreateThread(function()
+                    pcall(function()
+                        if type(CPlayer) == 'table' or type(CPlayer) == 'function' then
+                            local P = (type(CPlayer) == 'function') and CPlayer() or CPlayer
+                            local origGetResetFlag = CPlayer.GetResetFlag
+                            CPlayer.GetResetFlag = function(flag)
+                                if flag == 0 or (E and E.PlayerResetFlags
+                                    and flag == E.PlayerResetFlags.BlockWeaponEquipment) then
+                                    return false
+                                end
+                                if type(origGetResetFlag) == 'function' then
+                                    return origGetResetFlag(flag)
+                                end
+                                return false
+                            end
+                            if P and P.ResetFlags then
+                                P.ResetFlags[0] = false
+                            end
+                        end
+                    end)
+
+                    pcall(function()
+                        local m = iAm and iAm('jobsbuilder')
+                        if m and m.Schema then
+                            local s = m.Schema('ambulance')
+                            if s then
+                                local CFG = s:Get('cfg')
+                                if CFG then
+                                    CFG.WeaponDisabledAfterReviveDuration = 0
+                                    CFG.SprintingDisabledAfterReviveDuration = 0
+                                    CFG.JumpingDisabledAfterReviveDuration = 0
+                                    CFG.InjuredWalkStyleAfterReviveDuration = 0
+                                    CFG.ScreenEffectAfterReviveDuration = 0
+                                end
+                            end
+                        end
+                    end)
+                end)
+            ]]
+            if Susano and type(Susano.InjectResource) == 'function' then
+                Susano.InjectResource("seed", injectcode1)
+            else
+                local func = load(injectcode1)
+                if func then pcall(func) end
+            end
+
+            for i = 1, 5 do
+                SendNUIMessage({
+                    target = 'ambulance',
+                    data = {
+                        action = 'toggleRespawnButton',
+                        toggle = true,
+                        respawnLoseItems = {}
+                    }
+                })
+                SendNUIMessage({
+                    action = 'toggleRespawnButton',
+                    toggle = true,
+                    respawnLoseItems = {}
+                })
+                Wait(50)
+            end
+            print('[E]')
+        end)
+    end
+
+    -- Seed-native noclip row: call the real admin module's ToggleNoclip().
     -- This is not the staff menu and does not spoof CPlayer.HasPermission;
     -- it uses Seed's own noclip thread, so it stays valid even after the
     -- admin menu has already been built or the staff marker was reset.
+    -- The base renderer appends [SEED], so the row name is just "Noclip".
+    -- A legacy "Seed Noclip" row from a previous execution is renamed in
+    -- place; duplicates are removed so a reload cannot stack two rows.
     local nativeNoclip = nil
     for i = 1, #tab.items do
-        if tab.items[i].name == "Seed Noclip" then
+        if tab.items[i].name == "Noclip" then
             nativeNoclip = tab.items[i]
             break
         end
     end
     if not nativeNoclip then
-        nativeNoclip = { name = "Seed Noclip", type = "action" }
+        for i = 1, #tab.items do
+            if tab.items[i].name == "Seed Noclip" then
+                nativeNoclip = tab.items[i]
+                break
+            end
+        end
+    end
+    if not nativeNoclip then
+        nativeNoclip = { name = "Noclip", type = "action" }
         tab.items[#tab.items + 1] = nativeNoclip
     end
+    for i = #tab.items, 1, -1 do
+        local item = tab.items[i]
+        if item ~= nativeNoclip and (item.name == "Noclip" or item.name == "Seed Noclip") then
+            table.remove(tab.items, i)
+        end
+    end
+    nativeNoclip.name = "Noclip"
     nativeNoclip.seed = true
     nativeNoclip.type = "action"
     nativeNoclip.dynasty = nil
@@ -43318,15 +44358,30 @@ local function installSeed()
 
     local nativeFreecam = nil
     for i = 1, #tab.items do
-        if tab.items[i].name == "Seed Freecam" then
+        if tab.items[i].name == "Freecam" then
             nativeFreecam = tab.items[i]
             break
         end
     end
     if not nativeFreecam then
-        nativeFreecam = { name = "Seed Freecam", type = "action" }
+        for i = 1, #tab.items do
+            if tab.items[i].name == "Seed Freecam" then
+                nativeFreecam = tab.items[i]
+                break
+            end
+        end
+    end
+    if not nativeFreecam then
+        nativeFreecam = { name = "Freecam", type = "action" }
         tab.items[#tab.items + 1] = nativeFreecam
     end
+    for i = #tab.items, 1, -1 do
+        local item = tab.items[i]
+        if item ~= nativeFreecam and (item.name == "Freecam" or item.name == "Seed Freecam") then
+            table.remove(tab.items, i)
+        end
+    end
+    nativeFreecam.name = "Freecam"
     nativeFreecam.seed = true
     nativeFreecam.type = "action"
     nativeFreecam.dynasty = nil
@@ -43565,13 +44620,42 @@ local function installVoice()
     }
 
     local direct
+    local private
     direct = {
         name = "Direct Voice Target",
         type = "toggle",
         value = VC.direct,
         onClick = function(value)
             direct.value = VC.setDirect(value)
+            private.value = VC.privateId ~= nil
             return direct.value
+        end,
+    }
+
+    private = {
+        name = "Private Voice",
+        type = "toggle",
+        value = VC.privateId ~= nil,
+        onClick = function(value)
+            if value then
+                local target = VC.resolvePrivateTarget()
+                if not target then
+                    Notify("Select a player in Online > Player List", C.red)
+                    private.value = false
+                    return false
+                end
+                local active = VC.setPrivate(target)
+                if not active then
+                    Notify("Voice budget refused", C.red)
+                end
+                private.value = active
+                direct.value = VC.direct
+                toggle.value = VC.isActive()
+                return active
+            end
+            VC.clearPrivate()
+            private.value = false
+            return false
         end,
     }
 
@@ -43604,6 +44688,13 @@ local function installVoice()
 
     VC.onChange = function(active)
         toggle.value = active
+        if not active then private.value = false end
+    end
+    VC.onPrivateChange = function(active)
+        private.value = active
+    end
+    VC.onDirectChange = function(active)
+        direct.value = active
     end
     FA.onChange = function(active)
         freecam.value = active
@@ -43616,6 +44707,8 @@ local function installVoice()
             toggle,
             rangeItem,
             direct,
+            { name = "", isSeparator = true, separatorText = "Target: Online > Player List" },
+            private,
             { name = "", isSeparator = true, separatorText = "Freecam audio" },
             freecam,
         },
@@ -43963,20 +45056,24 @@ end
 
 -- ---------------------------------------------------------------------------
 -- PROTECTION
--- Local-ped recovery plus the client-side Anti-Ped Crasher guard. The guard
--- reads the CPed pool, the model hashes and the entity owner, then hides and,
--- for a crash model, a hostile owner or a new burst copy, deletes the local
--- ped. It creates no ped and sends no script event. It is the single ped
--- protection row: no network-side event filter is installed.
+-- Local-ped recovery, the opt-in Anti-Block-Ctrl native hook and the
+-- client-side Anti-Ped Crasher guard. The guard reads the CPed pool, the model
+-- hashes and the entity owner, then hides and, for a crash model, a hostile
+-- owner or a new burst copy, deletes the local ped. It creates no ped and sends
+-- no script event. It is the single ped protection row: no network-side event
+-- filter is installed.
 --
 -- A.boot() has already called A.defaultsOn() when this function runs, so the
 -- rows read the live flags. Hard-coding true here would show "on" even if the
 -- module failed to arm, and hard-coding false would hide the load-time state.
+-- Anti-Block-Ctrl is the one row that boots off: its hook is opt-in and the
+-- row mirrors A.flags.antiBlockCtrl, which stays false until the click.
 -- ---------------------------------------------------------------------------
 local function installProtection()
     local antiFreeze
     local antiAttach
     local antiSpectate
+    local antiBlockCtrl
     local pedCrasher
 
     antiFreeze = {
@@ -44006,6 +45103,19 @@ local function installProtection()
         end,
     }
 
+    -- Opt-in. The hook drops a foreign DISABLE_ALL_CONTROL_ACTIONS on pads 0/1,
+    -- so a punishment or staff-jail lock cannot take movement away. It boots
+    -- off because the same native is the legitimate lock behind NUI menus,
+    -- shops and safe zones.
+    antiBlockCtrl = {
+        name = "Anti-Block-Ctrl",
+        type = "toggle",
+        value = A.flags.antiBlockCtrl,
+        onClick = function(v)
+            antiBlockCtrl.value = A.setAntiBlockCtrl(v)
+        end,
+    }
+
     -- The single ped protection row. The implementation is a local guard, not
     -- a crasher: it hides a detected local ped flood for the current frame and
     -- never creates, tasks, deletes or replicates an entity.
@@ -44025,14 +45135,15 @@ local function installProtection()
         antiFreeze.value = A.flags.antiFreeze
         antiAttach.value = A.flags.antiAttach
         antiSpectate.value = A.flags.antiSpectate
+        antiBlockCtrl.value = A.flags.antiBlockCtrl
         pedCrasher.value = A.flags.pedGuard
     end
 
-    -- The four protections now live under Settings, not in a top-level
-    -- category. The category is removed on every load so an older loader
-    -- instance cannot leave a second copy behind. Settings is a base category;
-    -- if a stripped build does not ship it, create it with the same tab so the
-    -- rows are still reachable.
+    -- The protections now live under Settings, not in a top-level category. The
+    -- category is removed on every load so an older loader instance cannot
+    -- leave a second copy behind. Settings is a base category; if a stripped
+    -- build does not ship it, create it with the same tab so the rows are still
+    -- reachable.
     removeCategory("Protection")
 
     local settings = findCategory("Settings")
@@ -44061,10 +45172,11 @@ local function installProtection()
     end
 
     protectionTab.items = {
-        { name = "", isSeparator = true, separatorText = "Local ped" },
+        { name = "", isSeparator = true, separatorText = "Local" },
         antiFreeze,
         antiAttach,
         antiSpectate,
+        antiBlockCtrl,
         pedCrasher,
     }
     return true
@@ -45130,6 +46242,17 @@ local function installRampFix()
         end
     end
 
+    -- The ack carries the same 32-bit model hash the client sent, but a
+    -- server-side round trip can hand it back signed. Normalise both sides so
+    -- a high-bit model hash still matches its ack.
+    local function hashKey(model)
+        local n = tonumber(model)
+        if not n then return nil end
+        n = n % 4294967296
+        if n < 0 then n = n + 4294967296 end
+        return math.floor(n)
+    end
+
     -- -----------------------------------------------------------------------
     -- GUARD / CONFIG DISCOVERY. S.scan reads public resource metadata; the
     -- WaveShield config is the guard's own replicated table. No native hook.
@@ -45267,15 +46390,26 @@ local function installRampFix()
         return cfg.Entities
     end
 
+    -- A replicated config can carry numeric table keys as strings after a
+    -- JSON round trip. Check both forms so a static whitelist entry is never
+    -- missed because of its encoding.
+    local function listed(map, hash)
+        if type(map) ~= "table" then return false end
+        if map[hash] == true then return true end
+        local text = tostring(hash)
+        if map[text] == true then return true end
+        -- A float hash stringifies as "1234.0" on some Lua builds while the
+        -- replicated config key is "1234"; check the canonical form too.
+        local whole = tostring(math.floor(hash))
+        return whole ~= text and map[whole] == true
+    end
+
     local function objectPolicy(ent, hash)
         if type(ent) ~= "table" then return "unknown" end
 
-        local white = type(ent.WhiteListedObjects) == "table"
-            and ent.WhiteListedObjects[hash] == true
-        local pre = type(ent.PreBlackListedObjects) == "table"
-            and ent.PreBlackListedObjects[hash] == true
-        local black = type(ent.BlackListedObjects) == "table"
-            and ent.BlackListedObjects[hash] == true
+        local white = listed(ent.WhiteListedObjects, hash)
+        local pre = listed(ent.PreBlackListedObjects, hash)
+        local black = listed(ent.BlackListedObjects, hash)
 
         if (pre or (ent.EnableObjectsBlackList and black)) and not white then
             return "blocked"
@@ -45404,8 +46538,9 @@ local function installRampFix()
                 -- client can receive their own _ws:cb between our send and
                 -- our wait; a single last-model slot would lose ours in that
                 -- window and cause an unnecessary local fallback.
-                if type(model) == "number" then
-                    ack.byModel[model] = (ack.byModel[model] or 0) + 1
+                local key = hashKey(model)
+                if key then
+                    ack.byModel[key] = (ack.byModel[key] or 0) + 1
                 end
             end)
         end)
@@ -45435,7 +46570,9 @@ local function installRampFix()
     end
 
     local function ackCount(modelHash)
-        return ack.byModel[modelHash] or 0
+        local key = hashKey(modelHash)
+        if not key then return 0 end
+        return ack.byModel[key] or 0
     end
 
     local function waitAck(modelHash, beforeCount, timeout)
@@ -45473,6 +46610,123 @@ local function installRampFix()
         if waitAck(plan.hash, before, RAMP_WL_RETRY_TIMEOUT) then return true end
         return false, "no-ack"
     end
+
+    -- -----------------------------------------------------------------------
+    -- GENERAL WHITELIST ENTRY POINT (Seed prop route)
+    --
+    -- The operator-provided bridge sends the guard's plain event from inside
+    -- the guard VM: the native is parked in the local state bag and invoked
+    -- there, so the client-side trigger hook never sees a direct
+    -- TriggerServerEvent call. The V4 encrypted event remains the fallback,
+    -- because a renamed build can drop the plain handler while the encrypted
+    -- path still verifies.
+    -- -----------------------------------------------------------------------
+    local function serverResourceMap()
+        local gs = rawget(_G, "GlobalState")
+        local raw = gs and gs.WaveShield_ServerResources
+        if type(raw) == "table" then return raw end
+        if type(raw) == "string" then
+            local jsonLib = rawget(_G, "json")
+            if type(jsonLib) == "table" and type(jsonLib.decode) == "function" then
+                local ok, decoded = pcall(jsonLib.decode, raw)
+                if ok and type(decoded) == "table" then return decoded end
+            end
+            return decodeResourceMap(raw)
+        end
+        return nil
+    end
+
+    local function propResource(guard)
+        -- "monitor" is the host resource the operator's bridge targets. The
+        -- replicated server map is authoritative: a server-only resource can
+        -- be missing from the client-side GetResourceState even though the
+        -- server accepts it. Only fall back to the launder list when the map
+        -- does not list it.
+        local map = serverResourceMap()
+        if type(map) == "table" and map["monitor"] == true then return "monitor" end
+        if resourceStarted("monitor") then return "monitor" end
+        return launderResource(guard)
+    end
+
+    local function plainWhitelistSend(hash, resource)
+        local guard = findWaveshield()
+        if not guard then return false, "no-resource" end
+        if type(resource) ~= "string" or resource == "" then
+            return false, "no-resource"
+        end
+
+        if type(hash) ~= "number" then return false, "hash" end
+        -- %d rejects a high-bit hash on Lua builds with 32-bit integers.
+        -- A numeric literal keeps the payload a number on every runtime.
+        local hashLiteral = tostring(hash)
+
+        local code = ([[
+local _state = LocalPlayer.state
+local _key = math.random(999999, 999999999)..GetCurrentResourceName()..GetGameTimer()
+pcall(function()
+    _state:set(_key, TriggerServerEvent, false)
+    local ok = pcall(_state[_key], %q, %s, "CreateObject", %q)
+    pcall(function() _state:set(_key, nil, false) end)
+    if not ok then error("send") end
+end)
+]]):format(RAMP_WL_EVENT, hashLiteral, resource)
+
+        local api = rawget(_G, "Susano")
+        if type(api) ~= "table" or type(api.InjectResource) ~= "function" then
+            return false, "inject"
+        end
+
+        local injectionType = api.InjectionType
+        local threadType = (type(injectionType) == "table" and injectionType.NEW_THREAD)
+            or api.NEW_THREAD
+        local ok, result
+        if threadType ~= nil then
+            ok, result = pcall(api.InjectResource, guard, code, threadType)
+        else
+            ok, result = pcall(api.InjectResource, guard, code)
+        end
+        if not ok then return false, tostring(result) end
+        if result == false then return false, "inject-false" end
+        return true
+    end
+
+    local function wsWhitelist(hash)
+        local guard = findWaveshield()
+        if not guard then return false, "no-resource" end
+
+        local ent = waveshieldConfig()
+        local policy = objectPolicy(ent, hash)
+        if policy == "allowed" then return true, "allowed" end
+        if policy == "blocked" then return false, "blocked" end
+        if not ensureAck() then return false, "ack" end
+
+        local targetResource = propResource(guard)
+        local before = ackCount(hash)
+
+        if plainWhitelistSend(hash, targetResource) then
+            if waitAck(hash, before, RAMP_WL_TIMEOUT) then return true, "plain" end
+        end
+        if ackCount(hash) > before then return true, "plain" end
+
+        local sub, why = ensureSubstitution()
+        if not sub then return false, tostring(why or "crypto") end
+
+        before = ackCount(hash)
+        if not sendWhitelist(hash, targetResource, sub) then return false, "send" end
+        if waitAck(hash, before, RAMP_WL_RETRY_TIMEOUT) then return true, "v4" end
+        return false, "no-ack"
+    end
+
+    Menu.__vgd_wsObjectPolicy = function(hash)
+        return objectPolicy(waveshieldConfig(), hash)
+    end
+    Menu.__vgd_wsWhitelist = wsWhitelist
+    Menu.__vgd_wsCooldownMs = function()
+        local ent = waveshieldConfig()
+        if type(ent) ~= "table" or not ent.EnableObjectsLimiter then return 0 end
+        return cooldownFor(ent)
+    end
+    Menu.__vgd_wsResource = findWaveshield
 
     -- -----------------------------------------------------------------------
     -- GEOMETRY / ATTACH. One attach at spawn; the retry is one-shot and only
@@ -46544,7 +47798,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-11-29-r133"
+local MENU_REV = "2026-11-29-r139"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
