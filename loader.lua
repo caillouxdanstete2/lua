@@ -1745,6 +1745,14 @@ do
             Menu.Glow = 1.0 + 0.16 * math.sin(clock * 1.7)
             Menu.BarGlow = 0.82 + 0.18 * (0.5 + 0.5 * math.sin(clock * 1.45))
 
+            -- A list can shrink between two rebuild passes (a player left on
+            -- this very frame). Clamp the cursor and the scroll window before
+            -- the library draws, so a stale index can never paint a blank
+            -- slot under the last row.
+            if type(Menu.__vgdClampListWindow) == "function" then
+                Menu.__vgdClampListWindow()
+            end
+
             -- A new category, tab or visible row count fades its rows in and
             -- clears the previous overlay. Two scalar fields instead of a
             -- concatenated key: no per-frame string allocation and no chance
@@ -6626,277 +6634,510 @@ local function vehicleBadgeState(ped)
     return true, isDriver
 end
 
+-- ============================================================================
+-- ONLINE > PLAYER LIST: live row set
+-- ----------------------------------------------------------------------------
+-- The tab is a projection of the connected-player set, not a snapshot taken
+-- when the tab was first opened. Three rules keep it hole-free:
+--
+--   1. Rows are built into a local list and swapped into the tab with one
+--      assignment. A native/state read that fails mid-pass skips its own row
+--      instead of leaving the tab half-filled, and a failed pass keeps the
+--      previous complete list. The old builder wrote straight into the live
+--      table, so one failed read could truncate the list and a thrown error
+--      killed the updater thread outright.
+--   2. Every row carries a stable key. When the list is rebuilt, the cursor
+--      returns to the row it was on (same server id), not to the index that
+--      player used to occupy.
+--   3. When that row is gone, the cursor and the scroll window are clamped to
+--      the new list. The library draws one slot per visible row and skips the
+--      index once it passes #items, so an unclamped offset is exactly the
+--      empty band that appears under the last row after a leave.
+--
+-- Selection follows the same rule: a server id that is no longer connected is
+-- removed from Menu.SelectedPlayers on the pass that observes it, and if it
+-- was the primary target the target-bound features are released in the same
+-- tick instead of waiting on the streaming guard.
+-- ============================================================================
+
+-- Clamp the cursor and the visible window to the current row set. Runs after
+-- every rebuild and at the top of every render before the library draws, so a
+-- stale index can never survive one frame. Also snaps a cursor that landed on
+-- a separator to the nearest selectable row.
+function Menu.__vgdClampListWindow()
+    if type(Menu.OpenedCategory) ~= "number" then return false end
+    local category = Menu.Categories and Menu.Categories[Menu.OpenedCategory]
+    local tab = category and category.tabs and category.tabs[Menu.CurrentTab or 0]
+    local items = tab and tab.items
+    if type(items) ~= "table" then return false end
+
+    local total = #items
+    if total == 0 then
+        Menu.CurrentItem = 1
+        Menu.ItemScrollOffset = 0
+        return true
+    end
+
+    local current = tonumber(Menu.CurrentItem) or 1
+    if current < 1 then
+        current = 1
+    elseif current > total then
+        current = total
+    end
+    if total > 1 and items[current] and items[current].isSeparator then
+        for step = 1, total - 1 do
+            local forward = current + step
+            if forward > total then forward = forward - total end
+            if items[forward] and not items[forward].isSeparator then
+                current = forward
+                break
+            end
+        end
+    end
+    Menu.CurrentItem = current
+
+    local visible = tonumber(Menu.ItemsPerPage) or 8
+    if visible < 1 then visible = 1 end
+    local offset = tonumber(Menu.ItemScrollOffset) or 0
+    local maxOffset = total - visible
+    if maxOffset < 0 then maxOffset = 0 end
+    if current > offset + visible then offset = current - visible end
+    if current <= offset then offset = current - 1 end
+    if offset > maxOffset then offset = maxOffset end
+    if offset < 0 then offset = 0 end
+    if offset ~= Menu.ItemScrollOffset then Menu.ItemScrollOffset = offset end
+    return true
+end
+
+-- Fresh connected-id set. GetActivePlayers is a client cache, not a network
+-- call. Select All reads it at click time, so a row that left between the
+-- last rebuild and the click cannot be seeded into the selection.
+function Menu.__vgdConnectedServerIds()
+    local present = {}
+    if type(GetActivePlayers) ~= "function" then return present end
+    local ok, players = pcall(GetActivePlayers)
+    if not ok or type(players) ~= "table" then return present end
+    for index = 1, #players do
+        local okId, serverId = pcall(GetPlayerServerId, players[index])
+        serverId = okId and tonumber(serverId) or nil
+        if serverId and serverId > 0 then present[serverId] = true end
+    end
+    return present
+end
+
 local function UpdatePlayerList()
-    for _, cat in ipairs(Menu.Categories) do
+    local tab, tabCategoryIndex = nil, nil
+    for catIndex, cat in ipairs(Menu.Categories) do
         if cat.name == "Online" and cat.tabs then
-            for tabIdx, tab in ipairs(cat.tabs) do
-                if tab.name == "Player List" then
-                    for _, item in ipairs(tab.items) do
-                        if item.type == "selector" then
-                            if item.name == "Select" then
-                                Menu.PlayerListSelectIndex = item.selected or 1
-                            elseif item.name == "Teleport" then
-                                Menu.PlayerListTeleportIndex = item.selected or 1
-                            end
-                        elseif item.type == "toggle" and item.name == "Spectate Player" then
-                            Menu.PlayerListSpectateEnabled = item.value or false
-                        end
-                    end
-                    
-                    tab.items = {}
-                    
-                    Actions.spectateItem = {
-                        name = "Spectate Player",
-                        type = "toggle",
-                        value = Menu.PlayerListSpectateEnabled,
-                        targetBound = true
-                    }
-                    Actions.spectateItem.onClick = function(value)
-                        Menu.PlayerListSpectateEnabled = value
-                        ToggleSpectate(value)
-                    end
-                    table.insert(tab.items, Actions.spectateItem)
-                    
-                    Actions.teleportItem = {
-                        name = "Teleport",
-                        type = "selector",
-                        options = {"To Player", "Into Vehicle"},
-                        selected = Menu.PlayerListTeleportIndex
-                    }
-                    Actions.teleportItem.onClick = function(index, option)
-                        if not Menu.SelectedPlayer then return end
-                        
-                        if index == 1 then
-                            for _, player in ipairs(GetActivePlayers()) do
-                                if GetPlayerServerId(player) == Menu.SelectedPlayer then
-                                    local targetPed = GetPlayerPed(player)
-                                    if DoesEntityExist(targetPed) then
-                                        local coords = GetEntityCoords(targetPed)
-                                        SetEntityCoords(PlayerPedId(), coords.x, coords.y, coords.z)
-                                    end
-                                    break
-                                end
-                            end
-                        elseif index == 2 then
-                            for _, player in ipairs(GetActivePlayers()) do
-                                if GetPlayerServerId(player) == Menu.SelectedPlayer then
-                                    local targetPed = GetPlayerPed(player)
-                                    if DoesEntityExist(targetPed) then
-                                        local vehicle = GetVehiclePedIsIn(targetPed, false)
-                                        if vehicle and vehicle ~= 0 then
-                                            TaskWarpPedIntoVehicle(PlayerPedId(), vehicle, -2)
-                                        end
-                                    end
-                                    break
-                                end
-                            end
-                        end
-                    end
-                    table.insert(tab.items, Actions.teleportItem)
-                    
-                    local localPed = PlayerPedId()
-                    if not localPed or localPed == 0 then return end
-                    
-                    local localCoords = GetEntityCoords(localPed)
-                    local myPlayerId = PlayerId()
-                    local myServerId = GetPlayerServerId(myPlayerId)
-                    local myName = GetPlayerName(myPlayerId)
-                    
-                    -- Target Type is the Lock Player row's selector. The
-                    -- filter applies to other-player rows; self stays as the
-                    -- local identity row. Read every rebuild, so Left/Right on
-                    -- the row takes effect on the next frame.
-                    local otherPlayers = {}
-                    local targetFilter = 1
-                    if type(Menu.GetTargetType) == "function" then
-                        targetFilter = tonumber(Menu.GetTargetType()) or 1
-                    end
-                    if targetFilter < 1 or targetFilter > 3 then targetFilter = 1 end
-                    for _, player in ipairs(GetActivePlayers()) do
-                        if player ~= myPlayerId then
-                            local targetPed = GetPlayerPed(player)
-                            if targetPed and DoesEntityExist(targetPed) then
-                                local targetCoords = GetEntityCoords(targetPed)
-                                local distance = #(localCoords - targetCoords)
-                                
-                                local playerId = GetPlayerServerId(player)
-                                local playerName = GetPlayerName(player)
-                                local playerInVehicle, playerIsDriver = vehicleBadgeState(targetPed)
-                                local matchesFilter = targetFilter == 1
-                                    or (targetFilter == 2 and not playerInVehicle)
-                                    or (targetFilter == 3 and playerInVehicle)
-                                if matchesFilter then
-                                    table.insert(otherPlayers, {
-                                        id = playerId,
-                                        localId = player,
-                                        ped = targetPed,
-                                        name = playerName,
-                                        distance = math.floor(distance),
-                                        inVehicle = playerInVehicle,
-                                        inVehicleDriver = playerIsDriver,
-                                        dead = Menu.__vgdPlayerDeadFlag(targetPed),
-                                        inApartment = Menu.__vgdPlayerInteriorFlag(targetPed),
-                                    })
-                                end
-                            end
-                        end
-                    end
-                    
-                    table.sort(otherPlayers, function(a, b) return a.distance < b.distance end)
+            for _, candidate in ipairs(cat.tabs) do
+                if candidate.name == "Player List" then
+                    tab = candidate
+                    tabCategoryIndex = catIndex
+                    break
+                end
+            end
+        end
+        if tab then break end
+    end
+    if not tab then return false end
 
-                    -- Online row label: "ID - Name" plus the replicated radio
-                    -- channel, truncated to the width left by the status badges
-                    -- and the toggle. The identity reader is passive and cached;
-                    -- the row builder only reads its result. A staff row also
-                    -- carries nameColor so the library paints its pseudo red.
-                    local function playerRowLabel(playerId, playerName, identity, statusCount)
-                        local label = tostring(playerId) .. " - " .. tostring(playerName)
-                        local radio = type(identity) == "table" and identity.radio or nil
-                        if radio ~= nil and radio ~= "" and radio ~= "-" then
-                            label = label .. " | Radio " .. tostring(radio)
-                        end
-                        local sp = type(Menu.GetScaledPosition) == "function" and Menu.GetScaledPosition() or nil
-                        local menuWidth = (sp and tonumber(sp.width)) or (360 * (Menu.Scale or 1.0))
-                        local scale = Menu.Scale or 1.0
-                        local reserved = 60
-                        statusCount = tonumber(statusCount) or 0
-                        if statusCount > 0 then
-                            local badgeSize = 20 * scale
-                            local badgeGap = 4 * scale
-                            reserved = 52 + 8 + statusCount * (badgeSize + badgeGap) + 2
-                        end
-                        local maxWidth = menuWidth - 16 - reserved
-                        if maxWidth < 40 then maxWidth = 40 end
-                        if type(Menu.FitRowLabel) == "function" then
-                            return Menu.FitRowLabel(label, maxWidth)
-                        end
-                        return label
-                    end
+    -- Carry the operator's choice on the two selector rows across the swap.
+    -- The library mutates item.selected on Left/Right without calling onClick,
+    -- so the live row is the freshest source for those values. Toggles are not
+    -- read back: the library calls onClick on every change, so
+    -- Menu.PlayerListSpectateEnabled is already authoritative, and reading the
+    -- row would resurrect a toggle that ToggleSpectate refused.
+    for _, item in ipairs(tab.items or {}) do
+        if item.type == "selector" then
+            if item.name == "Select" then
+                Menu.PlayerListSelectIndex = item.selected or 1
+            elseif item.name == "Teleport" then
+                Menu.PlayerListTeleportIndex = item.selected or 1
+            end
+        end
+    end
 
-                    Actions.selectModeItem = {
-                        name = "Select",
-                        type = "selector",
-                        options = {"Select All", "Unselect All"},
-                        selected = Menu.PlayerListSelectIndex
-                    }
-                    Actions.selectModeItem.onClick = function(index, option)
-                        if index == 1 then
-                            Menu.SelectedPlayers = {}
-                            table.insert(Menu.SelectedPlayers, myServerId)
-                            Menu.SelectedPlayer = myServerId
-                            for _, playerData in ipairs(otherPlayers) do
-                                table.insert(Menu.SelectedPlayers, playerData.id)
-                            end
-                        elseif index == 2 then
-                            Menu.SelectedPlayer = nil
-                            Menu.SelectedPlayers = {}
-                        end
-                    end
-                    table.insert(tab.items, Actions.selectModeItem)
-                    
-                    table.insert(tab.items, {
-                        name = "",
-                        isSeparator = true,
-                        separatorText = "Player List"
-                    })
-                    
-                    local function isPlayerSelected(playerId)
-                        for _, selectedId in ipairs(Menu.SelectedPlayers) do
-                            if selectedId == playerId then
-                                return true
-                            end
-                        end
-                        return false
-                    end
-                    
-                    local function togglePlayerSelection(playerId)
-                        local found = false
-                        for i, selectedId in ipairs(Menu.SelectedPlayers) do
-                            if selectedId == playerId then
-                                table.remove(Menu.SelectedPlayers, i)
-                                found = true
-                                break
-                            end
-                        end
-                        if not found then
-                            table.insert(Menu.SelectedPlayers, playerId)
-                            Menu.SelectedPlayer = playerId
-                        else
-                            if Menu.SelectedPlayer == playerId then
-                                Menu.SelectedPlayer = Menu.SelectedPlayers[1] or nil
-                            end
-                        end
-                    end
-                    
-                    local selfPed = GetPlayerPed(myPlayerId)
-                    local selfInVehicle, selfIsDriver = vehicleBadgeState(selfPed)
-                    local selfIdentity = (type(Menu.ResolvePlayerIdentity) == "function")
-                        and Menu.ResolvePlayerIdentity(myPlayerId, selfPed, myServerId) or nil
-                    local selfDead = Menu.__vgdPlayerDeadFlag(selfPed)
-                    local selfInApartment = Menu.__vgdPlayerInteriorFlag(selfPed)
-                    local selfModerator = Menu.__vgdIdentityIsModerator(selfIdentity)
-                    local selfBadgeCount = 0
-                    if selfDead then selfBadgeCount = selfBadgeCount + 1 end
-                    if selfModerator then selfBadgeCount = selfBadgeCount + 1 end
-                    if selfInApartment then selfBadgeCount = selfBadgeCount + 1 end
-                    if selfInVehicle then selfBadgeCount = selfBadgeCount + 1 end
-                    local selfToggle = {
-                        name = playerRowLabel(myServerId, myName, selfIdentity, selfBadgeCount),
-                        type = "toggle",
-                        value = isPlayerSelected(myServerId),
-                        playerId = myServerId,
-                        isSelf = true,
-                        playerInVehicle = selfInVehicle,
-                        playerIsDriver = selfIsDriver,
-                        playerDead = selfDead,
-                        playerModerator = selfModerator,
-                        playerInApartment = selfInApartment,
-                        nameColor = selfModerator and Menu.__vgdStaffRowColor or nil,
-                    }
-                    selfToggle.onClick = function(value)
-                        togglePlayerSelection(selfToggle.playerId)
-                    end
-                    table.insert(tab.items, selfToggle)
-                    
-                    for _, playerData in ipairs(otherPlayers) do
-                        local identity = (type(Menu.ResolvePlayerIdentity) == "function")
-                            and Menu.ResolvePlayerIdentity(playerData.localId, playerData.ped, playerData.id) or nil
-                        local moderator = Menu.__vgdIdentityIsModerator(identity)
-                        local badgeCount = 0
-                        if playerData.dead then badgeCount = badgeCount + 1 end
-                        if moderator then badgeCount = badgeCount + 1 end
-                        if playerData.inApartment then badgeCount = badgeCount + 1 end
-                        if playerData.inVehicle then badgeCount = badgeCount + 1 end
-                        local playerToggle = {
-                            name = playerRowLabel(playerData.id, playerData.name, identity, badgeCount),
-                            type = "toggle",
-                            value = isPlayerSelected(playerData.id),
-                            playerId = playerData.id,
-                            playerInVehicle = playerData.inVehicle,
-                            playerIsDriver = playerData.inVehicleDriver,
-                            playerDead = playerData.dead,
-                            playerModerator = moderator,
-                            playerInApartment = playerData.inApartment,
-                            nameColor = moderator and Menu.__vgdStaffRowColor or nil,
-                        }
-                        playerToggle.onClick = function(value)
-                            togglePlayerSelection(playerToggle.playerId)
-                        end
-                        table.insert(tab.items, playerToggle)
-                    end
+    -- Stable capture of the row the cursor is on. The list is about to be
+    -- replaced; without this key the cursor would stay on an index and jump
+    -- to whoever inherited it when a player above leaves.
+    local previousItem = tab.items and tab.items[tonumber(Menu.CurrentItem) or 0]
+    local previousKey = type(previousItem) == "table" and previousItem.rowKey or nil
 
-                    return
+    local localPed = PlayerPedId()
+    if not localPed or localPed == 0 then return false end
+    local okCoords, localCoords = pcall(GetEntityCoords, localPed)
+    if not okCoords or localCoords == nil then return false end
+    local myPlayerId = PlayerId()
+    local myServerId = GetPlayerServerId(myPlayerId)
+    local myName = GetPlayerName(myPlayerId) or "Unknown"
+
+    local newItems = {}
+    local rowIndexByKey = {}
+    local present = {}
+    if myServerId then present[myServerId] = true end
+
+    local function pushRow(row)
+        if type(row) ~= "table" then return end
+        rowIndexByKey[row.rowKey] = #newItems + 1
+        newItems[#newItems + 1] = row
+    end
+
+    local spectate = {
+        name = "Spectate Player",
+        type = "toggle",
+        value = Menu.PlayerListSpectateEnabled,
+        targetBound = true,
+        rowKey = "spectate",
+    }
+    spectate.onClick = function(value)
+        Menu.PlayerListSpectateEnabled = value
+        ToggleSpectate(value)
+    end
+    Actions.spectateItem = spectate
+    pushRow(spectate)
+
+    local teleport = {
+        name = "Teleport",
+        type = "selector",
+        options = {"To Player", "Into Vehicle"},
+        selected = Menu.PlayerListTeleportIndex,
+        rowKey = "teleport",
+    }
+    teleport.onClick = function(index, option)
+        if not Menu.SelectedPlayer then return end
+
+        if index == 1 then
+            for _, player in ipairs(GetActivePlayers()) do
+                if GetPlayerServerId(player) == Menu.SelectedPlayer then
+                    local targetPed = GetPlayerPed(player)
+                    if DoesEntityExist(targetPed) then
+                        local coords = GetEntityCoords(targetPed)
+                        SetEntityCoords(PlayerPedId(), coords.x, coords.y, coords.z)
+                    end
+                    break
+                end
+            end
+        elseif index == 2 then
+            for _, player in ipairs(GetActivePlayers()) do
+                if GetPlayerServerId(player) == Menu.SelectedPlayer then
+                    local targetPed = GetPlayerPed(player)
+                    if DoesEntityExist(targetPed) then
+                        local vehicle = GetVehiclePedIsIn(targetPed, false)
+                        if vehicle and vehicle ~= 0 then
+                            TaskWarpPedIntoVehicle(PlayerPedId(), vehicle, -2)
+                        end
+                    end
+                    break
                 end
             end
         end
     end
+    Actions.teleportItem = teleport
+    pushRow(teleport)
+
+    -- Target Type is the Lock Player row's selector. The filter applies to
+    -- other-player rows; self stays as the local identity row. Read every
+    -- rebuild, so Left/Right on the row takes effect on the next pass.
+    local otherPlayers = {}
+    local targetFilter = 1
+    if type(Menu.GetTargetType) == "function" then
+        targetFilter = tonumber(Menu.GetTargetType()) or 1
+    end
+    if targetFilter < 1 or targetFilter > 3 then targetFilter = 1 end
+
+    local activePlayers = GetActivePlayers() or {}
+    for _, player in ipairs(activePlayers) do
+        local okId, serverId = pcall(GetPlayerServerId, player)
+        serverId = okId and tonumber(serverId) or nil
+        if serverId then present[serverId] = true end
+
+        if player ~= myPlayerId and serverId and serverId > 0 then
+            local okPlayer, collected = pcall(function()
+                local targetPed = GetPlayerPed(player)
+                if not targetPed or targetPed == 0 or not DoesEntityExist(targetPed) then
+                    return nil
+                end
+                local targetCoords = GetEntityCoords(targetPed)
+                local distance = #(localCoords - targetCoords)
+                local playerInVehicle, playerIsDriver = vehicleBadgeState(targetPed)
+                local matchesFilter = targetFilter == 1
+                    or (targetFilter == 2 and not playerInVehicle)
+                    or (targetFilter == 3 and playerInVehicle)
+                if not matchesFilter then return nil end
+                return {
+                    id = serverId or 0,
+                    localId = player,
+                    ped = targetPed,
+                    name = GetPlayerName(player) or "Unknown",
+                    distance = math.floor(distance),
+                    inVehicle = playerInVehicle,
+                    inVehicleDriver = playerIsDriver,
+                    dead = Menu.__vgdPlayerDeadFlag(targetPed),
+                    inApartment = Menu.__vgdPlayerInteriorFlag(targetPed),
+                }
+            end)
+            if okPlayer and type(collected) == "table" then
+                otherPlayers[#otherPlayers + 1] = collected
+            end
+        end
+    end
+
+    table.sort(otherPlayers, function(a, b)
+        if a.distance ~= b.distance then return a.distance < b.distance end
+        -- Server ids are unique, so equal distances never reorder between
+        -- passes; a distance-only compare would let the unstable sort shuffle
+        -- tied rows four times a second on a busy server.
+        return a.id < b.id
+    end)
+
+    -- Online row label: "ID - Name" plus the replicated radio channel,
+    -- truncated to the width left by the status badges and the toggle. The
+    -- identity reader is passive and cached; the row builder only reads its
+    -- result. A staff row also carries nameColor so the library paints its
+    -- pseudo red.
+    local function playerRowLabel(playerId, playerName, identity, statusCount)
+        local label = tostring(playerId) .. " - " .. tostring(playerName)
+        local radio = type(identity) == "table" and identity.radio or nil
+        if radio ~= nil and radio ~= "" and radio ~= "-" then
+            label = label .. " | Radio " .. tostring(radio)
+        end
+        local sp = type(Menu.GetScaledPosition) == "function" and Menu.GetScaledPosition() or nil
+        local menuWidth = (sp and tonumber(sp.width)) or (360 * (Menu.Scale or 1.0))
+        local scale = Menu.Scale or 1.0
+        local reserved = 60
+        statusCount = tonumber(statusCount) or 0
+        if statusCount > 0 then
+            local badgeSize = 20 * scale
+            local badgeGap = 4 * scale
+            reserved = 52 + 8 + statusCount * (badgeSize + badgeGap) + 2
+        end
+        local maxWidth = menuWidth - 16 - reserved
+        if maxWidth < 40 then maxWidth = 40 end
+        if type(Menu.FitRowLabel) == "function" then
+            return Menu.FitRowLabel(label, maxWidth)
+        end
+        return label
+    end
+
+    local selectModeItem = {
+        name = "Select",
+        type = "selector",
+        options = {"Select All", "Unselect All"},
+        selected = Menu.PlayerListSelectIndex,
+        rowKey = "select",
+    }
+    selectModeItem.onClick = function(index, option)
+        if index == 1 then
+            -- Selection is the server-id set the other tabs act on. Seed only
+            -- ids that are connected at click time; the next rebuild prunes
+            -- anything that leaves afterwards, so Select All cannot carry a
+            -- ghost target into a multi-player action.
+            local live = Menu.__vgdConnectedServerIds()
+            local nextSelection = { myServerId }
+            for _, playerData in ipairs(otherPlayers) do
+                if live[playerData.id] then
+                    nextSelection[#nextSelection + 1] = playerData.id
+                end
+            end
+            Menu.SelectedPlayers = nextSelection
+            Menu.SelectedPlayer = myServerId
+        elseif index == 2 then
+            Menu.SelectedPlayer = nil
+            Menu.SelectedPlayers = {}
+        end
+    end
+    Actions.selectModeItem = selectModeItem
+    pushRow(selectModeItem)
+
+    pushRow({
+        name = "",
+        isSeparator = true,
+        separatorText = "Player List",
+        rowKey = "separator",
+    })
+
+    local function isPlayerSelected(playerId)
+        for _, selectedId in ipairs(Menu.SelectedPlayers) do
+            if selectedId == playerId then
+                return true
+            end
+        end
+        return false
+    end
+
+    local function togglePlayerSelection(playerId)
+        local found = false
+        for i, selectedId in ipairs(Menu.SelectedPlayers) do
+            if selectedId == playerId then
+                table.remove(Menu.SelectedPlayers, i)
+                found = true
+                break
+            end
+        end
+        if not found then
+            table.insert(Menu.SelectedPlayers, playerId)
+            Menu.SelectedPlayer = playerId
+        else
+            if Menu.SelectedPlayer == playerId then
+                Menu.SelectedPlayer = Menu.SelectedPlayers[1] or nil
+            end
+        end
+    end
+
+    local okSelfPed, selfPed = pcall(GetPlayerPed, myPlayerId)
+    if not okSelfPed or not selfPed or selfPed == 0 then selfPed = localPed end
+    local selfInVehicle, selfIsDriver = vehicleBadgeState(selfPed)
+    local selfIdentity = nil
+    if type(Menu.ResolvePlayerIdentity) == "function" then
+        local okIdentity, resolved = pcall(Menu.ResolvePlayerIdentity, myPlayerId, selfPed, myServerId)
+        if okIdentity then selfIdentity = resolved end
+    end
+    local selfDead = Menu.__vgdPlayerDeadFlag(selfPed)
+    local selfInApartment = Menu.__vgdPlayerInteriorFlag(selfPed)
+    local selfModerator = Menu.__vgdIdentityIsModerator(selfIdentity)
+    local selfBadgeCount = 0
+    if selfDead then selfBadgeCount = selfBadgeCount + 1 end
+    if selfModerator then selfBadgeCount = selfBadgeCount + 1 end
+    if selfInApartment then selfBadgeCount = selfBadgeCount + 1 end
+    if selfInVehicle then selfBadgeCount = selfBadgeCount + 1 end
+    local selfToggle = {
+        name = playerRowLabel(myServerId, myName, selfIdentity, selfBadgeCount),
+        type = "toggle",
+        value = isPlayerSelected(myServerId),
+        playerId = myServerId,
+        rowKey = "self",
+        isSelf = true,
+        playerInVehicle = selfInVehicle,
+        playerIsDriver = selfIsDriver,
+        playerDead = selfDead,
+        playerModerator = selfModerator,
+        playerInApartment = selfInApartment,
+        nameColor = selfModerator and Menu.__vgdStaffRowColor or nil,
+    }
+    selfToggle.onClick = function(value)
+        togglePlayerSelection(selfToggle.playerId)
+    end
+    pushRow(selfToggle)
+
+    for _, playerData in ipairs(otherPlayers) do
+        -- A row is one player; a failed identity read must cost that row, not
+        -- the whole pass. The row falls back to the base colour and no radio.
+        local okRow, row = pcall(function()
+            local identity = nil
+            if type(Menu.ResolvePlayerIdentity) == "function" then
+                local okIdentity, resolved = pcall(Menu.ResolvePlayerIdentity,
+                    playerData.localId, playerData.ped, playerData.id)
+                if okIdentity then identity = resolved end
+            end
+            local moderator = Menu.__vgdIdentityIsModerator(identity)
+            local badgeCount = 0
+            if playerData.dead then badgeCount = badgeCount + 1 end
+            if moderator then badgeCount = badgeCount + 1 end
+            if playerData.inApartment then badgeCount = badgeCount + 1 end
+            if playerData.inVehicle then badgeCount = badgeCount + 1 end
+            local playerToggle = {
+                name = playerRowLabel(playerData.id, playerData.name, identity, badgeCount),
+                type = "toggle",
+                value = isPlayerSelected(playerData.id),
+                playerId = playerData.id,
+                rowKey = "player:" .. tostring(playerData.id),
+                playerInVehicle = playerData.inVehicle,
+                playerIsDriver = playerData.inVehicleDriver,
+                playerDead = playerData.dead,
+                playerModerator = moderator,
+                playerInApartment = playerData.inApartment,
+                nameColor = moderator and Menu.__vgdStaffRowColor or nil,
+            }
+            playerToggle.onClick = function(value)
+                togglePlayerSelection(playerToggle.playerId)
+            end
+            return playerToggle
+        end)
+        if okRow and type(row) == "table" then pushRow(row) end
+    end
+
+    -- One observable write: from this line on the renderer sees a complete
+    -- list. A pass that failed above never reaches it and keeps the previous
+    -- complete list instead of a truncated one.
+    tab.items = newItems
+
+    -- Selection hygiene. A server id that is no longer connected cannot be a
+    -- target: prune it the same second it leaves, so Select All, the door rows
+    -- and the multi-target actions can only ever list live ids. Prune in place
+    -- so modules that captured the table keep the same reference.
+    local selectedPlayers = Menu.SelectedPlayers
+    if type(selectedPlayers) == "table" then
+        local kept, seen = {}, {}
+        for index = 1, #selectedPlayers do
+            local id = tonumber(selectedPlayers[index])
+            if id and present[id] and not seen[id] then
+                kept[#kept + 1] = id
+                seen[id] = true
+            end
+        end
+        for index = #selectedPlayers, 1, -1 do selectedPlayers[index] = nil end
+        for index = 1, #kept do selectedPlayers[index] = kept[index] end
+    end
+
+    local primary = tonumber(Menu.SelectedPlayer)
+    if Menu.SelectedPlayer ~= nil and (primary == nil or not present[primary]) then
+        Menu.SelectedPlayer = nil
+        if type(Menu.ResetTargetFeatures) == "function" then
+            pcall(Menu.ResetTargetFeatures, "player left")
+        end
+    end
+
+    -- Re-anchor the cursor on its row key, then clamp. When the row survived,
+    -- the cursor moves with the player instead of silently switching to the
+    -- row that inherited its index. Menu.CurrentItem is shared by every tab, so
+    -- this only runs while the Player List itself is the open tab: a rebuild
+    -- must never move the cursor of the Search or Troll tab the operator is
+    -- actually looking at.
+    local listOpen = Menu.OpenedCategory == tabCategoryIndex
+        and Menu.Categories[tabCategoryIndex] ~= nil
+        and Menu.Categories[tabCategoryIndex].tabs ~= nil
+        and Menu.Categories[tabCategoryIndex].tabs[Menu.CurrentTab or 0] == tab
+    if listOpen then
+        if previousKey ~= nil and rowIndexByKey[previousKey] ~= nil then
+            Menu.CurrentItem = rowIndexByKey[previousKey]
+        else
+            local current = tonumber(Menu.CurrentItem) or 1
+            if current < 1 then current = 1 end
+            if current > #newItems then current = #newItems end
+            Menu.CurrentItem = current
+        end
+        Menu.__vgdClampListWindow()
+    end
+    return true
 end
 
+-- Guarded rebuild entry point. Every caller (the background thread, a test)
+-- goes through it, so no caller can inherit a thrown error from a failed
+-- native/state read. A failed pass returns false and keeps the previous
+-- complete row set.
+function Menu.RefreshPlayerList()
+    local ok, result = pcall(UpdatePlayerList)
+    if not ok then
+        if not Menu.__vgdPlayerListWarned then
+            Menu.__vgdPlayerListWarned = true
+            print("[Menu] player list rebuild: " .. tostring(result))
+        end
+        return false
+    end
+    return result == true
+end
+
+-- Rebuild cadence: four passes per second. Fast enough that a leave is barely
+-- perceptible, slow enough that identity and state-bag reads stay off the
+-- render thread's hot path. A failed pass is contained: the tab keeps the
+-- previous complete row set and the loop keeps living, so a transient read
+-- error can never freeze the list (the old per-frame build died with its
+-- thread and left the stale rows in place).
 Citizen.CreateThread(function()
     Wait(500)
     while true do
-        UpdatePlayerList()
-        Wait(0)
+        Menu.RefreshPlayerList()
+        Wait(250)
     end
 end)
 
@@ -43429,9 +43670,10 @@ end
 -- is the public path: toggling it off runs the stop chunk and clears the intent
 -- flag that 11_evasion reads before yielding the anti-spectate protection.
 --
--- The flag is checked in addition to the row because the base loader mirrors it
--- from the row on every Player List rebuild. If the row is gone but the intent
--- is still set, clearing the flag at least stops the protection from yielding;
+-- The flag is checked in addition to the row because the row onClick is the
+-- only writer of the flag: it stays valid even if the row object was just
+-- replaced by a Player List rebuild. If the row is gone but the intent is
+-- still set, clearing the flag at least stops the protection from yielding;
 -- the loop itself can only be stopped through the row that owns it.
 UI.stopSpectate = function()
     local row = findItem("Online", "Player List", "Spectate Player")
@@ -43684,10 +43926,10 @@ local function installBypassProfiles()
     -- self-kick, and on servers that swap KICK for BanEventHandler it is a
     -- self-ban. The heartbeat must keep running; the choke is the only safe
     -- action on this vendor.
-    -- The server profile is the one piece of session state the Seed prop
-    -- route reads. Every row below sets it as it arms its vendor layer, and
-    -- the selector is the same state with a visible face, so the operator can
-    -- change the prop route without re-arming a bypass.
+    -- The server profile is the one piece of session state the WaveShield prop
+    -- route reads. The tab is action-only: clicking a row sets that profile and
+    -- arms its vendor layer in the same click. There is no selector row, so the
+    -- prop route and the armed layer cannot disagree.
     local profiles = {
         { key = "auto", label = "Auto", apply = nil },
         { key = "universal", label = "Universal", apply = function()
@@ -43730,7 +43972,7 @@ local function installBypassProfiles()
         { key = "raven", label = "Raven", apply = function()
             -- Profile applies are idempotent enablers. The dedicated "Raven
             -- off" row is the only path that disables the grace window, so a
-            -- selector pass over Raven cannot turn an armed layer off.
+            -- Raven click cannot turn an armed layer off.
             V.setRaven(true)
         end },
         { key = "cyberac", label = "CyberAC", apply = function()
@@ -43746,26 +43988,29 @@ local function installBypassProfiles()
         return 1
     end
 
-    local profileRow = {
-        name = "Active profile",
-        type = "selector",
-        options = {},
-        selected = 1,
-        onClick = function(index)
-            local entry = profiles[index]
-            if not entry then return end
-            -- The selector is the profile state, not a bypass trigger: it
-            -- moves the prop route without re-arming a vendor layer.
-            Menu.__vgdSetBypassProfile(entry.key)
-        end,
-    }
-    for i = 1, #profiles do
-        profileRow.options[i] = profiles[i].label
+    -- The active profile has no row of its own: its action row carries the
+    -- same green label tint Staff Mode uses while armed, so the state stays
+    -- visible without adding a selector. Auto clears every tint.
+    local profileRows = {}
+    local activeProfileColor = { r = 0.35, g = 0.75, b = 0.42 }
+
+    local function repaintProfileRows(key)
+        for i = 1, #profiles do
+            if profiles[i].key ~= "auto" then
+                local row = profileRows[profiles[i].key]
+                if row then
+                    row.nameColor = (profiles[i].key == key) and activeProfileColor or nil
+                end
+            end
+        end
     end
 
     Menu.__vgdRefreshBypassProfile = function()
         local key = type(Menu.BypassProfile) == "string" and Menu.BypassProfile or "auto"
-        profileRow.selected = profileIndex(key)
+        repaintProfileRows(key)
+        if type(Menu.__vgdRefreshPropRoute) == "function" then
+            Menu.__vgdRefreshPropRoute()
+        end
     end
 
     local function setProfileState(key)
@@ -43776,9 +44021,6 @@ local function installBypassProfiles()
         Menu.BypassProfile = entry.key ~= "auto" and entry.key or nil
         Menu.BypassProfileLabel = entry.label
         Menu.__vgdRefreshBypassProfile()
-        if type(Menu.__vgdRefreshPropRoute) == "function" then
-            Menu.__vgdRefreshPropRoute()
-        end
         return true
     end
 
@@ -43798,40 +44040,44 @@ local function installBypassProfiles()
         return true
     end
 
-    -- A config load restores the selector index without calling onClick. Sync
-    -- the profile string from the row so the prop route cannot show WaveShield
-    -- while the spawner still uses the direct path.
+    -- A config load used to restore the selector index without firing onClick.
+    -- There is no selector anymore, so this seam only validates the restored
+    -- profile string and repaints the route and the active row. It never
+    -- re-arms a profile.
     Menu.__vgdBypassProfileSync = function()
-        local entry = profiles[profileRow.selected or 1]
-        if not entry then return end
-        setProfileState(entry.key)
+        local key = type(Menu.BypassProfile) == "string" and Menu.BypassProfile or "auto"
+        setProfileState(key)
     end
 
     local function profileAction(key)
-        return function() Menu.__vgdApplyBypassProfile(key) end
+        local entry = profiles[profileIndex(key)]
+        local row = {
+            name = entry.label,
+            type = "action",
+            onClick = function() Menu.__vgdApplyBypassProfile(key) end,
+        }
+        profileRows[key] = row
+        return row
     end
 
     tab.items = {
-        { name = "", isSeparator = true, separatorText = "Server profile" },
-        profileRow,
-        { name = "", isSeparator = true, separatorText = "Apply bypass" },
-        { name = "Universal", type = "action", onClick = profileAction("universal") },
-        { name = "WaveShield", type = "action", onClick = profileAction("waveshield") },
-        { name = "FiveGuard", type = "action", onClick = profileAction("fiveguard") },
-        { name = "Electron AC", type = "action", onClick = profileAction("electron") },
-        { name = "Reason AC", type = "action", onClick = profileAction("reason") },
-        { name = "Eagle AC", type = "action", onClick = profileAction("eagle") },
-        { name = "Seed", type = "action", onClick = profileAction("seed") },
-        { name = "Dynasty", type = "action", onClick = profileAction("dynasty") },
-        { name = "Raven", type = "action", onClick = profileAction("raven") },
+        profileAction("universal"),
+        profileAction("waveshield"),
+        profileAction("fiveguard"),
+        profileAction("electron"),
+        profileAction("reason"),
+        profileAction("eagle"),
+        profileAction("seed"),
+        profileAction("dynasty"),
+        profileAction("raven"),
         { name = "Raven off", type = "action", onClick = function()
             V.setRaven(false)
             Menu.__vgdSetBypassProfile("auto")
         end },
-        { name = "CyberAC", type = "action", onClick = profileAction("cyberac") },
+        profileAction("cyberac"),
     }
 
-    Menu.__vgdRefreshBypassProfile()
+    Menu.__vgdBypassProfileSync()
     return true
 end
 
@@ -47230,22 +47476,52 @@ end
 function Menu.__vgdInstallSearch()
     local existing = findCategory("Search")
 
-    local function focusItem(category, targetTab, targetItem)
+    local function focusItem(category, targetTab, targetItem, targetRowKey)
+        local wantedName = type(targetItem) == "table" and targetItem.name or nil
+        local wantedType = type(targetItem) == "table" and targetItem.type or nil
         for categoryIndex, candidate in ipairs(Menu.Categories or {}) do
             if candidate == category then
                 for tabIndex, tabCandidate in ipairs(candidate.tabs or {}) do
                     if tabCandidate == targetTab then
-                        for itemIndex, itemCandidate in ipairs(tabCandidate.items or {}) do
+                        local items = tabCandidate.items or {}
+                        local foundIndex = nil
+                        for itemIndex, itemCandidate in ipairs(items) do
                             if itemCandidate == targetItem then
-                                Menu.CurrentCategory = categoryIndex
-                                Menu.OpenedCategory = categoryIndex
-                                Menu.CurrentTab = tabIndex
-                                Menu.CurrentItem = itemIndex
-                                Menu.ItemScrollOffset = math.max(0, itemIndex - 1)
-                                Menu.CategorySelectorY = 0
-                                Menu.CategoryScrollOffset = 0
-                                return true
+                                foundIndex = itemIndex
+                                break
                             end
+                        end
+                        -- A rebuild (the live Player List swaps its rows four
+                        -- times a second) makes the captured object stale. The
+                        -- stable row key is the identity; the name+type pair is
+                        -- the fallback for rows that do not carry one. Without
+                        -- this the result of a search silently did nothing.
+                        if not foundIndex and targetRowKey ~= nil then
+                            for itemIndex, itemCandidate in ipairs(items) do
+                                if itemCandidate.rowKey == targetRowKey then
+                                    foundIndex = itemIndex
+                                    break
+                                end
+                            end
+                        end
+                        if not foundIndex and wantedName ~= nil then
+                            for itemIndex, itemCandidate in ipairs(items) do
+                                if itemCandidate.name == wantedName
+                                    and itemCandidate.type == wantedType then
+                                    foundIndex = itemIndex
+                                    break
+                                end
+                            end
+                        end
+                        if foundIndex then
+                            Menu.CurrentCategory = categoryIndex
+                            Menu.OpenedCategory = categoryIndex
+                            Menu.CurrentTab = tabIndex
+                            Menu.CurrentItem = foundIndex
+                            Menu.ItemScrollOffset = math.max(0, foundIndex - 1)
+                            Menu.CategorySelectorY = 0
+                            Menu.CategoryScrollOffset = 0
+                            return true
                         end
                     end
                 end
@@ -47289,12 +47565,13 @@ function Menu.__vgdInstallSearch()
                                 and type(itemName) == "string" and itemName ~= ""
                                 and string.find(string.lower(itemName), needle, 1, true) then
                                 local categoryRef, tabRef, itemRef = category, targetTab, targetItem
+                                local rowKeyRef = targetItem.rowKey
                                 rows[#rows + 1] = {
                                     name = itemName .. "  [" .. categoryLabel .. " / " .. targetTab.name .. "]",
                                     type = "action",
                                     onClick = function()
                                         Menu.__vgdSearchText = ""
-                                        focusItem(categoryRef, tabRef, itemRef)
+                                        focusItem(categoryRef, tabRef, itemRef, rowKeyRef)
                                     end,
                                 }
                             end
@@ -47798,7 +48075,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-11-29-r139"
+local MENU_REV = "2026-11-30-r140"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
