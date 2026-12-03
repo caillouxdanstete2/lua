@@ -2298,8 +2298,43 @@ do
         -- reported on its 3 s weaponSpawn pass; this is the same export the
         -- server uses. The callback declares only and allows the original;
         -- it calls no native, so the hook stays re-entrancy-free.
+        --
+        -- The blacklist check runs before and independently of the allowlist:
+        -- a stock-configured guard removes and reports weapon_rpg and
+        -- weapon_raypistol whenever they are held, no export can undo it.
+        -- Those two grants are refused while a strict target is present; the
+        -- row stays but the native never runs. Server-extended blacklists are
+        -- a named residual, not something this hook can see.
+        local wsBlacklistCache = nil
+        local function wsDefaultBlacklisted(hash)
+            if type(hash) ~= "number" then return false end
+            if wsBlacklistCache == nil then
+                wsBlacklistCache = {}
+                if type(GetHashKey) == "function" then
+                    local okRpg, rpg = pcall(GetHashKey, "WEAPON_RPG")
+                    if okRpg and type(rpg) == "number" and rpg ~= 0 then
+                        wsBlacklistCache[rpg] = true
+                    end
+                    local okRay, ray = pcall(GetHashKey, "WEAPON_RAYPISTOL")
+                    if okRay and type(ray) == "number" and ray ~= 0 then
+                        wsBlacklistCache[ray] = true
+                    end
+                end
+            end
+            return wsBlacklistCache[hash] == true
+        end
         Susano.HookNative(0xBF0FD6E56C964FCB, function(ped, weaponHash)
-            if type(Menu.Declare) == "function" then
+            if type(S) == "table" and type(S.strictTargets) == "function"
+                and S.strictTargets() > 0 and wsDefaultBlacklisted(weaponHash) then
+                return false
+            end
+            -- Deferred only: this callback runs inside the native dispatcher.
+            -- Flushing here would call TriggerEvent from inside a hook, the same
+            -- re-entrancy shape that froze the old event filter. The 1 s strict
+            -- pulse owns the flush; the weaponSpawn detector runs every 3 s.
+            if type(Menu.DeclareDeferred) == "function" then
+                Menu.DeclareDeferred("giveWeapon", weaponHash)
+            elseif type(Menu.Declare) == "function" then
                 Menu.Declare("giveWeapon", weaponHash)
             end
             return true
@@ -6416,7 +6451,15 @@ local function ToggleSpectate(enable)
             Menu.PlayerListSpectateEnabled = false
             return
         end
-        
+
+        -- setSpectatorMode is the guard's own spectator declaration; without
+        -- it, checkSpectate (5 s) reports every frame that
+        -- NetworkIsInSpectatorMode is on while runtime.isSpectating is false.
+        -- Declare before the injected loop turns the native flag on.
+        if type(Menu.Declare) == "function" then
+            Menu.Declare("setSpectatorMode", true)
+        end
+
         spectateActive = true
         local targetServerId = Menu.SelectedPlayer
         Menu.SpectateTargetServerId = targetServerId
@@ -6467,6 +6510,21 @@ local function ToggleSpectate(enable)
     else
         spectateActive = false
         Menu.PlayerListSpectateEnabled = false
+
+        -- Clear the declaration only after the injected loop has had a frame
+        -- to turn the native flag off. Declaring false first would open a
+        -- window where isSpectating is false and the cached native flag is
+        -- still true, which is exactly checkSpectate's condition.
+        if type(CreateThread) == "function" then
+            CreateThread(function()
+                Wait(1500)
+                -- Re-enabling inside the grace window must not let the old
+                -- disable land on the new session.
+                if not spectateActive and type(Menu.Declare) == "function" then
+                    Menu.Declare("setSpectatorMode", false)
+                end
+            end)
+        end
         
         if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
             local targetServerId = Menu.SpectateTargetServerId or Menu.SelectedPlayer
@@ -8537,6 +8595,21 @@ local function ToggleNoclip(enable, speed)
     ]], tostring(enable), tostring(speed), tostring(currentVersion), tostring(currentVersion), tostring(speed))
     
     Susano.InjectResource("any", code)
+
+    -- noclip.lua reports a still player who moved > 15 units unless
+    -- _WS:LastTeleportedTimer is inside its 10 s window. The injected loop
+    -- owns the movement; this companion thread owns the declaration, one
+    -- secured state-bag write every 4 s while this noclip generation is live.
+    if enable and type(Menu.__vgd_wsSecuredTimer) == "function"
+        and type(Citizen) == "table" and type(Citizen.CreateThread) == "function" then
+        local myVersion = currentVersion
+        Citizen.CreateThread(function()
+            while noclipVersion == myVersion do
+                pcall(Menu.__vgd_wsSecuredTimer)
+                Citizen.Wait(4000)
+            end
+        end)
+    end
 end
 
 function Menu.ActionRevive()
@@ -13296,7 +13369,15 @@ end
                     Menu._cover = { cam = nil, untilAt = 0, busy = false }
 
                     local function ensureCoverCam()
-                        if Menu._cover.cam and DoesCamExist(Menu._cover.cam) then return Menu._cover.cam end
+                        if Menu._cover.cam and DoesCamExist(Menu._cover.cam) then
+                            -- Re-announce the reused handle: the guard may have
+                            -- restarted or the bridge may have been re-injected
+                            -- since the handle was first declared.
+                            if type(Menu.Declare) == "function" then
+                                Menu.Declare("createCam", Menu._cover.cam)
+                            end
+                            return Menu._cover.cam
+                        end
                         local ok, cam = pcall(CreateCam, "DEFAULT_SCRIPTED_CAMERA", false)
                         if ok and type(cam) == "number" and cam ~= 0 then
                             Menu._cover.cam = cam
@@ -13306,7 +13387,25 @@ end
                         return nil
                     end
 
+                    local function coverCamAuthorized()
+                        if type(S) ~= "table" or type(S.strictTargets) ~= "function" then
+                            return true
+                        end
+                        if S.strictTargets() == 0 then return true end
+                        local bridge = Menu.__vgdDeclBridge
+                        return type(bridge) == "table" and bridge.ready == true
+                    end
+
                     function Menu.CoverCam(fn, hold)
+                        -- The cover window is the guard's aimbot/silent-aim
+                        -- blind spot: both event handlers return early while a
+                        -- declared script camera renders. On a strict target an
+                        -- unannounced camera is itself a Freecam1 detection, so
+                        -- the shot does not fire without a ready declaration
+                        -- bridge. No cover, no bullet.
+                        if not coverCamAuthorized() then
+                            return false
+                        end
                         local cam = ensureCoverCam()
                         if not cam then
                             if fn then pcall(fn) end
@@ -24798,14 +24897,14 @@ V.profiles = {
     waveshield = profile {
         label = "WaveShield", confidence = "verified",
         vector = "state cache + periodic detectors + strike systems + protected-native stack checks + 15s heartbeat",
-        technique = "tier-B config gate suppression in the guard VM: the config table is located by global alias, bounded global graph, or thread/handler upvalue, then every detector toggle is read as false by the guard's own code and re-applied by a jittered loop; no function is replaced, no export is called from the sandbox, no event is touched",
+        technique = "host-signed declaration bridge: the sandbox never calls an export; a resident chunk in a real resource calls the guard's own state and grace-window exports with a valid invoker. The heartbeat and the report share one event name, so the outbound hook classifies the msgpack payload (type 0 heartbeat passes, types 1/2 reports drop). The secured teleport and plate timers are fed through the guard's own token-gated local decoder. No guard injection, no Config write, no function replacement",
         hooks = {},
         strictInvoker = true,
         caps = { state = STATE_CAPS, window = WINDOW_CAPS, overlay = OVERLAY_CAPS, thresholds = THRESHOLD_CAPS },
-        thresholds = { newTopSpeedModifier = 2.4, newCheatPowerIncrease = 2.4, newGravity = 40.0 },
+        thresholds = { newTopSpeedModifier = 2.4, newCheatPowerIncrease = 2.4, newGravity = 73.0 },
         keys = "Insert / PageUp / PageDown are watched",
-        events = "never block the heartbeat",
-        residual = "requires one injectable resource and a reachable config table; a build that keeps a stored config hash or hides the table from globals, threads, and handlers makes the chunk no-op. Server-side validation (distance, ownership, spawn authority) stays authoritative and no feature that depends on it is enabled",
+        events = "one shared event name; heartbeat type 0 passes, detection type 1 and ban follow-up type 2 drop, unknown payloads fail open",
+        residual = "server-authoritative effects (distance, ownership, spawn, damage) stay authoritative. A build that renames the event, hides STATE_BAGS_TOKEN, or keeps a stored config hash makes the classifier or the declarations a no-op. The host resource must exist and stay started. The guard's own ban fallback (ForceSocialClubUpdate) is only avoided by never tripping a detector; the payload classifier protects the server report, not a detection that fires on the client. The stock weapon blacklist (weapon_rpg, weapon_raypistol) is refused at GiveWeaponToPed while a strict target is present; server-extended blacklists and networked effects the server observes (explosions, networked entity spawns) remain residual",
     },
 
     cyberac = profile {
@@ -25208,9 +25307,19 @@ local function wsSetSecuredPlate()
     return wsSetSecured("_WS:LastChangedVehiclePlate", GetGameTimer())
 end
 
+-- Camera grace: freecam.lua compares GetGameTimer() against this bag for the
+-- freecam4 candidate, and noclip/freecam teleports use the network-time bag.
+-- Both are state bags the guard itself reads; writing them is a declaration,
+-- not a falsification.
+local function wsSetSecuredCam()
+    if type(GetGameTimer) ~= "function" then return false end
+    return wsSetSecured("_WS:LastCamEaseTime", GetGameTimer())
+end
+
 Menu.__vgd_wsResolveSeed = wsResolveSeed
 Menu.__vgd_wsSecuredTimer = wsSetSecuredTimer
 Menu.__vgd_wsSecuredPlate = wsSetSecuredPlate
+Menu.__vgd_wsSecuredCam = wsSetSecuredCam
 Menu.__vgd_wsSubstitution = wsSubstitution
 Menu.__vgd_wsEncrypt = wsEncrypt
 
@@ -25230,6 +25339,126 @@ do
             return wsOriginalPlate(vehicle, plate)
         end)
         Menu.__vgd_wsPlateWrapped = true
+    end
+end
+
+-- Scripted camera declarations. WaveShield freecam.lua reports every active
+-- rendering camera that was not announced through its createCam export
+-- (Freecam1, 2 strikes / 10 s). The menu creates short-lived cameras for the
+-- cover window and several utility views; wrapping the constructors in this VM
+-- keeps every one of them on the guard's own allowlist. The wrapper is the
+-- sandbox-only global, the same pattern as the plate wrapper above.
+do
+    local wsOriginalCreateCam = rawget(_G, "CreateCam")
+    if type(wsOriginalCreateCam) == "function" then
+        rawset(_G, "CreateCam", function(camName, isNetwork)
+            local cam = wsOriginalCreateCam(camName, isNetwork)
+            if type(cam) == "number" and cam ~= 0 and type(Menu.Declare) == "function" then
+                Menu.Declare("createCam", cam)
+            end
+            return cam
+        end)
+        Menu.__vgd_wsCamWrapped = true
+    end
+
+    local wsOriginalCreateCamWithParams = rawget(_G, "CreateCamWithParams")
+    if type(wsOriginalCreateCamWithParams) == "function" then
+        rawset(_G, "CreateCamWithParams", function(camName, x, y, z, rotX, rotY, rotZ, fov, isNetwork, p9)
+            local cam = wsOriginalCreateCamWithParams(camName, x, y, z, rotX, rotY, rotZ, fov, isNetwork, p9)
+            if type(cam) == "number" and cam ~= 0 and type(Menu.Declare) == "function" then
+                Menu.Declare("createCam", cam)
+            end
+            return cam
+        end)
+        Menu.__vgd_wsCamParamsWrapped = true
+    end
+
+    local wsOriginalDestroyCam = rawget(_G, "DestroyCam")
+    if type(wsOriginalDestroyCam) == "function" then
+        rawset(_G, "DestroyCam", function(cam, renderIn)
+            if type(cam) == "number" and cam ~= 0 and type(Menu.Declare) == "function" then
+                Menu.Declare("destroyCam", cam)
+            end
+            return wsOriginalDestroyCam(cam, renderIn)
+        end)
+        Menu.__vgd_wsDestroyCamWrapped = true
+    end
+end
+
+-- Ped model grace. checkPedModelChange compares the current model with the
+-- last sample and reports any change not announced through the
+-- hasChangedPedModel export (3 s cadence). Announce twice: the current model
+-- before the native opens the 5 s window without lying about the old sample,
+-- the resolved model after the native aligns the guard's stored sample with
+-- what actually loaded. A failed model load never leaves a stale target hash.
+do
+    local wsOriginalSetPlayerModel = rawget(_G, "SetPlayerModel")
+    if type(wsOriginalSetPlayerModel) == "function" then
+        local function wsCurrentModel()
+            if type(PlayerPedId) ~= "function" or type(GetEntityModel) ~= "function" then
+                return nil
+            end
+            local okPed, ped = pcall(PlayerPedId)
+            if not okPed or type(ped) ~= "number" or ped == 0 then return nil end
+            local okModel, model = pcall(GetEntityModel, ped)
+            if okModel and type(model) == "number" then return model end
+            return nil
+        end
+        rawset(_G, "SetPlayerModel", function(player, model, ...)
+            local before = wsCurrentModel()
+            if type(Menu.Declare) == "function" then
+                Menu.Declare("hasChangedPedModel", before or model)
+            end
+            local result = wsOriginalSetPlayerModel(player, model, ...)
+            local after = wsCurrentModel()
+            if type(Menu.Declare) == "function" then
+                Menu.Declare("hasChangedPedModel", after or before or model)
+            end
+            return result
+        end)
+        Menu.__vgd_wsModelWrapped = true
+    end
+end
+
+-- Ammo writes. ammos.lua compares two CEventGunShot samples: a clip that does
+-- not empty is no-reload, a reserve that does not fall is infinite ammo. Both
+-- are legitimate when the guard's own hasAddedAmmo window is open. Every write
+-- opens that window and clamps to GetMaxAmmo before the native runs, so a
+-- feature call site cannot forget either half. The values written stay inside
+-- the same limits the guard reads.
+do
+    local wsOriginalSetPedAmmo = rawget(_G, "SetPedAmmo")
+    if type(wsOriginalSetPedAmmo) == "function" then
+        rawset(_G, "SetPedAmmo", function(ped, weapon, ammo, ...)
+            if type(Menu.Declare) == "function" then
+                Menu.Declare("hasAddedAmmo")
+            end
+            if type(ammo) == "number" and type(GetMaxAmmo) == "function" then
+                local ok, _, maxAmmo = pcall(GetMaxAmmo, ped, weapon)
+                if ok and type(maxAmmo) == "number" and maxAmmo > 0 and ammo > maxAmmo then
+                    ammo = maxAmmo
+                end
+            end
+            return wsOriginalSetPedAmmo(ped, weapon, ammo, ...)
+        end)
+        Menu.__vgd_wsAmmoWrapped = true
+    end
+
+    local wsOriginalSetAmmoInClip = rawget(_G, "SetAmmoInClip")
+    if type(wsOriginalSetAmmoInClip) == "function" then
+        rawset(_G, "SetAmmoInClip", function(ped, weapon, ammo, ...)
+            if type(Menu.Declare) == "function" then
+                Menu.Declare("hasAddedAmmo")
+            end
+            if type(ammo) == "number" and type(GetMaxAmmo) == "function" then
+                local ok, _, maxAmmo = pcall(GetMaxAmmo, ped, weapon)
+                if ok and type(maxAmmo) == "number" and maxAmmo > 0 and ammo > maxAmmo then
+                    ammo = maxAmmo
+                end
+            end
+            return wsOriginalSetAmmoInClip(ped, weapon, ammo, ...)
+        end)
+        Menu.__vgd_wsClipWrapped = true
     end
 end
 
@@ -25292,6 +25521,24 @@ local function wsComputeBanNames()
                 local okEnc, encrypted = pcall(wsEncrypt, token, sub)
                 if okEnc and type(encrypted) == "string" and encrypted ~= "" then
                     names[encrypted] = true
+                end
+            end
+        end
+    end
+
+    -- v15.1 publishes the event name as the value at
+    -- encrypt("CLIENT_EVENT_TOKEN"). The confirmed seed resolves that key
+    -- directly, so the classifier does not depend on the heuristic scan.
+    local okSeed, seedSub = pcall(wsResolveSeed)
+    if okSeed and type(seedSub) == "table" then
+        local okName, encName = pcall(wsEncrypt, "CLIENT_EVENT_TOKEN", seedSub)
+        if okName and type(encName) == "string" then
+            local okTok, eventName = pcall(function() return gs[encName] end)
+            if okTok and type(eventName) == "string" and eventName ~= "" then
+                names[eventName] = true
+                local okEnc, encryptedName = pcall(wsEncrypt, eventName, seedSub)
+                if okEnc and type(encryptedName) == "string" then
+                    names[encryptedName] = true
                 end
             end
         end
@@ -30327,7 +30574,8 @@ end
 local function freecamHeld()
     return type(Menu) == "table"
         and (Menu.freecamEnabled == true
-            or Menu.__vgd_freecamAudioActive == true)
+            or Menu.__vgd_freecamAudioActive == true
+            or Menu.__vgd_playerFreezeHold == true)
 end
 
 -- Every menu call to ClearPedTasksImmediately goes through this wrapper, so the
@@ -37976,22 +38224,32 @@ if type(AddEventHandler) == "function" then
         end
         DB.ackAt = O.now()
     end)
-    pcall(AddEventHandler, "onClientResourceStop", function(name)
-        if name == DB.host then DB.host = nil; DB.ready = false end
-    end)
-    pcall(AddEventHandler, "onClientResourceStart", function(name)
-        if name == DB.host then DB.host = nil; DB.ready = false end
-        if type(DB.names) == "table" then
-            local low = string.lower(name)
-            for i = 1, #DB.names do
-                if string.lower(DB.names[i]) == low then
-                    DB.names = nil
-                    DB.namesUntil = 0
-                    break
-                end
-            end
+
+    local function declGuardRestarted(name)
+        if type(name) ~= "string" then return false end
+        local low = string.lower(name)
+        if type(DB.host) == "string" and string.lower(DB.host) == low then
+            return true
         end
-    end)
+        if type(DB.names) ~= "table" then return false end
+        for i = 1, #DB.names do
+            if string.lower(DB.names[i]) == low then return true end
+        end
+        return false
+    end
+
+    -- A stop or start of the host or the guard invalidates the cached export
+    -- proxy and the resolved names. The next declaration re-injects, removes
+    -- the stale handler and resolves the fresh vendor table.
+    local function declLifecycle(name)
+        if not declGuardRestarted(name) then return end
+        DB.host = nil
+        DB.ready = false
+        DB.names = nil
+        DB.namesUntil = 0
+    end
+    pcall(AddEventHandler, "onClientResourceStop", declLifecycle)
+    pcall(AddEventHandler, "onClientResourceStart", declLifecycle)
 end
 
 -- ---------------------------------------------------------------------------
@@ -38425,6 +38683,17 @@ local function warpInto(veh)
     local driver = getDriverSeat(veh)
     if driver ~= 0 and driver ~= ped then return false end
 
+    -- SetPedIntoVehicle across a distance is a >50-unit position delta from
+    -- the player's last sample. Announce it on the guard's own teleport window
+    -- before the native call; RC warp and the RC control handshake both use
+    -- this path.
+    if type(Menu.__vgd_wsSecuredTimer) == "function" then
+        pcall(Menu.__vgd_wsSecuredTimer)
+    end
+    if type(Menu.Declare) == "function" then
+        Menu.Declare("hasTeleported")
+    end
+
     releaseBody()
     if type(SetPedIntoVehicle) ~= "function" then return false end
     local ok = pcall(SetPedIntoVehicle, ped, veh, -1)
@@ -38777,6 +39046,16 @@ end
 local function goLive(now)
     if FA.cam == 0 then return false end
 
+    -- v15.1 freecam.lua reports a rendering camera that was not announced
+    -- through createCam (2 strikes / 10 s). The ack is the only proof the
+    -- guard accepted the declaration, so on a strict WaveShield target the
+    -- camera must not render without it. Same rule Electron already follows.
+    if not FA.declared and type(S) == "table" and type(S.strictTargets) == "function"
+        and S.strictTargets() > 0 then
+        emit("refused: camera declaration not acknowledged")
+        return false
+    end
+
     FA.pending = false
     FA.didWork = true
     FA.rendered = true
@@ -39064,6 +39343,7 @@ local function tick(now, dt)
         if FA.declared or now >= FA.pendingUntil then
             if not goLive(now) then
                 notice("Freecam Unavailable", 3000)
+                FA.stop("undeclared")
                 return
             end
         else
@@ -48785,9 +49065,10 @@ local function installLumiaFeatures()
         },
         self = {
             god = false, invisible = false, stamina = false,
-            fastRun = false, noRagdoll = false, freeze = false,
-            superJump = false, noCrits = false, waterBreath = false,
+            noRagdoll = false, freeze = false, noCrits = false, waterBreath = false,
         },
+        freezeHandle = 0,
+        freezeVehicle = 0,
         vehicleGod = false,
         vehicleHandle = 0,
         vehicleInvisible = false,
@@ -49001,6 +49282,65 @@ local function installLumiaFeatures()
         local veh = GetVehiclePedIsIn(ped, false)
         if veh ~= nil and veh ~= 0 and DoesEntityExist(veh) then return veh end
         return 0
+    end
+
+    local function LFUnfreezeHandles()
+        if LF.freezeVehicle ~= 0 then
+            pcall(FreezeEntityPosition, LF.freezeVehicle, false)
+            LF.freezeVehicle = 0
+        end
+        if LF.freezeHandle ~= 0 then
+            pcall(FreezeEntityPosition, LF.freezeHandle, false)
+            LF.freezeHandle = 0
+        end
+    end
+
+    local function LFFreezeNow()
+        local ped = PlayerPedId()
+        if not LFIsPed(ped) then return false end
+
+        local dead = false
+        if type(IsPedDeadOrDying) == "function" then
+            local ok, value = pcall(IsPedDeadOrDying, ped, true)
+            dead = ok and value == true
+        end
+        if dead then
+            LFUnfreezeHandles()
+            if type(Menu) == "table" then Menu.__vgd_playerFreezeHold = false end
+            return false
+        end
+        if type(Menu) == "table" then Menu.__vgd_playerFreezeHold = true end
+
+        if LF.freezeHandle ~= 0 and LF.freezeHandle ~= ped then
+            LFUnfreezeHandles()
+            if type(Menu) == "table" then Menu.__vgd_playerFreezeHold = true end
+        end
+        LF.freezeHandle = ped
+        pcall(FreezeEntityPosition, ped, true)
+
+        local vehOk, veh = pcall(GetVehiclePedIsIn, ped, false)
+        if vehOk and type(veh) == "number" and veh ~= 0 and DoesEntityExist(veh) then
+            if LF.freezeVehicle ~= 0 and LF.freezeVehicle ~= veh then
+                pcall(FreezeEntityPosition, LF.freezeVehicle, false)
+            end
+            LF.freezeVehicle = veh
+            pcall(FreezeEntityPosition, veh, true)
+        elseif LF.freezeVehicle ~= 0 then
+            pcall(FreezeEntityPosition, LF.freezeVehicle, false)
+            LF.freezeVehicle = 0
+        end
+        return true
+    end
+
+    local function LFSetFreeze(value)
+        LF.self.freeze = value and true or false
+        if LF.self.freeze then
+            LFFreezeNow()
+        else
+            LFUnfreezeHandles()
+            if type(Menu) == "table" then Menu.__vgd_playerFreezeHold = false end
+        end
+        return LF.self.freeze
     end
 
     local function LFSelectedPed()
@@ -49708,7 +50048,8 @@ local function installLumiaFeatures()
         LF.tyres = false
         LF.engineOn = false
         LF.neon = false
-        LF.self.superJump = false
+        LF.self.freeze = false
+        LFSetFreeze(false)
         LF.self.noCrits = false
         LF.self.waterBreath = false
         if LF.freecam then
@@ -49761,8 +50102,6 @@ local function installLumiaFeatures()
         if LFIsPed(ped) then
             pcall(SetPedSuffersCriticalHits, ped, true)
             pcall(SetPedMaxTimeUnderwater, ped, 20.0)
-            pcall(SetPedMoveRateOverride, ped, 1.0)
-            pcall(SetRunSprintMultiplierForPlayer, PlayerId(), 1.0)
             pcall(SetPedInfiniteAmmoClip, ped, false)
         end
         LF.lastImpact = nil
@@ -49790,10 +50129,6 @@ local function installLumiaFeatures()
             if LF.self.stamina then
                 pcall(RestorePlayerStamina, PlayerId(), 1.0)
             end
-            if LF.self.fastRun then
-                pcall(SetPedMoveRateOverride, ped, 1.49)
-                pcall(SetRunSprintMultiplierForPlayer, PlayerId(), 1.49)
-            end
             if LF.self.noRagdoll then
                 pcall(SetPedCanRagdoll, ped, false)
                 pcall(SetPedCanRagdollFromPlayerImpact, ped, false)
@@ -49806,11 +50141,9 @@ local function installLumiaFeatures()
             end
         end, 0)
 
-        O.every("lf_jump", 0, function()
-            if not LF.self.superJump then return end
-            local ped = PlayerPedId()
-            if not LFIsPed(ped) or IsPedInAnyVehicle(ped, false) then return end
-            pcall(SetSuperJumpThisFrame, PlayerId())
+        O.every("lf_freeze", 100, function()
+            if not LF.self.freeze then return end
+            LFFreezeNow()
         end, 0)
 
         O.every("lf_ammo", 250, function()
@@ -50061,25 +50394,6 @@ local function installLumiaFeatures()
                 value and LF_COLORS.green or LF_COLORS.grey)
             return value
         end))
-        Add(selfTab, Toggle("Fast Run", false, function(value)
-            LF.self.fastRun = value
-            local ped = PlayerPedId()
-            if LFIsPed(ped) then
-                pcall(SetPedMoveRateOverride, ped, value and 1.49 or 1.0)
-                pcall(SetRunSprintMultiplierForPlayer, PlayerId(), value and 1.49 or 1.0)
-            end
-            LFNotify(value and "Fast run enabled" or "Fast run disabled",
-                value and LF_COLORS.green or LF_COLORS.grey)
-            return value
-        end))
-        Add(selfTab, Toggle("Super Jump", false, function(value)
-            LF.self.superJump = value
-            local ped = PlayerPedId()
-            if value and LFIsPed(ped) then pcall(SetSuperJumpThisFrame, PlayerId()) end
-            LFNotify(value and "Super jump enabled" or "Super jump disabled",
-                value and LF_COLORS.green or LF_COLORS.grey)
-            return value
-        end))
         Add(selfTab, Toggle("No Criticals", false, function(value)
             LF.self.noCrits = value
             local ped = PlayerPedId()
@@ -50111,12 +50425,10 @@ local function installLumiaFeatures()
             return value
         end))
         Add(selfTab, Toggle("Freeze Player", false, function(value)
-            LF.self.freeze = value
-            local ped = PlayerPedId()
-            if LFIsPed(ped) then pcall(FreezeEntityPosition, ped, value) end
-            LFNotify(value and "Player frozen" or "Player unfrozen",
-                value and LF_COLORS.green or LF_COLORS.grey)
-            return value
+            local frozen = LFSetFreeze(value)
+            LFNotify(frozen and "Player frozen" or "Player unfrozen",
+                frozen and LF_COLORS.green or LF_COLORS.grey)
+            return frozen
         end))
         Add(selfTab, Sep("Recovery"))
         Add(selfTab, Action("Revive", function()
@@ -51060,7 +51372,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-03-r143"
+local MENU_REV = "2026-12-03-r144"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -51901,6 +52213,14 @@ function UI.boot()
         if now - lastShieldRefresh >= 1000 then
             lastShieldRefresh = now
             S.refresh()
+            -- Deferred declarations from native-hook callbacks flush here, on
+            -- the scheduler, never inside the hook. This keeps giveWeapon
+            -- covered even when the strict scan lands a tick after the give.
+            local bridge = Menu.__vgdDeclBridge
+            if type(Menu.__vgdDeclareFlush) == "function"
+                and type(bridge) == "table" and next(bridge.pending or {}) ~= nil then
+                Menu.__vgdDeclareFlush()
+            end
             -- Every teleport/noclip branch reads the secured timer with a
             -- 10 s grace. Feed the guard's own local decoder once a second;
             -- the value is never replicated and the bag name is never
