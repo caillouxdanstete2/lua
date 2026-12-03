@@ -39628,7 +39628,7 @@ local GROUP_ROSTER = {
     "director", "directeur", "directrice", "gerant", "patron", "boss",
     -- Direction / ownership
     "owner", "founder", "fonda", "fondateur", "co-owner", "coowner",
-    "co_founder", "cofounder", "proprietaire", "propriÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â©taire", "proprio",
+    "co_founder", "cofounder", "proprietaire", "propriÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â©taire", "proprio",
     "president", "ceo", "cto",
     -- Technical
     "dev", "developer", "developpeur", "developper", "engineer",
@@ -48230,36 +48230,50 @@ local function installLumiaFeatures()
     local LF = {
         toasts = {},
         items = {},
-        esp = {
-            enabled = false, box = true, name = true, health = true,
-            distance = true, skeleton = false, tracer = false,
-            maxDist = 300.0,
-        },
         aim = {
             enabled = false, fov = 35.0, dist = 250.0,
-            visible = true, lastAt = 0, lastNoWeaponAt = 0,
+            visible = true, targetPlayers = true, targetPeds = false,
+            lastAt = 0, lastNoWeaponAt = 0,
         },
         self = {
             god = false, invisible = false, stamina = false,
             fastRun = false, noRagdoll = false, freeze = false,
+            superJump = false, noCrits = false, waterBreath = false,
         },
         vehicleGod = false,
         vehicleHandle = 0,
+        vehicleInvisible = false,
+        vehicleInvisibleHandle = 0,
+        easyHandling = false,
+        easyHandlingHandle = 0,
+        speedBoost = false,
+        underwaterCar = false,
         tyreHandle = 0,
         engineOn = false,
         neon = false,
         neonHandle = 0,
+        explosiveAmmo = false,
+        lastImpact = nil,
+        lastImpactAt = 0,
         infiniteAmmo = false,
         noReload = false,
+        tazeLoop = false,
         hitman = false,
         lastHitman = 0,
-        blipsOn = false,
-        blips = {},
+        freecam = false,
+        freecamMode = nil,
+        noclip = false,
+        noclipMode = nil,
         eventNames = {},
         loops = false,
         renderHooked = false,
         category = nil,
         aimBones = { 31086, 39317, 24818, 11816 },
+    }
+
+    local LF_OPTION_DEFAULTS = {
+        ["Visible Only"] = true,
+        ["Target Players"] = true,
     }
 
     local LF_COLORS = {
@@ -48269,14 +48283,6 @@ local function installLumiaFeatures()
         red = { 240, 100, 105 },
         blue = { 120, 175, 255 },
         cyan = { 0, 220, 220 },
-    }
-
-    local LF_SKELETON = {
-        { 11816, 39317 }, { 39317, 31086 },
-        { 39317, 64729 }, { 64729, 45509 }, { 45509, 61163 }, { 61163, 18905 },
-        { 39317, 10706 }, { 10706, 40269 }, { 40269, 28252 }, { 28252, 57005 },
-        { 11816, 58271 }, { 58271, 63931 }, { 63931, 14201 },
-        { 11816, 51826 }, { 51826, 36864 }, { 36864, 52301 },
     }
 
     local LF_LSC_MODS = {
@@ -48378,6 +48384,69 @@ local function installLumiaFeatures()
         return ped ~= nil and ped ~= 0 and DoesEntityExist(ped)
     end
 
+    local function LFFindRow(categoryName, tabName, itemName)
+        local lists = { Menu.Categories or {}, Menu.ExtraCategories or {} }
+        for l = 1, #lists do
+            local list = lists[l]
+            for i = 1, #list do
+                local category = list[i]
+                if type(category) == "table" and category.name == categoryName
+                    and type(category.tabs) == "table" then
+                    for t = 1, #category.tabs do
+                        local tab = category.tabs[t]
+                        if type(tab) == "table" and tab.name == tabName
+                            and type(tab.items) == "table" then
+                            for k = 1, #tab.items do
+                                local item = tab.items[k]
+                                if type(item) == "table" and item.name == itemName then
+                                    return item
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return nil
+    end
+
+    -- Existing rows own the tested path for primitives whose detection surface
+    -- is already covered elsewhere in the loader. The Lumia row stays a mirror:
+    -- it updates the canonical row value and lets that handler arm or disarm.
+    local function LFActivateRow(categoryName, tabName, itemName, value)
+        local row = LFFindRow(categoryName, tabName, itemName)
+        if not row or type(row.onClick) ~= "function" then return nil end
+        local ok, result = pcall(row.onClick, value)
+        if not ok then
+            -- The canonical handler may have already armed the primitive before
+            -- a non-critical branch failed (for example the optional solo-session
+            -- modifier). Treat the row as handled so the fallback does not arm a
+            -- second implementation over the first.
+            return true
+        end
+        if result == false then return false end
+        return true
+    end
+
+    -- Overlapping remote effects must not shorten each other's window. The
+    -- legacy rows each armed the outbound report choke with their own timeout,
+    -- so a later action could be cleared by an earlier deadline. One shared
+    -- deadline extends every hold and only the last timer clears it.
+    local acHoldUntil = 0
+    local function LFArmBlockAC(ms)
+        if type(_Stealth) ~= "table" then return end
+        local now = GetGameTimer()
+        local untilAt = now + math.max(250, tonumber(ms) or 5000)
+        if untilAt > acHoldUntil then acHoldUntil = untilAt end
+        _Stealth.blockAC = true
+        Citizen.SetTimeout(math.max(1, untilAt - now) + 250, function()
+            if type(_Stealth) ~= "table" then return end
+            if GetGameTimer() >= acHoldUntil and (_Stealth._acUsers or 0) <= 0 then
+                _Stealth.blockAC = false
+            end
+        end)
+    end
+
     local function LFCurrentVehicle()
         local ped = PlayerPedId()
         if not LFIsPed(ped) then return 0 end
@@ -48408,44 +48477,6 @@ local function installLumiaFeatures()
             end
         end
         return out
-    end
-
-    local function LFScreenSize()
-        local w, h = 0, 0
-        if type(Susano) == "table" then
-            if type(Susano.GetScreenWidth) == "function" then
-                local ok, value = pcall(Susano.GetScreenWidth)
-                if ok and type(value) == "number" then w = value end
-            end
-            if type(Susano.GetScreenHeight) == "function" then
-                local ok, value = pcall(Susano.GetScreenHeight)
-                if ok and type(value) == "number" then h = value end
-            end
-        end
-        if (w <= 0 or h <= 0) and type(GetActiveScreenResolution) == "function" then
-            local ok, gw, gh = pcall(GetActiveScreenResolution)
-            if ok and type(gw) == "number" and type(gh) == "number" then
-                w, h = gw, gh
-            end
-        end
-        if w <= 0 then w = 1920 end
-        if h <= 0 then h = 1080 end
-        return w, h
-    end
-
-    local function LFWorldToScreen(x, y, z)
-        if type(GetScreenCoordFromWorldCoord) ~= "function" then return false end
-        local ok, on, sx, sy = pcall(GetScreenCoordFromWorldCoord, x, y, z)
-        if not ok or on == nil or on == false or on == 0 then return false end
-        if type(sx) ~= "number" or type(sy) ~= "number" then return false end
-        return true, sx, sy
-    end
-
-    local function LFLine(x1, y1, x2, y2, r, g, b, a, thickness)
-        if type(Susano) == "table" and type(Susano.DrawLine) == "function" then
-            pcall(Susano.DrawLine, x1, y1, x2, y2,
-                r / 255.0, g / 255.0, b / 255.0, a or 1.0, thickness or 1)
-        end
     end
 
     local function LFRect(x, y, w, h, r, g, b, a)
@@ -48479,6 +48510,17 @@ local function installLumiaFeatures()
         pcall(SetVehicleHasStrongAxles, veh, false)
     end
 
+    local function LFRestoreVehicleVisibility(veh)
+        if LFIsPed(veh) then pcall(SetEntityVisible, veh, true, false) end
+    end
+
+    local function LFRestoreVehicleGravity(veh)
+        if LFIsPed(veh) then pcall(SetVehicleGravityAmount, veh, 9.8) end
+    end
+
+    -- Client-side weather and timecycle overrides are not networked. The
+    -- command is idempotent and the off path clears only our override, so a
+    -- server weather update after the toggle-off is never pinned.
     local function LFRepairVehicle(veh)
         if not LFIsPed(veh) then return false end
         pcall(SetVehicleFixed, veh)
@@ -48496,6 +48538,25 @@ local function installLumiaFeatures()
             LFNotify("Invalid vehicle model", LF_COLORS.red)
             return false
         end
+
+        local networked = true
+        if type(Menu.VehicleVerdict) == "function" then
+            local verdictOk, verdict = pcall(Menu.VehicleVerdict, hash)
+            if verdictOk and verdict == "blocked" then
+                LFNotify("Model blocked by the vehicle policy", LF_COLORS.red)
+                return false
+            end
+            if verdictOk and verdict == "local" then networked = false end
+        end
+        if networked then
+            local now = GetGameTimer()
+            if Menu._lastVehicleAt and now - Menu._lastVehicleAt < 6000 then
+                networked = false
+            else
+                Menu._lastVehicleAt = now
+            end
+        end
+
         if not LFLoadModel(hash) then
             SetModelAsNoLongerNeeded(hash)
             LFNotify("Vehicle model unavailable: " .. tostring(model), LF_COLORS.red)
@@ -48507,9 +48568,9 @@ local function installLumiaFeatures()
         local x = coords.x + math.sin(math.rad(heading)) * 3.0
         local y = coords.y + math.cos(math.rad(heading)) * 3.0
         local z = coords.z
-        local ok, gz = pcall(GetGroundZFor_3dCoord, x, y, z + 10.0, false)
-        if ok and type(gz) == "number" then z = gz + 0.5 end
-        local veh = CreateVehicle(hash, x, y, z, heading, true, false)
+        local ok, hit, gz = pcall(GetGroundZFor_3dCoord, x, y, z + 10.0, false)
+        if ok and hit and type(gz) == "number" then z = gz + 0.5 end
+        local veh = CreateVehicle(hash, x, y, z, heading, networked, false)
         SetModelAsNoLongerNeeded(hash)
         if not LFIsPed(veh) then
             LFNotify("Vehicle creation failed", LF_COLORS.red)
@@ -48772,6 +48833,7 @@ local function installLumiaFeatures()
         end
         local wheel = LF_WHEELS[LF.items.wheelType and LF.items.wheelType.selected or 1]
         if not wheel then return false end
+        pcall(SetVehicleModKit, veh, 0)
         pcall(SetVehicleWheelType, veh, wheel[2])
         LFNotify("Wheel type: " .. wheel[1], LF_COLORS.green)
         return true
@@ -48807,6 +48869,7 @@ local function installLumiaFeatures()
             LFNotify("Enter a vehicle", LF_COLORS.blue)
             return false
         end
+        pcall(SetVehicleModKit, veh, 0)
         pcall(ToggleVehicleMod, veh, modType, value and true or false)
         return true
     end
@@ -48822,52 +48885,70 @@ local function installLumiaFeatures()
         local dir = O.rotToDir(GetGameplayCamRot(2))
         local bone = LF.aimBones[LF.items.aimBone and LF.items.aimBone.selected or 1] or 31086
         local fov = math.rad(LFAimFov())
+        local maxDist = LF.aim.dist or 250.0
         local best, bestScore = 0, 1.0e9
-        for _, player in ipairs(GetActivePlayers() or {}) do
-            local tped = GetPlayerPed(player)
-            if tped ~= ped and LFIsPed(tped) and not IsPedDeadOrDying(tped, true) then
-                local ok, tpos = pcall(GetPedBoneCoords, tped, bone, 0.0, 0.0, 0.0)
-                if ok and tpos then
-                    local dx = tpos.x - cam.x
-                    local dy = tpos.y - cam.y
-                    local dz = tpos.z - cam.z
-                    local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
-                    if dist > 0.1 and dist <= (LF.aim.dist or 250.0) then
-                        local dot = (dx * dir.x + dy * dir.y + dz * dir.z) / dist
-                        dot = math.max(-1.0, math.min(1.0, dot))
-                        local angle = math.acos(dot)
-                        if angle <= fov then
-                            local visible = true
-                            if LF.aim.visible then
-                                local rayOk, ray = pcall(StartShapeTestRay,
-                                    cam.x, cam.y, cam.z, tpos.x, tpos.y, tpos.z,
-                                    1 | 16, ped, 7)
-                                if rayOk and ray then
-                                    local hitOk, _, hit, _, _, entityHit =
-                                        pcall(GetShapeTestResult, ray)
-                                    if hitOk and hit == 1 and entityHit ~= tped then
-                                        visible = false
-                                    end
-                                end
-                            end
-                            if visible then
-                                local score = angle * 1000.0 + dist * 0.01
-                                if score < bestScore then
-                                    bestScore = score
-                                    best = tped
-                                end
-                            end
+
+        local function consider(tped)
+            if tped == ped or not LFIsPed(tped) or IsPedDeadOrDying(tped, true) then return end
+            local ok, tpos = pcall(GetPedBoneCoords, tped, bone, 0.0, 0.0, 0.0)
+            if not ok or not tpos then return end
+            local dx = tpos.x - cam.x
+            local dy = tpos.y - cam.y
+            local dz = tpos.z - cam.z
+            local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if dist <= 0.1 or dist > maxDist then return end
+            local dot = (dx * dir.x + dy * dir.y + dz * dir.z) / dist
+            dot = math.max(-1.0, math.min(1.0, dot))
+            local angle = math.acos(dot)
+            if angle > fov then return end
+            if LF.aim.visible then
+                local rayOk, ray = pcall(StartShapeTestRay,
+                    cam.x, cam.y, cam.z, tpos.x, tpos.y, tpos.z,
+                    1 | 16, ped, 7)
+                if rayOk and ray then
+                    local hitOk, _, hit, _, _, entityHit =
+                        pcall(GetShapeTestResult, ray)
+                    if hitOk and hit == 1 and entityHit ~= tped then
+                        -- A player in a vehicle is hit through the vehicle
+                        -- entity. That is clear LOS, not an occluder.
+                        local targetVehicle = GetVehiclePedIsIn(tped, false)
+                        if targetVehicle == 0 or entityHit ~= targetVehicle then
+                            return
                         end
                     end
                 end
             end
+            local score = angle * 1000.0 + dist * 0.01
+            if score < bestScore then
+                bestScore = score
+                best = tped
+            end
         end
+
+        if LF.aim.targetPlayers then
+            for _, player in ipairs(GetActivePlayers() or {}) do
+                consider(GetPlayerPed(player))
+            end
+        end
+
+        if LF.aim.targetPeds then
+            local poolOk, pool = pcall(GetGamePool, "CPed")
+            if poolOk and type(pool) == "table" then
+                local limit = math.min(#pool, 200)
+                for i = 1, limit do
+                    local tped = pool[i]
+                    if not IsPedAPlayer(tped) then consider(tped) end
+                end
+            end
+        end
+
         return best
     end
 
-    local function LFFireAt(target, weaponOverride, boneOverride)
+    local function LFFireAt(target, weaponOverride, boneOverride, damage)
         local ped = PlayerPedId()
-        if not LFIsPed(ped) or not LFIsPed(target) then return false end
+        if not LFIsPed(ped) or not LFIsPed(target) or target == ped then return false end
+        if IsPedDeadOrDying(target, true) then return false end
         local weapon = weaponOverride or GetSelectedPedWeapon(ped)
         if not weapon or weapon == 0 or weapon == GetHashKey("WEAPON_UNARMED") then
             local now = GetGameTimer()
@@ -48886,7 +48967,7 @@ local function installLumiaFeatures()
         local fired = pcall(ShootSingleBulletBetweenCoords,
             origin.x, origin.y, origin.z,
             targetPos.x, targetPos.y, targetPos.z,
-            25, true, weapon, ped, true, false, 1000.0)
+            damage or 50.0, false, weapon, ped, true, true, 1000.0)
         return fired
     end
 
@@ -48919,89 +49000,6 @@ local function installLumiaFeatures()
             LFRect(22, y, 340, 24, 12, 12, 14, 220)
             LFRect(22, y, 3, 24, c[1], c[2], c[3], 255)
             LFText(34, y + 5, toast.text, 15, c[1], c[2], c[3], 1.0)
-        end
-    end
-
-    local function LFDrawESP()
-        if not LF.esp.enabled then return end
-        local me = PlayerPedId()
-        if not LFIsPed(me) then return end
-        local myPos = GetEntityCoords(me)
-        local sw, sh = LFScreenSize()
-        local maxDist = LF.esp.maxDist or 300.0
-        for _, player in ipairs(GetActivePlayers() or {}) do
-            local ped = GetPlayerPed(player)
-            if ped ~= me and LFIsPed(ped) and not IsPedDeadOrDying(ped, true) then
-                local pos = GetEntityCoords(ped)
-                local dist = #(pos - myPos)
-                if dist <= maxDist then
-                    local headOk, head = pcall(GetPedBoneCoords, ped, 31086, 0.0, 0.0, 0.0)
-                    if headOk and head then
-                        local foot = vector3(pos.x, pos.y, pos.z - 1.0)
-                        local onHead, hx, hy = LFWorldToScreen(head.x, head.y, head.z)
-                        local onFoot, fx, fy = LFWorldToScreen(foot.x, foot.y, foot.z)
-                        if onHead and onFoot then
-                            local hX, hY = hx * sw, hy * sh
-                            local fX, fY = fx * sw, fy * sh
-                            local boxH = math.abs(fY - hY)
-                            if boxH >= 6.0 then
-                                local boxW = math.max(10.0, boxH * 0.35)
-                                local x1, x2 = hX - boxW * 0.5, hX + boxW * 0.5
-                                local y1, y2 = math.min(hY, fY), math.max(hY, fY)
-                                if LF.esp.tracer then
-                                    LFLine(sw * 0.5, sh, hX, y2, 0, 220, 255, 0.9, 1)
-                                end
-                                if LF.esp.box then
-                                    LFLine(x1 - 1, y1 - 1, x2 + 1, y1 - 1, 0, 0, 0, 0.9, 2)
-                                    LFLine(x1 - 1, y2 + 1, x2 + 1, y2 + 1, 0, 0, 0, 0.9, 2)
-                                    LFLine(x1 - 1, y1 - 1, x1 - 1, y2 + 1, 0, 0, 0, 0.9, 2)
-                                    LFLine(x2 + 1, y1 - 1, x2 + 1, y2 + 1, 0, 0, 0, 0.9, 2)
-                                    LFLine(x1, y1, x2, y1, 0, 220, 255, 1.0, 1)
-                                    LFLine(x1, y2, x2, y2, 0, 220, 255, 1.0, 1)
-                                    LFLine(x1, y1, x1, y2, 0, 220, 255, 1.0, 1)
-                                    LFLine(x2, y1, x2, y2, 0, 220, 255, 1.0, 1)
-                                end
-                                if LF.esp.skeleton then
-                                    for i = 1, #LF_SKELETON do
-                                        local pair = LF_SKELETON[i]
-                                        local ok1, p1 = pcall(GetPedBoneCoords, ped, pair[1], 0.0, 0.0, 0.0)
-                                        local ok2, p2 = pcall(GetPedBoneCoords, ped, pair[2], 0.0, 0.0, 0.0)
-                                        if ok1 and ok2 and p1 and p2 then
-                                            local o1, sx1, sy1 = LFWorldToScreen(p1.x, p1.y, p1.z)
-                                            local o2, sx2, sy2 = LFWorldToScreen(p2.x, p2.y, p2.z)
-                                            if o1 and o2 then
-                                                LFLine(sx1 * sw, sy1 * sh, sx2 * sw, sy2 * sh,
-                                                    0, 220, 255, 0.75, 1)
-                                            end
-                                        end
-                                    end
-                                end
-                                local top = y1 - 17
-                                if LF.esp.name then
-                                    local name = GetPlayerName(player) or ("ID " .. tostring(GetPlayerServerId(player)))
-                                    LFText(x1, top, name, 14, 245, 245, 245, 1.0)
-                                    top = top - 15
-                                end
-                                if LF.esp.health then
-                                    local hp = GetEntityHealth(ped)
-                                    local maxHp = GetEntityMaxHealth(ped)
-                                    if type(maxHp) ~= "number" or maxHp <= 0 then maxHp = 200 end
-                                    local ratio = math.max(0.0, math.min(1.0, hp / maxHp))
-                                    local r, g = 255, 80
-                                    if ratio > 0.5 then r, g = 80, 255 end
-                                    LFRect(x1 - 6, y1, 3, y2 - y1, 20, 20, 20, 220)
-                                    LFRect(x1 - 6, y2 - (y2 - y1) * ratio, 3, (y2 - y1) * ratio,
-                                        r, g, 80, 255)
-                                end
-                                if LF.esp.distance then
-                                    LFText(x1, y2 + 3, ("%dm"):format(math.floor(dist)),
-                                        14, 0, 220, 255, 1.0)
-                                end
-                            end
-                        end
-                    end
-                end
-            end
         end
     end
 
@@ -49090,14 +49088,17 @@ local function installLumiaFeatures()
         code = code .. ")"
         local sent = false
         if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-            sent = pcall(Susano.InjectResource, "any", code)
+            local ok, result = pcall(Susano.InjectResource, "any", code)
+            sent = ok and result ~= false
         end
         if not sent and type(TriggerServerEvent) == "function" then
+            local ok, result
             if type(payload) == "string" and payload ~= "" then
-                sent = pcall(TriggerServerEvent, name, payload)
+                ok, result = pcall(TriggerServerEvent, name, payload)
             else
-                sent = pcall(TriggerServerEvent, name)
+                ok, result = pcall(TriggerServerEvent, name)
             end
+            sent = ok and result ~= false
         end
         if sent then
             LFNotify("Event sent: " .. name, LF_COLORS.green)
@@ -49107,38 +49108,77 @@ local function installLumiaFeatures()
         return sent
     end
 
-    local function LFClearBlips()
-        for _, entry in pairs(LF.blips) do
-            if type(entry) == "table" and entry.blip then
-                pcall(RemoveBlip, entry.blip)
-            end
-        end
-        LF.blips = {}
-    end
-
     local function LFReset()
         local hadNeon = LF.neon
         if LF.category and LF.category.tabs then
             for _, tab in ipairs(LF.category.tabs) do
                 for _, item in ipairs(tab.items or {}) do
-                    if item.type == "toggle" and item.value then
+                    if item.type == "toggle" and item.value
+                        and LF_OPTION_DEFAULTS[item.name] == nil then
                         item.value = false
                         if type(item.onClick) == "function" then pcall(item.onClick, false) end
                     end
                 end
             end
+            for _, tab in ipairs(LF.category.tabs) do
+                for _, item in ipairs(tab.items or {}) do
+                    local default = LF_OPTION_DEFAULTS[item.name]
+                    if item.type == "toggle" and default ~= nil then
+                        item.value = default
+                        if type(item.onClick) == "function" then pcall(item.onClick, default) end
+                    end
+                end
+            end
         end
-        LF.esp.enabled = false
         LF.aim.enabled = false
+        LF.aim.fov = 35.0
+        LF.aim.dist = 250.0
+        if LF.items.aimFov then LF.items.aimFov.value = 35 end
+        if LF.items.aimDist then LF.items.aimDist.value = 250 end
         LF.hitman = false
+        LF.tazeLoop = false
         LF.infiniteAmmo = false
         LF.noReload = false
+        LF.explosiveAmmo = false
         LF.vehicleGod = false
+        LF.vehicleInvisible = false
+        LF.easyHandling = false
+        LF.speedBoost = false
+        LF.underwaterCar = false
         LF.tyres = false
         LF.engineOn = false
         LF.neon = false
-        LF.blipsOn = false
-        LFClearBlips()
+        LF.self.superJump = false
+        LF.self.noCrits = false
+        LF.self.waterBreath = false
+        if LF.freecam then
+            if LF.freecamMode == "st" then
+                if type(ST) == "table" and type(ST.toggleFreecam) == "function" then
+                    pcall(ST.toggleFreecam)
+                end
+            else
+                if LFActivateRow("Player", "Movement", "Freecam") == nil
+                    and type(ST) == "table" and type(ST.toggleFreecam) == "function" then
+                    pcall(ST.toggleFreecam)
+                end
+            end
+            LF.freecam = false
+            LF.freecamMode = nil
+        end
+        if LF.noclip then
+            if LF.noclipMode == "st" then
+                if type(ST) == "table" and type(ST.toggleNoclip) == "function" then
+                    pcall(ST.toggleNoclip)
+                end
+            else
+                if LFActivateRow("Player", "Movement", "No Clip", false) == nil
+                    and type(ST) == "table" and type(ST.toggleNoclip) == "function" then
+                    pcall(ST.toggleNoclip)
+                end
+            end
+            LF.noclip = false
+            LF.noclipMode = nil
+        end
         if LF.vehicleHandle ~= 0 then
             LFRestoreVehicle(LF.vehicleHandle)
             LF.vehicleHandle = 0
@@ -49149,6 +49189,23 @@ local function installLumiaFeatures()
             end
             LF.tyreHandle = 0
         end
+        if LF.vehicleInvisibleHandle ~= 0 then
+            LFRestoreVehicleVisibility(LF.vehicleInvisibleHandle)
+            LF.vehicleInvisibleHandle = 0
+        end
+        if LF.easyHandlingHandle ~= 0 then
+            LFRestoreVehicleGravity(LF.easyHandlingHandle)
+            LF.easyHandlingHandle = 0
+        end
+        local ped = PlayerPedId()
+        if LFIsPed(ped) then
+            pcall(SetPedSuffersCriticalHits, ped, true)
+            pcall(SetPedMaxTimeUnderwater, ped, 20.0)
+            pcall(SetPedMoveRateOverride, ped, 1.0)
+            pcall(SetRunSprintMultiplierForPlayer, PlayerId(), 1.0)
+            pcall(SetPedInfiniteAmmoClip, ped, false)
+        end
+        LF.lastImpact = nil
         local veh = LFCurrentVehicle()
         if hadNeon and veh ~= 0 then LFSetNeon(veh, false) end
         LF.neonHandle = 0
@@ -49175,11 +49232,67 @@ local function installLumiaFeatures()
             end
             if LF.self.fastRun then
                 pcall(SetPedMoveRateOverride, ped, 1.49)
+                pcall(SetRunSprintMultiplierForPlayer, PlayerId(), 1.49)
             end
             if LF.self.noRagdoll then
                 pcall(SetPedCanRagdoll, ped, false)
                 pcall(SetPedCanRagdollFromPlayerImpact, ped, false)
             end
+            if LF.self.noCrits then
+                pcall(SetPedSuffersCriticalHits, ped, false)
+            end
+            if LF.self.waterBreath then
+                pcall(SetPedMaxTimeUnderwater, ped, 100000.0)
+            end
+        end, 0)
+
+        O.every("lf_jump", 0, function()
+            if not LF.self.superJump then return end
+            local ped = PlayerPedId()
+            if not LFIsPed(ped) or IsPedInAnyVehicle(ped, false) then return end
+            pcall(SetSuperJumpThisFrame, PlayerId())
+        end, 0)
+
+        O.every("lf_ammo", 250, function()
+            if not LF.infiniteAmmo and not LF.noReload then return end
+            local ped = PlayerPedId()
+            if not LFIsPed(ped) then return end
+            local weapon = GetSelectedPedWeapon(ped)
+            if not weapon or weapon == 0 or weapon == GetHashKey("WEAPON_UNARMED") then return end
+            local ok, _, maxAmmo = pcall(GetMaxAmmo, ped, weapon)
+            if not ok or type(maxAmmo) ~= "number" or maxAmmo <= 0 then return end
+            local held = GetAmmoInPedWeapon(ped, weapon) or 0
+            local clipOk, _, clip = pcall(GetAmmoInClip, ped, weapon)
+            clip = clipOk and (clip or 0) or 0
+            if type(Menu.Declare) == "function" then pcall(Menu.Declare, "hasAddedAmmo") end
+            if LF.infiniteAmmo then
+                if held < maxAmmo then pcall(SetPedAmmo, ped, weapon, maxAmmo) end
+                if clip < maxAmmo then pcall(SetAmmoInClip, ped, weapon, maxAmmo) end
+            elseif LF.noReload and clip <= 0 then
+                pcall(SetAmmoInClip, ped, weapon, maxAmmo)
+                if held < maxAmmo then pcall(SetPedAmmo, ped, weapon, maxAmmo) end
+            end
+        end, 0)
+
+        O.every("lf_impact", 100, function()
+            if not LF.explosiveAmmo then return end
+            local ped = PlayerPedId()
+            if not LFIsPed(ped) then return end
+            local ok, hit, coord = pcall(GetPedLastWeaponImpactCoord, ped)
+            if not ok or not hit or not coord then return end
+            if type(coord.x) ~= "number" or type(coord.y) ~= "number"
+                or type(coord.z) ~= "number" then return end
+            local now = GetGameTimer()
+            if LF.lastImpact and now - LF.lastImpactAt < 120 then return end
+            if LF.lastImpact then
+                local dx = coord.x - LF.lastImpact.x
+                local dy = coord.y - LF.lastImpact.y
+                local dz = coord.z - LF.lastImpact.z
+                if dx * dx + dy * dy + dz * dz < 0.0025 then return end
+            end
+            LF.lastImpact = vector3(coord.x, coord.y, coord.z)
+            LF.lastImpactAt = now
+            pcall(AddExplosion, coord.x, coord.y, coord.z, 2, 1.0, false, true, 0.0, false)
         end, 0)
 
         O.every("lf_aim", 80, function()
@@ -49206,61 +49319,90 @@ local function installLumiaFeatures()
 
         O.every("lf_vehicle", 500, function()
             local veh = LFCurrentVehicle()
-            if veh ~= 0 and LF.vehicleGod then
-                LF.vehicleHandle = veh
-                pcall(SetEntityInvincible, veh, true)
-                pcall(SetVehicleTyresCanBurst, veh, false)
-                pcall(SetVehicleStrong, veh, true)
-                pcall(SetVehicleEngineCanDegrade, veh, false)
-                pcall(SetVehicleCanBeVisiblyDamaged, veh, false)
-                pcall(SetVehicleHasStrongAxles, veh, true)
+
+            if LF.vehicleGod then
+                if LF.vehicleHandle ~= veh then
+                    if LF.vehicleHandle ~= 0 then LFRestoreVehicle(LF.vehicleHandle) end
+                    LF.vehicleHandle = veh
+                end
+                if veh ~= 0 then
+                    pcall(SetEntityInvincible, veh, true)
+                    pcall(SetVehicleTyresCanBurst, veh, false)
+                    pcall(SetVehicleStrong, veh, true)
+                    pcall(SetVehicleEngineCanDegrade, veh, false)
+                    pcall(SetVehicleCanBeVisiblyDamaged, veh, false)
+                    pcall(SetVehicleHasStrongAxles, veh, true)
+                end
             end
-            if veh ~= 0 and LF.tyres then
-                LF.tyreHandle = veh
-                pcall(SetVehicleTyresCanBurst, veh, false)
+
+            if LF.tyres then
+                if LF.tyreHandle ~= veh then
+                    if LF.tyreHandle ~= 0 and LFIsPed(LF.tyreHandle) then
+                        pcall(SetVehicleTyresCanBurst, LF.tyreHandle, true)
+                    end
+                    LF.tyreHandle = veh
+                end
+                if veh ~= 0 then pcall(SetVehicleTyresCanBurst, veh, false) end
             end
-            if veh ~= 0 and LF.engineOn then
+
+            if LF.engineOn and veh ~= 0 then
                 pcall(SetVehicleEngineOn, veh, true, true, false)
             end
-            if veh ~= 0 and LF.neon then
-                LF.neonHandle = veh
-                LFSetNeon(veh, true)
+
+            if LF.neon then
+                if LF.neonHandle ~= veh then
+                    if LF.neonHandle ~= 0 then LFSetNeon(LF.neonHandle, false) end
+                    LF.neonHandle = veh
+                end
+                if veh ~= 0 then LFSetNeon(veh, true) end
+            end
+
+            if LF.vehicleInvisible then
+                if LF.vehicleInvisibleHandle ~= veh then
+                    if LF.vehicleInvisibleHandle ~= 0 then
+                        LFRestoreVehicleVisibility(LF.vehicleInvisibleHandle)
+                    end
+                    LF.vehicleInvisibleHandle = veh
+                end
+                if veh ~= 0 then pcall(SetEntityVisible, veh, false, false) end
+            end
+
+            if LF.easyHandling then
+                if LF.easyHandlingHandle ~= veh then
+                    if LF.easyHandlingHandle ~= 0 then
+                        LFRestoreVehicleGravity(LF.easyHandlingHandle)
+                    end
+                    LF.easyHandlingHandle = veh
+                end
+                if veh ~= 0 then pcall(SetVehicleGravityAmount, veh, 20.0) end
+            end
+
+            if LF.underwaterCar and veh ~= 0 then
+                local waterOk, inWater = pcall(IsEntityInWater, veh)
+                if waterOk and inWater then
+                    pcall(SetVehicleEngineOn, veh, true, true, false)
+                    pcall(SetPedMaxTimeUnderwater, PlayerPedId(), 100000.0)
+                    pcall(SetVehicleGravityAmount, veh, 20.0)
+                end
             end
         end, 0)
 
-        O.every("lf_blips", 1000, function()
-            if not LF.blipsOn then return end
-            local me = PlayerId()
-            local active = {}
-            for _, player in ipairs(GetActivePlayers() or {}) do
-                if player ~= me then
-                    local ped = GetPlayerPed(player)
-                    if LFIsPed(ped) then
-                        active[player] = true
-                        local entry = LF.blips[player]
-                        if not entry or entry.ped ~= ped or not entry.blip then
-                            if entry and entry.blip then pcall(RemoveBlip, entry.blip) end
-                            local blip = AddBlipForEntity(ped)
-                            if blip and blip ~= 0 then
-                                pcall(SetBlipSprite, blip, 1)
-                                pcall(SetBlipColour, blip, 1)
-                                pcall(SetBlipScale, blip, 0.8)
-                                pcall(SetBlipAsShortRange, blip, true)
-                                local name = GetPlayerName(player) or ("Player " .. tostring(player))
-                                pcall(BeginTextCommandSetBlipName, "STRING")
-                                pcall(AddTextComponentString, name)
-                                pcall(EndTextCommandSetBlipName, blip)
-                                LF.blips[player] = { blip = blip, ped = ped }
-                            end
-                        end
-                    end
-                end
+        O.every("lf_boost", 50, function()
+            if not LF.speedBoost then return end
+            local veh = LFCurrentVehicle()
+            if veh == 0 then return end
+            local pressed = IsControlPressed(0, 21)
+            if not pressed and type(IsDisabledControlPressed) == "function" then
+                pressed = IsDisabledControlPressed(0, 21)
             end
-            for player, entry in pairs(LF.blips) do
-                if not active[player] then
-                    if entry and entry.blip then pcall(RemoveBlip, entry.blip) end
-                    LF.blips[player] = nil
-                end
+            local brake = IsControlPressed(0, 36)
+            if not brake and type(IsDisabledControlPressed) == "function" then
+                brake = IsDisabledControlPressed(0, 36)
+            end
+            if pressed then
+                pcall(SetVehicleForwardSpeed, veh, 150.0)
+            elseif brake then
+                pcall(SetVehicleForwardSpeed, veh, 0.0)
             end
         end, 0)
 
@@ -49271,6 +49413,13 @@ local function installLumiaFeatures()
             local now = GetGameTimer()
             if now - LF.lastHitman < 900 then return end
             if LFFireAt(target) then LF.lastHitman = now end
+        end, 0)
+
+        O.every("lf_taze_loop", 900, function()
+            if not LF.tazeLoop then return end
+            local target = LFSelectedPed()
+            if target == 0 then return end
+            LFFireAt(target, GetHashKey("WEAPON_STUNGUN"), 24818, 0.0)
         end, 0)
     end
 
@@ -49323,7 +49472,6 @@ local function installLumiaFeatures()
         local selfTab = { name = "Self", items = {} }
         local vehicleTab = { name = "Vehicle", items = {} }
         local weaponTab = { name = "Weapon", items = {} }
-        local visualTab = { name = "Visual", items = {} }
         local onlineTab = { name = "Online", items = {} }
         local miscTab = { name = "Misc", items = {} }
 
@@ -49356,8 +49504,38 @@ local function installLumiaFeatures()
         Add(selfTab, Toggle("Fast Run", false, function(value)
             LF.self.fastRun = value
             local ped = PlayerPedId()
-            if LFIsPed(ped) then pcall(SetPedMoveRateOverride, ped, value and 1.49 or 1.0) end
+            if LFIsPed(ped) then
+                pcall(SetPedMoveRateOverride, ped, value and 1.49 or 1.0)
+                pcall(SetRunSprintMultiplierForPlayer, PlayerId(), value and 1.49 or 1.0)
+            end
             LFNotify(value and "Fast run enabled" or "Fast run disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(selfTab, Toggle("Super Jump", false, function(value)
+            LF.self.superJump = value
+            local ped = PlayerPedId()
+            if value and LFIsPed(ped) then pcall(SetSuperJumpThisFrame, PlayerId()) end
+            LFNotify(value and "Super jump enabled" or "Super jump disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(selfTab, Toggle("No Criticals", false, function(value)
+            LF.self.noCrits = value
+            local ped = PlayerPedId()
+            if LFIsPed(ped) then pcall(SetPedSuffersCriticalHits, ped, not value) end
+            LFNotify(value and "No criticals enabled" or "No criticals disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(selfTab, Toggle("Water Breathing", false, function(value)
+            LF.self.waterBreath = value
+            local ped = PlayerPedId()
+            if LFIsPed(ped) then
+                local seconds = (value or LF.underwaterCar) and 100000.0 or 20.0
+                pcall(SetPedMaxTimeUnderwater, ped, seconds)
+            end
+            LFNotify(value and "Water breathing enabled" or "Water breathing disabled",
                 value and LF_COLORS.green or LF_COLORS.grey)
             return value
         end))
@@ -49479,6 +49657,60 @@ local function installLumiaFeatures()
                 value and LF_COLORS.green or LF_COLORS.grey)
             return value
         end))
+        Add(vehicleTab, Toggle("Vehicle Invisible", false, function(value)
+            LF.vehicleInvisible = value
+            local veh = LFCurrentVehicle()
+            if value then
+                if veh ~= 0 then
+                    LF.vehicleInvisibleHandle = veh
+                    pcall(SetEntityVisible, veh, false, false)
+                end
+            else
+                LFRestoreVehicleVisibility(LF.vehicleInvisibleHandle)
+                if veh ~= 0 and veh ~= LF.vehicleInvisibleHandle then
+                    LFRestoreVehicleVisibility(veh)
+                end
+                LF.vehicleInvisibleHandle = 0
+            end
+            LFNotify(value and "Vehicle invisible enabled" or "Vehicle invisible disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(vehicleTab, Toggle("Easy Handling", false, function(value)
+            LF.easyHandling = value
+            local veh = LFCurrentVehicle()
+            if value then
+                if veh ~= 0 then
+                    LF.easyHandlingHandle = veh
+                    pcall(SetVehicleGravityAmount, veh, 20.0)
+                end
+            else
+                LFRestoreVehicleGravity(LF.easyHandlingHandle)
+                if veh ~= 0 and veh ~= LF.easyHandlingHandle then
+                    LFRestoreVehicleGravity(veh)
+                end
+                LF.easyHandlingHandle = 0
+            end
+            LFNotify(value and "Easy handling enabled" or "Easy handling disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(vehicleTab, Toggle("Speed Boost", false, function(value)
+            LF.speedBoost = value
+            LFNotify(value and "Speed boost enabled (Shift / Ctrl)" or "Speed boost disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(vehicleTab, Toggle("Underwater Car", false, function(value)
+            LF.underwaterCar = value
+            if not value and not LF.self.waterBreath then
+                local veh = LFCurrentVehicle()
+                if veh ~= 0 then pcall(SetPedMaxTimeUnderwater, PlayerPedId(), 20.0) end
+            end
+            LFNotify(value and "Underwater car enabled" or "Underwater car disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
         Add(vehicleTab, Sep("Quick Actions"))
         Add(vehicleTab, Action("Repair Vehicle", function()
             local veh = LFCurrentVehicle()
@@ -49517,6 +49749,9 @@ local function installLumiaFeatures()
                 pcall(DeleteVehicle, veh)
                 LFNotify("Vehicle deleted", LF_COLORS.red)
             end
+        end))
+        Add(vehicleTab, Action("Change Plate", function()
+            LFRunMenuAction("ActionChangePlate", false)
         end))
 
         Add(vehicleTab, Sep("LSC Tuning"))
@@ -49571,15 +49806,23 @@ local function installLumiaFeatures()
             return value
         end))
         LF.items.aimMode = Add(weaponTab, Selector("Mode", { "Silent", "Trigger", "Auto" }, 1))
-        Add(weaponTab, Slider("FOV", 35, 5, 120, 1, function(value)
+        LF.items.aimFov = Add(weaponTab, Slider("FOV", 35, 5, 120, 1, function(value)
             LF.aim.fov = value
         end))
-        Add(weaponTab, Slider("Max Distance", 250, 50, 500, 10, function(value)
+        LF.items.aimDist = Add(weaponTab, Slider("Max Distance", 250, 50, 500, 10, function(value)
             LF.aim.dist = value
         end))
         LF.items.aimBone = Add(weaponTab, Selector("Aim Bone", { "Head", "Neck", "Chest", "Pelvis" }, 1))
         Add(weaponTab, Toggle("Visible Only", true, function(value)
             LF.aim.visible = value
+            return value
+        end))
+        Add(weaponTab, Toggle("Target Players", true, function(value)
+            LF.aim.targetPlayers = value
+            return value
+        end))
+        Add(weaponTab, Toggle("Target NPCs", false, function(value)
+            LF.aim.targetPeds = value
             return value
         end))
         Add(weaponTab, Sep("Weapons"))
@@ -49603,8 +49846,23 @@ local function installLumiaFeatures()
             end
             LFNotify("All weapons given", LF_COLORS.green)
         end))
+        Add(weaponTab, Toggle("Explosive Ammo", false, function(value)
+            LF.explosiveAmmo = value
+            if value then
+                local ok, _, coord = pcall(GetPedLastWeaponImpactCoord, PlayerPedId())
+                LF.lastImpact = (ok and coord) and vector3(coord.x, coord.y, coord.z) or nil
+                LF.lastImpactAt = GetGameTimer()
+            else
+                LF.lastImpact = nil
+            end
+            LFNotify(value and "Explosive ammo enabled" or "Explosive ammo disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
         Add(weaponTab, Toggle("Infinite Ammo", false, function(value)
             LF.infiniteAmmo = value
+            local ped = PlayerPedId()
+            if LFIsPed(ped) then pcall(SetPedInfiniteAmmoClip, ped, value) end
             LFNotify(value and "Infinite ammo enabled" or "Infinite ammo disabled",
                 value and LF_COLORS.green or LF_COLORS.grey)
             return value
@@ -49619,48 +49877,27 @@ local function installLumiaFeatures()
             LFRefillAmmo()
             LFNotify("Ammo refilled", LF_COLORS.green)
         end))
-
-        Add(visualTab, Sep("Player ESP"))
-        Add(visualTab, Toggle("Player ESP", false, function(value)
-            LF.esp.enabled = value
-            LFNotify(value and "ESP enabled" or "ESP disabled",
-                value and LF_COLORS.green or LF_COLORS.grey)
-            return value
-        end))
-        Add(visualTab, Toggle("Box", true, function(value)
-            LF.esp.box = value
-            return value
-        end))
-        Add(visualTab, Toggle("Name", true, function(value)
-            LF.esp.name = value
-            return value
-        end))
-        Add(visualTab, Toggle("Health", true, function(value)
-            LF.esp.health = value
-            return value
-        end))
-        Add(visualTab, Toggle("Distance", true, function(value)
-            LF.esp.distance = value
-            return value
-        end))
-        Add(visualTab, Toggle("Skeleton", false, function(value)
-            LF.esp.skeleton = value
-            return value
-        end))
-        Add(visualTab, Toggle("Tracer", false, function(value)
-            LF.esp.tracer = value
-            return value
-        end))
-        Add(visualTab, Slider("ESP Distance", 300, 50, 1000, 10, function(value)
-            LF.esp.maxDist = value
-        end))
-        Add(visualTab, Sep("Blips"))
-        LF.items.blips = Add(visualTab, Toggle("Player Blips", false, function(value)
-            LF.blipsOn = value
-            if not value then LFClearBlips() end
-            LFNotify(value and "Player blips enabled" or "Player blips disabled",
-                value and LF_COLORS.green or LF_COLORS.grey)
-            return value
+        Add(weaponTab, Action("Give All Attachments", function()
+            if type(Menu.GiveWeaponComponents) == "function" then
+                local ok, err = pcall(Menu.GiveWeaponComponents, {
+                    "COMPONENT_AT_AR_SUPP_02", "COMPONENT_AT_PI_SUPP_02",
+                    "COMPONENT_AT_SR_SUPP", "COMPONENT_AT_AR_SUPP",
+                    "COMPONENT_AT_PI_SUPP", "COMPONENT_AT_AR_FLSH",
+                    "COMPONENT_AT_PI_FLSH", "COMPONENT_AT_AR_AFGRIP",
+                    "COMPONENT_AT_SCOPE_SMALL", "COMPONENT_AT_SCOPE_MEDIUM",
+                    "COMPONENT_AT_SCOPE_LARGE", "COMPONENT_AT_SCOPE_MAX",
+                    "COMPONENT_AT_SCOPE_MACRO", "COMPONENT_AT_SCOPE_NV",
+                    "COMPONENT_AT_SCOPE_THERMAL",
+                })
+                if ok then
+                    LFNotify("Attachments applied", LF_COLORS.green)
+                else
+                    O.log("lumia attachments: %s", tostring(err))
+                    LFNotify("Attachments failed", LF_COLORS.red)
+                end
+            else
+                LFNotify("Attachment helper unavailable", LF_COLORS.red)
+            end
         end))
 
         Add(onlineTab, Sep("Selected Player"))
@@ -49670,6 +49907,7 @@ local function installLumiaFeatures()
                 LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
                 return
             end
+            LFArmBlockAC(3000)
             if LFFireAt(target) then LFNotify("Shot sent", LF_COLORS.green) end
         end))
         Add(onlineTab, Action("Taze Selected", function()
@@ -49678,9 +49916,31 @@ local function installLumiaFeatures()
                 LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
                 return
             end
-            if LFFireAt(target, GetHashKey("WEAPON_STUNGUN"), 24818) then
+            LFArmBlockAC(3000)
+            if LFFireAt(target, GetHashKey("WEAPON_STUNGUN"), 24818, 0.0) then
                 LFNotify("Taze sent", LF_COLORS.green)
             end
+        end))
+        Add(onlineTab, Action("Waypoint Selected", function()
+            local target = LFSelectedPed()
+            if target == 0 then
+                LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+                return
+            end
+            local c = GetEntityCoords(target)
+            local ok = pcall(SetNewWaypoint, c.x, c.y)
+            LFNotify(ok and "Waypoint set" or "Waypoint failed",
+                ok and LF_COLORS.green or LF_COLORS.red)
+        end))
+        Add(onlineTab, Toggle("Taze Loop", false, function(value)
+            if value and LFSelectedPed() == 0 then
+                LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+                return false
+            end
+            LF.tazeLoop = value
+            LFNotify(value and "Taze loop enabled" or "Taze loop disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
         end))
         Add(onlineTab, Action("Explode Selected", function()
             local target = LFSelectedPed()
@@ -49705,9 +49965,11 @@ local function installLumiaFeatures()
             LFRunMenuAction("ActionBugPlayer", true)
         end))
         Add(onlineTab, Action("Airstrike Selected", function()
+            LFArmBlockAC(10000)
             LFRunMenuAction("ActionAirstrike", true)
         end))
         Add(onlineTab, Action("Ped Flood", function()
+            LFArmBlockAC(140000)
             LFRunMenuAction("ActionPedFlood", false)
         end))
         Add(onlineTab, Toggle("Hitman", false, function(value)
@@ -49733,6 +49995,7 @@ local function installLumiaFeatures()
         end))
         Add(onlineTab, Sep("Mass Actions"))
         Add(onlineTab, Action("Mass Explode", function()
+            LFArmBlockAC(6000)
             LFMassAction(function(ped)
                 local c = GetEntityCoords(ped)
                 pcall(AddExplosion, c.x, c.y, c.z + 0.2, 7, 1.0, true, false, 1.0)
@@ -49750,14 +50013,17 @@ local function installLumiaFeatures()
             end)
         end))
         Add(onlineTab, Action("Mass Shoot", function()
+            LFArmBlockAC(6000)
             LFMassAction(function(ped) LFFireAt(ped) end)
         end))
         Add(onlineTab, Action("Mass Taze", function()
+            LFArmBlockAC(6000)
             LFMassAction(function(ped)
-                LFFireAt(ped, GetHashKey("WEAPON_STUNGUN"), 24818)
+                LFFireAt(ped, GetHashKey("WEAPON_STUNGUN"), 24818, 0.0)
             end)
         end))
         Add(onlineTab, Action("Mass Launch", function()
+            LFArmBlockAC(6000)
             LFMassAction(function(ped)
                 local c = GetEntityCoords(ped)
                 pcall(AddExplosion, c.x, c.y, c.z + 0.2, 4, 5.0, false, true, 0.0, true)
@@ -49782,11 +50048,24 @@ local function installLumiaFeatures()
 
         Add(miscTab, Sep("Freecam"))
         Add(miscTab, Action("Freecam", function()
+            local canonical = LFFindRow("Player", "Movement", "Freecam")
+            if canonical and type(canonical.onClick) == "function" then
+                local ok = LFActivateRow("Player", "Movement", "Freecam")
+                if ok ~= nil then
+                    LF.freecam = not LF.freecam
+                    LF.freecamMode = "row"
+                    LFNotify(LF.freecam and "Freecam enabled" or "Freecam disabled",
+                        LF.freecam and LF_COLORS.green or LF_COLORS.grey)
+                    return
+                end
+            end
             if type(ST) == "table" and type(ST.toggleFreecam) == "function" then
-                local ok, active = pcall(ST.toggleFreecam)
+                local ok = pcall(ST.toggleFreecam)
                 if ok then
-                    LFNotify(active and "Freecam enabled" or "Freecam disabled",
-                        active and LF_COLORS.green or LF_COLORS.grey)
+                    LF.freecam = not LF.freecam
+                    LF.freecamMode = "st"
+                    LFNotify(LF.freecam and "Freecam enabled" or "Freecam disabled",
+                        LF.freecam and LF_COLORS.green or LF_COLORS.grey)
                 else
                     LFNotify("Freecam failed", LF_COLORS.red)
                 end
@@ -49794,14 +50073,31 @@ local function installLumiaFeatures()
                 LFNotify("Freecam unavailable", LF_COLORS.red)
             end
         end))
-        Add(miscTab, Action("Noclip", function()
+        Add(miscTab, Toggle("Noclip", false, function(value)
+            local canonical = LFFindRow("Player", "Movement", "No Clip")
+            if canonical and type(canonical.onClick) == "function" then
+                local result = LFActivateRow("Player", "Movement", "No Clip", value)
+                if result ~= nil then
+                    canonical.value = result and value or false
+                    LF.noclip = canonical.value == true
+                    LF.noclipMode = "row"
+                    LFNotify(LF.noclip and "Noclip enabled" or "Noclip disabled",
+                        LF.noclip and LF_COLORS.green or LF_COLORS.grey)
+                    return LF.noclip
+                end
+            end
             if type(ST) == "table" and type(ST.toggleNoclip) == "function" then
                 local ok = pcall(ST.toggleNoclip)
-                LFNotify(ok and "Noclip toggled" or "Noclip failed",
-                    ok and LF_COLORS.green or LF_COLORS.red)
-            else
-                LFNotify("Noclip unavailable", LF_COLORS.red)
+                if ok then
+                    LF.noclip = not LF.noclip
+                    LF.noclipMode = "st"
+                    LFNotify(LF.noclip and "Noclip enabled" or "Noclip disabled",
+                        LF.noclip and LF_COLORS.green or LF_COLORS.grey)
+                    return LF.noclip
+                end
             end
+            LFNotify("Noclip unavailable", LF_COLORS.red)
+            return false
         end))
 
         Add(miscTab, Sep("Server Events"))
@@ -49821,13 +50117,97 @@ local function installLumiaFeatures()
         Add(miscTab, Sep("Utility"))
         Add(miscTab, Action("Reset Lumia Features", LFReset))
 
+        -- Online > Troll is the live selected-player surface. Several base
+        -- rows are selector callbacks that stay silent on this library build;
+        -- the Lumia rows call the same Menu.Action* functions directly. Mount
+        -- the same row objects in Troll so both tabs share one state, then
+        -- drop the base rows they replace. Ban, Flash, Babayaga, Attach
+        -- Player, Crush, Black Hole, Assault Driver and the Attach Animations
+        -- stay untouched.
+        local function LFMergeIntoOnline(sourceTab)
+            local online = nil
+            for _, category in ipairs(Menu.Categories or {}) do
+                if category.name == "Online" then online = category break end
+            end
+            local troll = nil
+            for _, tab in ipairs(online and online.tabs or {}) do
+                if tab.name == "Troll" then troll = tab break end
+            end
+            if not troll then return false end
+            troll.items = troll.items or {}
+
+            local replaced = {
+                ["Shoot Player"] = true,
+                ["Ped Flood"] = true,
+                ["Launch Player"] = true,
+                ["Explosion Loop"] = true,
+                ["Bug Player"] = true,
+                ["Airstrike"] = true,
+            }
+            for i = #troll.items, 1, -1 do
+                local item = troll.items[i]
+                if type(item.name) == "string" and replaced[item.name] then
+                    table.remove(troll.items, i)
+                end
+            end
+
+            local insertAt = #troll.items + 1
+            for i = 1, #troll.items do
+                local item = troll.items[i]
+                if item.isSeparator and item.separatorText == "Attacks" then
+                    insertAt = i + 1
+                    break
+                end
+            end
+            while troll.items[insertAt] do
+                local name = troll.items[insertAt].name
+                local keepAbove = name == "Flash Method" or name == "Flash Loop"
+                    or (type(name) == "string" and name:sub(1, 10) == "Ban Player")
+                if not keepAbove then break end
+                insertAt = insertAt + 1
+            end
+
+            for i = #sourceTab.items, 1, -1 do
+                table.insert(troll.items, insertAt, sourceTab.items[i])
+            end
+            return true
+        end
+
+        -- Requested surface, enforced after addCategory: the page is "Lumia",
+        -- the Visual tab is not shipped, and the working Online rows are
+        -- mirrored into Online > Troll. The same function runs again at the
+        -- end of build(), so a stale installer or a late category rebuild
+        -- cannot resurrect the tab or the old label.
+        Menu.__vgdEnforceLumiaSurface = function()
+            local page = nil
+            for _, candidate in ipairs(Menu.Categories or {}) do
+                if candidate.name == "Lumia" or candidate.name == "Lumia Features" then
+                    page = candidate
+                    break
+                end
+            end
+            if not page then return false end
+            page.name = "Lumia"
+            if type(page.tabs) == "table" then
+                for i = #page.tabs, 1, -1 do
+                    local tab = page.tabs[i]
+                    if tab and tab.name == "Visual" then
+                        table.remove(page.tabs, i)
+                    end
+                end
+            end
+            return true
+        end
+
         local category = {
-            name = "Lumia Features",
+            name = "Lumia",
             hasTabs = true,
-            tabs = { selfTab, vehicleTab, weaponTab, visualTab, onlineTab, miscTab },
+            tabs = { selfTab, vehicleTab, weaponTab, onlineTab, miscTab },
         }
         LF.category = category
         addCategory(category)
+        Menu.__vgdEnforceLumiaSurface()
+        LFMergeIntoOnline(onlineTab)
         return true
     end
 
@@ -49836,8 +50216,6 @@ local function installLumiaFeatures()
         LF.renderHooked = true
         local previous = Menu.OnRender
         Menu.OnRender = function()
-            local espOk, espErr = pcall(LFDrawESP)
-            if not espOk then O.log("lumia esp: %s", tostring(espErr)) end
             local menuOk, menuErr = pcall(previous)
             if not menuOk then O.log("lumia onrender: %s", tostring(menuErr)) end
             local toastOk, toastErr = pcall(LFDrawToasts)
@@ -49873,7 +50251,7 @@ local MAIN_CATEGORY_ORDER = {
     "Exploit",  -- Destroyer
     "Visual",   -- Misc
     "Settings", -- Settings
-    "Lumia Features", -- Lumia (kept immediately above Search)
+    "Lumia",    -- Lumia (kept immediately above Search)
     "Search",   -- Search
 }
 
@@ -50122,7 +50500,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-11-30-r140"
+local MENU_REV = "2026-12-03-r141"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -50883,6 +51261,12 @@ local function build()
     -- category that was appended while the old menu table was still alive.
     purgeLegacyCategories()
 
+    -- Enforce the operator-facing Lumia surface after every installer and the
+    -- legacy purge: one "Lumia" page, no Visual tab, Online rows mirrored.
+    if type(Menu.__vgdEnforceLumiaSurface) == "function" then
+        Menu.__vgdEnforceLumiaSurface()
+    end
+
     -- If an old script calls AddCategory after us, keep the legacy tab out.
     if type(Menu.AddCategory) == "function" and not Menu.__vgd_category_guard then
         local rawAddCategory = Menu.AddCategory
@@ -50987,4 +51371,5 @@ end)(O,S,E,D,F,V,M,SN,C,G,FL,A,ST,SB,VS,K,N,L,VC,CU,UC,FA,TP,FP,SP,Menu)
 
 end)()
 -- <<< VANGUARD MODULE END
+
 
