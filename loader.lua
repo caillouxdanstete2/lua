@@ -49117,6 +49117,7 @@ local function installLumiaFeatures()
     end
 
     local function LFReset()
+        local hadNeon = LF.neon
         if LF.category and LF.category.tabs then
             for _, tab in ipairs(LF.category.tabs) do
                 for _, item in ipairs(tab.items or {}) do
@@ -49149,7 +49150,8 @@ local function installLumiaFeatures()
             LF.tyreHandle = 0
         end
         local veh = LFCurrentVehicle()
-        if veh ~= 0 then LFSetNeon(veh, false) end
+        if hadNeon and veh ~= 0 then LFSetNeon(veh, false) end
+        LF.neonHandle = 0
         LF.toasts = {}
         LFNotify("Lumia features reset", LF_COLORS.green)
     end
@@ -49864,13 +49866,14 @@ end
 -- stripped library or another loader cannot make a tab disappear.
 -- ---------------------------------------------------------------------------
 local MAIN_CATEGORY_ORDER = {
-    "Lumia Features", -- Lumia
+    "Player",   -- Self (always first)
     "Online",   -- Online
     "Vehicle",  -- Vehicle
     "Combat",   -- Weapon
     "Exploit",  -- Destroyer
     "Visual",   -- Misc
     "Settings", -- Settings
+    "Lumia Features", -- Lumia (kept immediately above Search)
     "Search",   -- Search
 }
 
