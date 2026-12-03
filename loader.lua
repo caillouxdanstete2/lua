@@ -2292,6 +2292,18 @@ do
             end
             return true
         end)
+
+        -- GiveWeaponToPed: tell the guard's own weapon allowlist before the
+        -- native runs. A weapon the guard never saw granted is removed and
+        -- reported on its 3 s weaponSpawn pass; this is the same export the
+        -- server uses. The callback declares only and allows the original;
+        -- it calls no native, so the hook stays re-entrancy-free.
+        Susano.HookNative(0xBF0FD6E56C964FCB, function(ped, weaponHash)
+            if type(Menu.Declare) == "function" then
+                Menu.Declare("giveWeapon", weaponHash)
+            end
+            return true
+        end)
     end
 
     -- AC event filter
@@ -2351,13 +2363,23 @@ do
                 return false
             end
 
-            -- Exact ban-event name computed once by the VANGUARD module. A
-            -- table lookup is safe inside this callback; no native call and no
-            -- msgpack decode happens here.
+            -- Exact WaveShield event name computed once by the VANGUARD
+            -- module. Heartbeat and detection share this name, so the name is
+            -- only a gate: the payload decides. The first byte of the second
+            -- argument is the plain type marker because the guard's
+            -- substitution only covers printable ASCII. Type 0 is the 15 s
+            -- heartbeat and must stay on the wire; type 1 (detection) and
+            -- type 2 (ban follow-up) are dropped. A payload the classifier
+            -- cannot read passes through: cutting a heartbeat costs a kick,
+            -- letting an unreadable frame through costs one report.
             local banNames = Menu.__vgd_wsBanNames
             if Menu.__vgd_wsBanChoke ~= false and type(banNames) == "table"
                 and banNames[outName] then
-                return false
+                local classify = Menu.__vgd_wsClassify
+                if type(classify) == "function" then
+                    local okVerdict, verdict = pcall(classify, outPayload)
+                    if okVerdict and verdict == "block" then return false end
+                end
             end
 
             if not _Stealth.blockAC then return outName, outPayload end
@@ -23000,6 +23022,19 @@ function S.suppressible()
     return count
 end
 
+-- WaveShield is strict: a call from this VM has a nil invoker and is scored.
+-- Its declarations travel through the host bridge instead, so the vendor is
+-- still armable, just not through the sandbox export path.
+function S.strictTargets()
+    local count = 0
+    for i = 1, #S.acs do
+        if S.acs[i].strict and S.acs[i].vendor == "waveshield" then
+            count = count + 1
+        end
+    end
+    return count
+end
+
 local function isStrict(resource)
     for i = 1, #S.acs do
         if S.acs[i].resource == resource then return S.acs[i].strict == true end
@@ -23095,27 +23130,82 @@ local function pulseWindows()
     end
 end
 
+-- Strict-vendor declarations. The bridge batches them into the host resource,
+-- so this only enqueues; it never touches exports in this VM.
+local STRICT_STATE = {
+    { "isInvincible", true },
+    { "proofsEnabled", true },
+    { "canBeDamaged", false },
+    { "isVisible", false },
+    { "canRagdoll", false },
+    -- Allowances, not effects: the guard compares the live handling value
+    -- against these. 73 is the menu's gravity lift, 2.4 covers the top-speed
+    -- and cheat-power rows. Declaring them leaves the engine untouched.
+    { "newGravity", 73.0 },
+    { "newTopSpeedModifier", 2.4 },
+    { "newCheatPowerIncrease", 2.4 },
+}
+local STRICT_WINDOW = {
+    "healthRefilled",
+    "playerRevived",
+    "hasTeleported",
+    "resettedStamina",
+    "disableAllControls",
+    "disableE2",
+    "disableCamControls",
+}
+local function pulseStrict()
+    if type(Menu.Declare) ~= "function" then return 0 end
+    if S.strictTargets() == 0 then return 0 end
+    local deferred = type(Menu.DeclareDeferred) == "function"
+    for i = 1, #STRICT_STATE do
+        if deferred then
+            Menu.DeclareDeferred(STRICT_STATE[i][1], STRICT_STATE[i][2])
+        else
+            Menu.Declare(STRICT_STATE[i][1], STRICT_STATE[i][2])
+        end
+    end
+    for i = 1, #STRICT_WINDOW do
+        if deferred then
+            Menu.DeclareDeferred(STRICT_WINDOW[i])
+        else
+            Menu.Declare(STRICT_WINDOW[i])
+        end
+    end
+    if deferred and type(Menu.__vgdDeclareFlush) == "function" then
+        Menu.__vgdDeclareFlush()
+    end
+    return 1
+end
+function S.pulseStrict() return pulseStrict() end
+
 function S.setSuppress(state)
     local was = S.suppressOn
-    if state and S.suppressible() == 0 then
+    if state and #S.acs == 0 then S.scan() end
+    if state and S.suppressible() == 0 and S.strictTargets() == 0 then
         S.suppressOn = false
         return
     end
     S.suppressOn = state
     if not state then return end
 
-    if #S.acs == 0 then S.scan() end
     pulseState()
     pulseWindows()
+    pulseStrict()
 
     if not was then
-        O.log("protection: suppression armed on %d target(s)", S.suppressible())
+        O.log("protection: suppression armed on %d target(s)",
+            S.suppressible() + S.strictTargets())
     end
 end
 
 function S.setOverlayProbe(state)
-    S.disableOverlayProbe = state and S.suppressible() > 0
-    if S.disableOverlayProbe then pulseWindows() end
+    S.disableOverlayProbe = state
+        and (S.suppressible() > 0 or S.strictTargets() > 0)
+    if S.disableOverlayProbe then
+        pulseWindows()
+        pulseStrict()
+    end
 end
 
 -- Refresh the guard's 5 s export windows without changing a toggle or logging.
@@ -23126,6 +23216,7 @@ function S.refresh()
     if #S.acs == 0 then S.scan() end
     pulseState()
     pulseWindows()
+    pulseStrict()
 end
 
 -- Called from the scheduler. Cheap when off.
@@ -25020,6 +25111,128 @@ local function wsEncrypt(value, sub)
     return table.concat(out)
 end
 
+-- ---------------------------------------------------------------------------
+-- V15.1 SEED + SECURED BAG
+--
+-- v15.1 takes the substitution seed from the literal GlobalState key
+-- "UYajhbezdaokiDBJdKIdOPLJQBJhiq", not from the V4 convar holder. Both are
+-- tried, and a candidate is accepted only when encrypt("STATE_BAGS_TOKEN")
+-- addresses a replicated string in GlobalState: that key exists only if the
+-- map is the one the guard is actually using.
+--
+-- _WS:LastTeleportedTimer is read by every teleport, vehicle and noclip
+-- branch with a 10 s grace. The guard's own client writes it through the
+-- secured event key, not through the bag name, and the server only sees the
+-- decoder output. The sandbox can feed the same local channel: the value is
+-- decoded by the guard's existing handler and never replicated.
+-- ---------------------------------------------------------------------------
+local WS_SEED_HINT = "UYajhbezdaokiDBJdKIdOPLJQBJhiq"
+local wsSeedCache = { at = 0 }
+
+local function wsResolveSeed(force)
+    local now = O.now()
+    if not force and type(wsSeedCache.sub) == "table"
+        and now - wsSeedCache.at < 5000 then
+        return wsSeedCache.sub, wsSeedCache.token
+    end
+    local okGS, gs = pcall(function() return GlobalState end)
+    if not okGS or type(gs) ~= "table" then return nil end
+
+    local candidates, seen = {}, {}
+    local function add(value)
+        if type(value) == "string" and value ~= "" and not seen[value] then
+            seen[value] = true
+            candidates[#candidates + 1] = value
+        end
+    end
+
+    pcall(function() add(gs[WS_SEED_HINT]) end)
+    pcall(function()
+        local holder = gs.HHct1C6gobnW3DkIQUxiXk9Q
+        if type(holder) == "string" and holder ~= "" then
+            if type(GetConvar) == "function" then
+                local okConv, value = pcall(GetConvar, holder, "")
+                if okConv then add(value) end
+            end
+            add(holder)
+        end
+    end)
+    add("weaponDamageEvent")
+
+    for i = 1, #candidates do
+        local okSub, sub = pcall(wsSubstitution, candidates[i])
+        if okSub and type(sub) == "table" then
+            local okName, encName = pcall(wsEncrypt, "STATE_BAGS_TOKEN", sub)
+            if okName and type(encName) == "string" then
+                local okToken, token = pcall(function() return gs[encName] end)
+                if okToken and type(token) == "string" and token ~= "" then
+                    wsSeedCache = {
+                        at = now, seed = candidates[i],
+                        sub = sub, token = token,
+                    }
+                    return sub, token
+                end
+            end
+        end
+    end
+
+    wsSeedCache = { at = now }
+    return nil
+end
+
+local function wsSetSecured(bagName, value)
+    local sub, token = wsResolveSeed()
+    if type(sub) ~= "table" or type(token) ~= "string" then return false end
+    local state = LocalPlayer and LocalPlayer.state
+    if not state or type(state.set) ~= "function" then return false end
+    if type(value) ~= "number" then return false end
+
+    local okKey, key = pcall(wsEncrypt, "_WS_SetSecuredStateBag", sub)
+    local okBag, bag = pcall(wsEncrypt, bagName, sub)
+    local okTok, encToken = pcall(wsEncrypt, tostring(token), sub)
+    if not (okKey and okBag and okTok) then return false end
+
+    local ok = pcall(function()
+        state:set(key, { b = bag, t = encToken, v = value }, false)
+    end)
+    return ok
+end
+
+local function wsSetSecuredTimer()
+    if type(GetNetworkTime) ~= "function" then return false end
+    return wsSetSecured("_WS:LastTeleportedTimer", GetNetworkTime())
+end
+
+local function wsSetSecuredPlate()
+    if type(GetGameTimer) ~= "function" then return false end
+    return wsSetSecured("_WS:LastChangedVehiclePlate", GetGameTimer())
+end
+
+Menu.__vgd_wsResolveSeed = wsResolveSeed
+Menu.__vgd_wsSecuredTimer = wsSetSecuredTimer
+Menu.__vgd_wsSecuredPlate = wsSetSecuredPlate
+Menu.__vgd_wsSubstitution = wsSubstitution
+Menu.__vgd_wsEncrypt = wsEncrypt
+
+-- The plate feature is a direct detector: vehicleModifications.lua compares
+-- the plate every 3 s and accepts a change only inside the 10 s secured
+-- window. Declare the export and feed the same window before the write. The
+-- wrapper is sandbox-local: it replaces only this VM's global, so the menu's
+-- own call is covered and no other resource's plate path is touched.
+do
+    local wsOriginalPlate = rawget(_G, "SetVehicleNumberPlateText")
+    if type(wsOriginalPlate) == "function" then
+        rawset(_G, "SetVehicleNumberPlateText", function(vehicle, plate)
+            wsSetSecuredPlate()
+            if type(Menu.Declare) == "function" then
+                Menu.Declare("ChangeVehiclePlate", true)
+            end
+            return wsOriginalPlate(vehicle, plate)
+        end)
+        Menu.__vgd_wsPlateWrapped = true
+    end
+end
+
 local function wsCollectTokens(gs)
     local tokens, seen = {}, {}
     local function add(value)
@@ -25091,6 +25304,190 @@ local function wsComputeBanNames()
     return count
 end
 Menu.__vgd_wsComputeBanNames = wsComputeBanNames
+
+-- ---------------------------------------------------------------------------
+-- WAVESHIELD OUTBOUND CLASSIFIER
+--
+-- Susano.OnTriggerServerEvent hands the raw msgpack argument array to the
+-- callback, not a Lua table. WaveShield sends
+--   TriggerServerEvent(clientEventToken, GetNetworkTime(), payload)
+-- on one event name for three traffic classes:
+--   payload[1] == "\0"  15 s heartbeat      -> keep
+--   payload[1] == "\1"  detection report    -> drop
+--   payload[1] == "\2"  ban follow-up       -> drop
+-- The control byte is not substituted (the guard's map only covers printable
+-- ASCII), so the type can be read without decrypting the body. The parser
+-- only locates the second string and is bounds-checked; every unknown shape
+-- returns "allow". Cutting the shared event by name would stop the heartbeat
+-- as well and trip the guard's liveness kick.
+-- ---------------------------------------------------------------------------
+local function wsSkipMsgpack(s, pos)
+    local b = s:byte(pos)
+    if not b then return nil end
+    if b <= 0x7f or b >= 0xe0 then return pos + 1 end
+    if b >= 0xa0 and b <= 0xbf then return pos + 1 + (b - 0xa0) end
+    if b >= 0x90 and b <= 0x9f then
+        local count = b - 0x90
+        pos = pos + 1
+        for _ = 1, count do
+            pos = wsSkipMsgpack(s, pos)
+            if not pos then return nil end
+        end
+        return pos
+    end
+    if b >= 0x80 and b <= 0x8f then
+        local count = (b - 0x80) * 2
+        pos = pos + 1
+        for _ = 1, count do
+            pos = wsSkipMsgpack(s, pos)
+            if not pos then return nil end
+        end
+        return pos
+    end
+    if b == 0xc0 or b == 0xc2 or b == 0xc3 then return pos + 1 end
+    if b == 0xcc or b == 0xd0 then return pos + 2 end
+    if b == 0xcd or b == 0xd1 then return pos + 3 end
+    if b == 0xce or b == 0xd2 or b == 0xca then return pos + 5 end
+    if b == 0xcf or b == 0xd3 or b == 0xcb then return pos + 9 end
+    if b == 0xd9 then local n = s:byte(pos + 1); return n and pos + 2 + n end
+    if b == 0xda then
+        local a, c = s:byte(pos + 1, pos + 2)
+        if not (a and c) then return nil end
+        return pos + 3 + a * 256 + c
+    end
+    if b == 0xdb then
+        local a, c, d, e = s:byte(pos + 1, pos + 4)
+        if not (a and c and d and e) then return nil end
+        return pos + 5 + ((a * 256 + c) * 65536 + d * 256 + e)
+    end
+    if b == 0xc4 then local n = s:byte(pos + 1); return n and pos + 2 + n end
+    if b == 0xc5 then
+        local a, c = s:byte(pos + 1, pos + 2)
+        if not (a and c) then return nil end
+        return pos + 3 + a * 256 + c
+    end
+    if b == 0xc6 then
+        local a, c, d, e = s:byte(pos + 1, pos + 4)
+        if not (a and c and d and e) then return nil end
+        return pos + 5 + ((a * 256 + c) * 65536 + d * 256 + e)
+    end
+    if b == 0xd4 then return pos + 3 end
+    if b == 0xd5 then return pos + 4 end
+    if b == 0xd6 then return pos + 6 end
+    if b == 0xd7 then return pos + 10 end
+    if b == 0xd8 then return pos + 18 end
+    if b == 0xc7 then local n = s:byte(pos + 1); return n and pos + 3 + n end
+    if b == 0xc8 then
+        local a, c = s:byte(pos + 1, pos + 2)
+        if not (a and c) then return nil end
+        return pos + 4 + a * 256 + c
+    end
+    if b == 0xc9 then
+        local a, c, d, e = s:byte(pos + 1, pos + 4)
+        if not (a and c and d and e) then return nil end
+        return pos + 6 + ((a * 256 + c) * 65536 + d * 256 + e)
+    end
+    if b == 0xdc or b == 0xdd then
+        local count, advance
+        if b == 0xdc then
+            local a, c = s:byte(pos + 1, pos + 2)
+            if not (a and c) then return nil end
+            count, advance = a * 256 + c, 3
+        else
+            local a, c, d, e = s:byte(pos + 1, pos + 4)
+            if not (a and c and d and e) then return nil end
+            count, advance = (a * 256 + c) * 65536 + d * 256 + e, 5
+        end
+        pos = pos + advance
+        for _ = 1, count do
+            pos = wsSkipMsgpack(s, pos)
+            if not pos then return nil end
+        end
+        return pos
+    end
+    if b == 0xde or b == 0xdf then
+        local count, advance
+        if b == 0xde then
+            local a, c = s:byte(pos + 1, pos + 2)
+            if not (a and c) then return nil end
+            count, advance = a * 256 + c, 3
+        else
+            local a, c, d, e = s:byte(pos + 1, pos + 4)
+            if not (a and c and d and e) then return nil end
+            count, advance = (a * 256 + c) * 65536 + d * 256 + e, 5
+        end
+        pos = pos + advance
+        for _ = 1, count * 2 do
+            pos = wsSkipMsgpack(s, pos)
+            if not pos then return nil end
+        end
+        return pos
+    end
+    return nil
+end
+
+local function wsFirstStringByte(payload, argIndex)
+    if type(payload) ~= "string" or #payload < 2 then return nil end
+    local b = payload:byte(1)
+    local count, pos
+    if b >= 0x90 and b <= 0x9f then
+        count, pos = b - 0x90, 2
+    elseif b == 0xdc then
+        local a, c = payload:byte(2, 3)
+        if not (a and c) then return nil end
+        count, pos = a * 256 + c, 4
+    elseif b == 0xdd then
+        local a, c, d, e = payload:byte(2, 5)
+        if not (a and c and d and e) then return nil end
+        count, pos = (a * 256 + c) * 65536 + d * 256 + e, 6
+    else
+        return nil
+    end
+    if count < argIndex then return nil end
+    for _ = 2, argIndex do
+        pos = wsSkipMsgpack(payload, pos)
+        if not pos then return nil end
+    end
+    local h = payload:byte(pos)
+    if not h then return nil end
+    local length, start
+    if h >= 0xa0 and h <= 0xbf then
+        length, start = h - 0xa0, pos + 1
+    elseif h == 0xd9 then
+        length, start = payload:byte(pos + 1), pos + 2
+    elseif h == 0xda then
+        local a, c = payload:byte(pos + 1, pos + 2)
+        if not (a and c) then return nil end
+        length, start = a * 256 + c, pos + 3
+    elseif h == 0xdb then
+        local a, c, d, e = payload:byte(pos + 1, pos + 4)
+        if not (a and c and d and e) then return nil end
+        length, start = (a * 256 + c) * 65536 + d * 256 + e, pos + 5
+    elseif h == 0xc4 then
+        length, start = payload:byte(pos + 1), pos + 2
+    elseif h == 0xc5 then
+        local a, c = payload:byte(pos + 1, pos + 2)
+        if not (a and c) then return nil end
+        length, start = a * 256 + c, pos + 3
+    elseif h == 0xc6 then
+        local a, c, d, e = payload:byte(pos + 1, pos + 4)
+        if not (a and c and d and e) then return nil end
+        length, start = (a * 256 + c) * 65536 + d * 256 + e, pos + 5
+    else
+        return nil
+    end
+    if not length or length < 1 or start + length - 1 > #payload then return nil end
+    return payload:sub(start, start)
+end
+
+local function wsClassifyPayload(payload)
+    local marker = wsFirstStringByte(payload, 2)
+    if marker == "\1" or marker == "\2" then return "block" end
+    return "allow"
+end
+
+Menu.__vgd_wsClassify = wsClassifyPayload
+Menu.__vgd_wsFirstStringByte = wsFirstStringByte
 Menu.__vgd_wsBanChoke = true
 
 local wsBanCount = wsComputeBanNames()
@@ -37447,6 +37844,157 @@ if type(AddEventHandler) == "function" then
 end
 
 -- ---------------------------------------------------------------------------
+-- GUARD DECLARATION BRIDGE
+--
+-- A WaveShield export called from the executor has GetInvokingResource() ==
+-- nil and is scored as "Illegal Export Triggered". The same export called from
+-- a real resource is a legitimate caller: the guard only rejects the nil
+-- invoker. This bridge injects a tiny resident handler into a started,
+-- non-guard resource once, then sends declarations over a local event. The
+-- handler calls the vendor export with the host's identity and acknowledges;
+-- the sandbox never touches exports. The handler is replaced, not stacked, on
+-- every re-injection, and the host name is re-resolved when the resource
+-- stops or the ack goes stale.
+--
+-- Only state flags and the vendor's own grace windows travel this path. No
+-- function is replaced, no Config leaf is written, no event is blocked, and
+-- nothing is added to the guard table. A declaration is a legitimate caller
+-- exercising the guard's public, invoker-checked API.
+-- ---------------------------------------------------------------------------
+local DB = {
+    host = nil, cmd = nil, ack = nil, seq = 0, ready = false,
+    lastInject = 0, ackAt = 0, names = nil, namesUntil = 0,
+    pending = {}, inflight = 0,
+}
+DB.cmd = "__vgd_q_" .. tostring(O.int(100000, 999999))
+DB.ack = "__vgd_a_" .. tostring(O.int(100000, 999999))
+Menu.__vgdDeclBridge = DB
+
+local function declEvents(names)
+    if type(GetNumResources) ~= "function" then return names end
+    local out = {}
+    for i = 1, #names do out[i] = names[i] end
+    return out
+end
+
+local function declWaveNames()
+    local now = O.now()
+    if type(DB.names) == "table" and now < DB.namesUntil then return DB.names end
+    local policy = guardPolicy()
+    DB.names = policy.waveNames
+    DB.namesUntil = now + 2000
+    return DB.names
+end
+
+local function declChunk(names)
+    local quoted = {}
+    for i = 1, #names do quoted[i] = string.format("%q", names[i]) end
+    return table.concat({
+        "local G = _G",
+        "local key = \"__vgd_decl_bridge_v1\"",
+        "local prev = rawget(G, key)",
+        "if type(prev) == \"table\" then",
+        "    for i = 1, #prev do pcall(RemoveEventHandler, prev[i]) end",
+        "end",
+        "local names = { " .. table.concat(quoted, ", ") .. " }",
+        "local target = nil",
+        "for i = 1, #names do",
+        "    local ok, mod = pcall(function() return exports[names[i]] end)",
+        "    if ok and mod then target = mod break end",
+        "end",
+        "local handler = AddEventHandler(" .. string.format("%q", DB.cmd) .. ", function(seq, method, arg)",
+        "    if type(method) ~= \"string\" then return end",
+        "    local ok = false",
+        "    if target then",
+        "        ok = pcall(function()",
+        "            if arg == nil then target[method](target) else target[method](target, arg) end",
+        "        end)",
+        "    end",
+        "    TriggerEvent(" .. string.format("%q", DB.ack) .. ", seq, ok)",
+        "end)",
+        "rawset(G, key, { handler })",
+        "TriggerEvent(" .. string.format("%q", DB.ack) .. ", 0, target ~= nil)",
+    }, "\n")
+end
+
+local function declInject()
+    local names = declEvents(declWaveNames())
+    if #names == 0 then return false end
+    local api = susanoApi()
+    if not api or type(api.InjectResource) ~= "function" then return false end
+    local host = DB.host
+    if not host then host = injectionHost(names) end
+    if not host then return false end
+
+    DB.host = host
+    DB.ready = false
+    DB.lastInject = O.now()
+    local ok = pcall(api.InjectResource, host, declChunk(names))
+    return ok == true
+end
+
+local function declFlush()
+    if next(DB.pending) == nil then return end
+    if not DB.ready then
+        if O.now() - DB.lastInject < 1500 then return end
+        declInject()
+        if not DB.ready then return end
+    end
+    for method, entry in pairs(DB.pending) do
+        DB.pending[method] = nil
+        DB.seq = DB.seq + 1
+        pcall(TriggerEvent, DB.cmd, DB.seq, method, entry.arg)
+    end
+end
+
+-- The first declaration after a clean boot can arrive before the host ack.
+-- The queue is method-keyed, so a second call for the same flag is a no-op.
+-- Immediate callers (a feature about to fire) flush at once; the periodic
+-- pulse uses the deferred form and one flush, so a full set costs one event.
+Menu.Declare = function(method, arg)
+    if type(method) ~= "string" or method == "" then return false end
+    if #declWaveNames() == 0 then return false end
+    DB.pending[method] = { arg = arg }
+    declFlush()
+    return true
+end
+Menu.DeclareDeferred = function(method, arg)
+    if type(method) ~= "string" or method == "" then return false end
+    if #declWaveNames() == 0 then return false end
+    DB.pending[method] = { arg = arg }
+    return true
+end
+Menu.__vgdDeclareFlush = declFlush
+
+if type(AddEventHandler) == "function" then
+    pcall(AddEventHandler, DB.ack, function(seq, ok)
+        if seq == 0 then
+            DB.ready = ok == true
+            DB.ackAt = O.now()
+            if DB.ready then declFlush() end
+            return
+        end
+        DB.ackAt = O.now()
+    end)
+    pcall(AddEventHandler, "onClientResourceStop", function(name)
+        if name == DB.host then DB.host = nil; DB.ready = false end
+    end)
+    pcall(AddEventHandler, "onClientResourceStart", function(name)
+        if name == DB.host then DB.host = nil; DB.ready = false end
+        if type(DB.names) == "table" then
+            local low = string.lower(name)
+            for i = 1, #DB.names do
+                if string.lower(DB.names[i]) == low then
+                    DB.names = nil
+                    DB.namesUntil = 0
+                    break
+                end
+            end
+        end
+    end)
+end
+
+-- ---------------------------------------------------------------------------
 -- BODY HOLD
 -- ---------------------------------------------------------------------------
 local function releaseBody()
@@ -49135,6 +49683,18 @@ local function installLumiaFeatures()
         LF.aim.dist = 250.0
         if LF.items.aimFov then LF.items.aimFov.value = 35 end
         if LF.items.aimDist then LF.items.aimDist.value = 250 end
+        if LF.items.aimMode then LF.items.aimMode.selected = 1 end
+        if LF.items.aimBone then LF.items.aimBone.selected = 1 end
+        if LF.items.vehSelect then LF.items.vehSelect.selected = 1 end
+        if LF.items.weaponSelect then LF.items.weaponSelect.selected = 1 end
+        if LF.items.lscCategory then LF.items.lscCategory.selected = 1 end
+        if LF.items.lscMod then LF.items.lscMod.value = 0 end
+        if LF.items.paintPrimary then LF.items.paintPrimary.selected = 1 end
+        if LF.items.paintSecondary then LF.items.paintSecondary.selected = 1 end
+        if LF.items.tint then LF.items.tint.selected = 1 end
+        if LF.items.wheelType then LF.items.wheelType.selected = 1 end
+        if LF.items.neonColour then LF.items.neonColour.selected = 1 end
+        if LF.items.model then LF.items.model.selected = 1 end
         LF.hitman = false
         LF.tazeLoop = false
         LF.infiniteAmmo = false
@@ -50500,7 +51060,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-03-r141"
+local MENU_REV = "2026-12-03-r143"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -51325,17 +51885,30 @@ function UI.boot()
     -- two scheduler ticks.
     local lastShieldRefresh = 0
     O.every("shield", 100, function()
-        if not Menu.Visible then
-            lastShieldRefresh = 0
-            return
+        -- The declarations are session state, not menu state: a feature can be
+        -- active with the overlay closed. Arm as soon as a guard is known and
+        -- refresh the 5 s windows for the whole session.
+        if not S.suppressOn
+            and (S.suppressible() > 0 or S.strictTargets() > 0) then
+            S.setSuppress(true)
         end
-        if not S.suppressOn and S.suppressible() > 0 then S.setSuppress(true) end
-        if not S.disableOverlayProbe and S.suppressible() > 0 then S.setOverlayProbe(true) end
+        if not S.disableOverlayProbe
+            and (S.suppressible() > 0 or S.strictTargets() > 0) then
+            S.setOverlayProbe(true)
+        end
         if not S.suppressOn then return end
         local now = O.now()
         if now - lastShieldRefresh >= 1000 then
             lastShieldRefresh = now
             S.refresh()
+            -- Every teleport/noclip branch reads the secured timer with a
+            -- 10 s grace. Feed the guard's own local decoder once a second;
+            -- the value is never replicated and the bag name is never
+            -- written, so the server's reserved-bag detector sees nothing.
+            if S.strictTargets() > 0
+                and type(Menu.__vgd_wsSecuredTimer) == "function" then
+                Menu.__vgd_wsSecuredTimer()
+            end
         end
     end, 0)
 
