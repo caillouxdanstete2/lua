@@ -242,8 +242,8 @@ end
 -- PATCH: input modal
 -- ============================================
 -- The search box is a full modal, so it cannot keep the stock grey dialog
--- next to a red menu. Same two-layer chrome as the panel: gold rim, plate
--- body, off-red input well, cream subtitle.
+-- next to the black panel. Same two-layer chrome as the panel: gold rim,
+-- plate body, graphite input well, cream subtitle.
 do
     LibraryCode = replacePlain(
         LibraryCode,
@@ -275,7 +275,7 @@ do
     else
         Menu.DrawRect(boxX, boxY, boxW, boxH, 40, 40, 40, 255)
     end]],
-        [[    local _iwFe = Menu.Colors.FrameEdge or { r = 46, g = 46, b = 48 }
+        [[    local _iwFe = Menu.Colors.PlateEdge or { r = 40, g = 40, b = 45 }
     local _iwTo = Menu.Colors.TrackOff or { r = 43, g = 43, b = 46 }
     if Susano and Susano.DrawRectFilled then
         Susano.DrawRectFilled(boxX - 1, boxY - 1, boxW + 2, boxH + 2, _iwFe.r / 255.0, _iwFe.g / 255.0, _iwFe.b / 255.0, 1.0, 4)
@@ -471,13 +471,13 @@ do
         "            bgR * 0.6, bgG * 0.6, bgB * 0.6, 0.16,\n            thumbRadius + 2)"
     )
     -- The arrow glyphs are white textures. Tint them with the scroll arrow
-    -- colour so they read on the red Noel rail and stay neutral on the dark
-    -- themes.
+    -- colour so they read on the graphite Noel rail and stay neutral on the
+    -- dark themes.
     LibraryCode = replaceAllPlain(
         LibraryCode,
         "iconSz, iconSz, 1, 1, 1, 0.75, 0)",
-        -- The arrow glyphs are white textures. On the red rail they take the
-        -- warm highlight, not the bronze rim, so they stay legible. Themes
+        -- The arrow glyphs are white textures. On the graphite rail they take
+        -- the warm highlight, not the grey rim, so they stay legible. Themes
         -- without a dedicated arrow colour fall back to the rim, then to the
         -- old neutral tint.
         "iconSz, iconSz, (Menu.Colors.ScrollArrow and Menu.Colors.ScrollArrow.r / 255.0) or (Menu.Colors.ScrollEdge and Menu.Colors.ScrollEdge.r / 255.0) or 0.18, "
@@ -540,8 +540,9 @@ do
         local baseG = _sg.g / 255.0
         local baseB = _sg.b / 255.0
 
-        -- A single gold hairline around the row, same red inside, and a
-        -- 3 % satin sheen on the top half. No bloom: the rim does the work.
+        -- A single gold hairline around the row, the same plate inside,
+        -- and a 3.5 % satin sheen on the top half. No bloom: the rim does
+        -- the work.
         local floatPad = 6
         local selX = x + floatPad
         local selW = width - (floatPad * 2)
@@ -924,8 +925,8 @@ do
         local circleX = toggleX + 2 + (toggleWidth - circleSize - 4) * _toggleP]]
     )
 
-    -- 6b-2. Slider rails: the stock grey track is off-palette on the red
-    --       theme. Use the same off-red as the toggle track, at the same
+    -- 6b-2. Slider rails: the stock grey track is off-palette on the black
+    --       theme. Use the same graphite as the toggle track, at the same
     --       weight, so every control reads as part of the panel.
     LibraryCode = replaceAllPlain(
         LibraryCode,
@@ -1293,7 +1294,7 @@ do
     local function drawPlate(x, y, width, height, radius, alpha)
         local ar, ag, ab = accentColor()
         -- The card body follows the menu plate so the toast reads as the
-        -- same lacquer as the panel. Black glass would break the red theme.
+        -- same lacquer as the panel. Black glass would break the chrome.
         local body = type(Menu) == "table" and Menu.Colors and Menu.Colors.Plate or nil
         local br = type(body) == "table" and tonumber(body.r) or 11
         local bg = type(body) == "table" and tonumber(body.g) or 11
@@ -2142,34 +2143,35 @@ do
             -- crop that ate the tail of the name.
             headerHeight = 90,
             fill = true,
-            -- One flat oxblood for every surface: body, row plates, tab
-            -- strip, footer and the no-banner fallback. Gold is the only
-            -- accent (banner frame, selected rim, scroll thumb). No second
-            -- red, no gradient, no per-row glow.
-            bg = { 92, 8, 15 },
-            plate = { 92, 8, 15 },
-            -- Idle rows keep a deep bronze hairline so the list still reads
-            -- as rows; only the selected row takes the bright gold rim.
-            plateEdge = { 104, 66, 26 },
-            selectedPlate = { 92, 8, 15 },
+            -- Black lacquer chrome. The Noel art is the only warm surface;
+            -- the gold sampled from its wordmark ties the frame, the
+            -- selected rim, the tab pill and the scroll thumb to the
+            -- banner. The body stays anthracite, so the rows can never
+            -- show the red-on-red edge the old palette had.
+            bg = { 10, 10, 12 },
+            plate = { 16, 16, 19 },
+            -- Idle rows keep a cool graphite hairline; only the selected
+            -- row takes the bright gold rim.
+            plateEdge = { 40, 40, 45 },
+            selectedPlate = { 26, 26, 31 },
             selectedEdge = { 200, 154, 70 },
             selectedGlow = { 235, 206, 154 },
             text = { 245, 240, 232 },
-            header = { 92, 8, 15 },
+            header = { 10, 10, 12 },
             frameEdge = { 200, 154, 70 },
-            trackOff = { 63, 4, 9 },
-            -- The left rail is the menu red with a bronze hairline; the
-            -- thumb and the arrow glyphs carry the gold so the bar reads
-            -- as part of the panel instead of a white stripe.
-            scrollTrack = { 92, 8, 15 },
-            scrollEdge = { 126, 83, 32 },
+            trackOff = { 34, 34, 38 },
+            -- The left rail is a quiet graphite capsule; the thumb and
+            -- the arrow glyphs carry the gold so the bar belongs to the
+            -- banner without becoming a second focal point.
+            scrollTrack = { 16, 16, 19 },
+            scrollEdge = { 52, 52, 58 },
             scrollArrow = { 235, 206, 154 },
-            tabBar = { 0.361, 0.031, 0.059, 1.0 },
-            tabBarBorder = { 0.361, 0.031, 0.059, 1.0 },
+            tabBar = { 0.039, 0.039, 0.047, 1.0 },
+            tabBarBorder = { 0.039, 0.039, 0.047, 1.0 },
             tabPill = { 0.784, 0.604, 0.275, 1.0 },
             tabPillEdge = { 0.494, 0.325, 0.125, 1.0 },
             tabPillHighlight = { 0.922, 0.808, 0.606, 1.0 },
-            tabText = { 0.098, 0.035, 0.024, 1.0 },
+            tabText = { 0.039, 0.039, 0.047, 1.0 },
             tabIdleText = { 0.930, 0.895, 0.835, 1.0 },
         },
     }
@@ -2297,8 +2299,8 @@ do
         Menu.Colors.ScrollArrow = { r = scrollArrow[1], g = scrollArrow[2], b = scrollArrow[3] }
         -- The right-hand dossier keeps its icons pure white on every theme.
         Menu.Colors.Icon = { r = 255, g = 255, b = 255 }
-        -- Active controls are the banner gold; the plate around them is the
-        -- deep red. White and Cyan keep their existing dark plates.
+        -- Active controls are the banner gold; the plate around them is
+        -- black lacquer. White and Cyan keep their existing dark plates.
         if Menu.Ui then
             Menu.Ui.tabBar = theme.tabBar or { 0.052, 0.052, 0.056, 1.0 }
             Menu.Ui.tabBarBorder = theme.tabBarBorder or { 0.052, 0.052, 0.056, 1.0 }
@@ -4194,7 +4196,7 @@ if type(originalDrawCategories) == "function" then
                     local itemY = startY + (displayIndex - 1) * itemHeight
 
                     -- Every row sits on the same theme plate; selection only
-                    -- changes the material (brighter red, gold rim, sheen).
+                    -- changes the material (lifted plate, gold rim, sheen).
                     if not isSelected then
                         local _plateH = itemHeight - math.floor(8 * scale)
                         local _plateX = x + math.floor(6 * scale)
