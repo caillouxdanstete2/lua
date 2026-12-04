@@ -508,7 +508,8 @@ do
         if Menu.SelectorY == 0 then]]
     )
 
-    -- Selected item: dark glass with a light rim. Geometry unchanged.
+    -- Selected item: black glass, a neon rim and a three-layer halo.
+    -- Geometry unchanged.
     LibraryCode = replacePlain(
         LibraryCode,
         [[        local baseR = (Menu.Colors.SelectedBg and Menu.Colors.SelectedBg.r) and (Menu.Colors.SelectedBg.r / 255.0) or 1.0
@@ -536,13 +537,16 @@ do
         [[        local _se = Menu.Colors.SelectedEdge or { r = 82, g = 82, b = 87 }
         local _sp = Menu.Colors.SelectedPlate or { r = 24, g = 24, b = 27 }
         local _sg = Menu.Colors.SelectedGlow or { r = 247, g = 247, b = 250 }
+        local _ne = Menu.Colors.Neon or _se
+        local _neR, _neG, _neB = _ne.r / 255.0, _ne.g / 255.0, _ne.b / 255.0
         local baseR = _sg.r / 255.0
         local baseG = _sg.g / 255.0
         local baseB = _sg.b / 255.0
 
-        -- A single gold hairline around the row, the same plate inside,
-        -- and a 3.5 % satin sheen on the top half. No bloom: the rim does
-        -- the work.
+        -- Neon selection: three halo layers outside a 2 px neon rim,
+        -- the same black plate inside, and a 3.5 % satin sheen on the
+        -- top half. The halo is the only new light; the row geometry is
+        -- unchanged.
         local floatPad = 6
         local selX = x + floatPad
         local selW = width - (floatPad * 2)
@@ -550,12 +554,19 @@ do
         local selY = drawY + math.floor((itemHeight - selH) / 2)
         local selRadius = 5
         if Susano and Susano.DrawRectFilled then
-            Susano.DrawRectFilled(selX, selY, selW, selH, _se.r / 255.0, _se.g / 255.0, _se.b / 255.0, 1.0, selRadius)
+            Susano.DrawRectFilled(selX - 5, selY - 5, selW + 10, selH + 10, _neR, _neG, _neB, 0.06, selRadius + 5)
+            Susano.DrawRectFilled(selX - 3, selY - 3, selW + 6, selH + 6, _neR, _neG, _neB, 0.12, selRadius + 3)
+            Susano.DrawRectFilled(selX - 1, selY - 1, selW + 2, selH + 2, _neR, _neG, _neB, 0.22, selRadius + 1)
+            Susano.DrawRectFilled(selX, selY, selW, selH, _neR, _neG, _neB, 1.0, selRadius)
             Susano.DrawRectFilled(selX + 2, selY + 2, selW - 4, selH - 4, _sp.r / 255.0, _sp.g / 255.0, _sp.b / 255.0, 1.0, math.max(1, selRadius - 2))
             Susano.DrawRectFilled(selX + 2, selY + 2, selW - 4, math.floor((selH - 4) * 0.5), baseR, baseG, baseB, 0.035, math.max(1, selRadius - 2))
         else
-            Menu.DrawRoundedRect(selX, selY, selW, selH, _se.r, _se.g, _se.b, 255, selRadius)
+            Menu.DrawRoundedRect(selX - 5, selY - 5, selW + 10, selH + 10, _ne.r, _ne.g, _ne.b, 15, selRadius + 5)
+            Menu.DrawRoundedRect(selX - 3, selY - 3, selW + 6, selH + 6, _ne.r, _ne.g, _ne.b, 31, selRadius + 3)
+            Menu.DrawRoundedRect(selX - 1, selY - 1, selW + 2, selH + 2, _ne.r, _ne.g, _ne.b, 56, selRadius + 1)
+            Menu.DrawRoundedRect(selX, selY, selW, selH, _ne.r, _ne.g, _ne.b, 255, selRadius)
             Menu.DrawRoundedRect(selX + 2, selY + 2, selW - 4, selH - 4, _sp.r, _sp.g, _sp.b, 255, math.max(1, selRadius - 2))
+            Menu.DrawRoundedRect(selX + 2, selY + 2, selW - 4, math.floor((selH - 4) * 0.5), _sg.r, _sg.g, _sg.b, 9, math.max(1, selRadius - 2))
         end]]
     )
 
@@ -582,7 +593,7 @@ do
             if isSelected then]]
     )
 
-    -- Selected main-menu category: the same graphite glass and white rim.
+    -- Selected main-menu category: the same black glass, neon rim and halo.
     LibraryCode = replacePlain(
         LibraryCode,
         [[                local baseR = Menu.Colors.SelectedBg.r / 255.0
@@ -610,10 +621,14 @@ do
         [[                local _se = Menu.Colors.SelectedEdge or { r = 82, g = 82, b = 87 }
                 local _sp = Menu.Colors.SelectedPlate or { r = 24, g = 24, b = 27 }
                 local _sg = Menu.Colors.SelectedGlow or { r = 247, g = 247, b = 250 }
+                local _ne = Menu.Colors.Neon or _se
+                local _neR, _neG, _neB = _ne.r / 255.0, _ne.g / 255.0, _ne.b / 255.0
                 local baseR = _sg.r / 255.0
                 local baseG = _sg.g / 255.0
                 local baseB = _sg.b / 255.0
 
+                -- Same neon treatment as the sub-menu rows: halo first,
+                -- rim second, black plate third, satin sheen last.
                 local floatPad = 6
                 local selX = x + floatPad
                 local selW = width - (floatPad * 2)
@@ -621,12 +636,19 @@ do
                 local selY = drawY + math.floor((itemHeight - selH) / 2)
                 local selRadius = 5
                 if Susano and Susano.DrawRectFilled then
-                    Susano.DrawRectFilled(selX, selY, selW, selH, _se.r / 255.0, _se.g / 255.0, _se.b / 255.0, 1.0, selRadius)
+                    Susano.DrawRectFilled(selX - 5, selY - 5, selW + 10, selH + 10, _neR, _neG, _neB, 0.06, selRadius + 5)
+                    Susano.DrawRectFilled(selX - 3, selY - 3, selW + 6, selH + 6, _neR, _neG, _neB, 0.12, selRadius + 3)
+                    Susano.DrawRectFilled(selX - 1, selY - 1, selW + 2, selH + 2, _neR, _neG, _neB, 0.22, selRadius + 1)
+                    Susano.DrawRectFilled(selX, selY, selW, selH, _neR, _neG, _neB, 1.0, selRadius)
                     Susano.DrawRectFilled(selX + 2, selY + 2, selW - 4, selH - 4, _sp.r / 255.0, _sp.g / 255.0, _sp.b / 255.0, 1.0, math.max(1, selRadius - 2))
                     Susano.DrawRectFilled(selX + 2, selY + 2, selW - 4, math.floor((selH - 4) * 0.5), baseR, baseG, baseB, 0.035, math.max(1, selRadius - 2))
                 else
-                    Menu.DrawRoundedRect(selX, selY, selW, selH, _se.r, _se.g, _se.b, 255, selRadius)
+                    Menu.DrawRoundedRect(selX - 5, selY - 5, selW + 10, selH + 10, _ne.r, _ne.g, _ne.b, 15, selRadius + 5)
+                    Menu.DrawRoundedRect(selX - 3, selY - 3, selW + 6, selH + 6, _ne.r, _ne.g, _ne.b, 31, selRadius + 3)
+                    Menu.DrawRoundedRect(selX - 1, selY - 1, selW + 2, selH + 2, _ne.r, _ne.g, _ne.b, 56, selRadius + 1)
+                    Menu.DrawRoundedRect(selX, selY, selW, selH, _ne.r, _ne.g, _ne.b, 255, selRadius)
                     Menu.DrawRoundedRect(selX + 2, selY + 2, selW - 4, selH - 4, _sp.r, _sp.g, _sp.b, 255, math.max(1, selRadius - 2))
+                    Menu.DrawRoundedRect(selX + 2, selY + 2, selW - 4, math.floor((selH - 4) * 0.5), _sg.r, _sg.g, _sg.b, 9, math.max(1, selRadius - 2))
                 end]]
     )
 
@@ -1594,7 +1616,7 @@ end
 --   enter a category     SELECT
 --   back to the main page BACK
 --   switch tab           NAV_LEFT_RIGHT
---   move through rows    NAV_UP_DOWN
+--   move through rows or main-menu categories  NAV_UP_DOWN
 --   toggle on            TOGGLE_ON
 --   toggle off           CANCEL
 --   selector / slider    NAV_LEFT_RIGHT
@@ -1613,6 +1635,7 @@ do
         local lastPlayedAt = -1000
         local prevVisible = Menu.Visible == true
         local prevOpened = nil
+        local prevCategory = nil
         local prevTab = nil
         local prevItem = nil
         local prevType = nil
@@ -1733,12 +1756,13 @@ do
                     play("BACK")
                 end
                 prevVisible = false
-                prevOpened, prevTab, prevItem = nil, nil, nil
+                prevOpened, prevCategory, prevTab, prevItem = nil, nil, nil, nil
                 prevType, prevValue, prevSelected = nil, nil, nil
                 return result
             end
 
             local opened = Menu.OpenedCategory
+            local category = Menu.CurrentCategory
             local tab = Menu.CurrentTab
             local itemIndex = Menu.CurrentItem
             local item = selectedItem()
@@ -1760,6 +1784,10 @@ do
                 -- the quiet state does not replay a backlog of transitions.
             elseif opened ~= prevOpened then
                 if opened == nil then play("BACK") else play("SELECT") end
+            elseif opened == nil and category ~= prevCategory then
+                -- Main menu: the category cursor moves before a category is
+                -- opened. It must click like any other list row.
+                play("NAV_UP_DOWN")
             elseif tab ~= prevTab then
                 play("NAV_LEFT_RIGHT")
             elseif itemIndex ~= prevItem then
@@ -1779,6 +1807,7 @@ do
 
             prevVisible = true
             prevOpened = opened
+            prevCategory = category
             prevTab = tab
             prevItem = itemIndex
             prevType = itemType
@@ -2104,20 +2133,22 @@ end
 -- VANGUARD THEME PATCH
 -- ============================================
 -- The library is downloaded at runtime, so its palette is not guaranteed to
--- match this build. White is the default and Cyan restores the reference
--- accent and its original banner. An unknown name falls back to White.
+-- match this build. Noel is the default: black lacquer chrome, the banner's
+-- crimson on the controls, and a neon core on the selection. White and Cyan
+-- restore their reference accents; an unknown name falls back to White.
 --
--- Each theme carries the accent used by every selection surface: the tab pill,
--- scrollbar thumb, toggle track and slider fill. The list rows keep their own
--- dark glass with a neutral light rim, so the selected row stays legible on
--- both themes. White carries the monochrome plate; Cyan carries the sky tone of
--- its own banner.
+-- Each theme carries the accent used by its selection surfaces: the tab block,
+-- scrollbar thumb, toggle track and slider fill. Noel adds a Neon core for the
+-- selected row and the active tab; White and Cyan keep their own selected rim.
 do
     local themes = {
         White = {
             r = 245, g = 246, b = 250,
-            image = "https://i.imgur.com/wbYgWhZ.png",
-            headerHeight = 130,
+            -- 1440x294 is 4.90:1. At the 360 px base width an 82 px header
+            -- keeps the full-width plate undistorted; the old 130 px header
+            -- was tuned for the 3:1 art and would stretch this one.
+            image = "https://i.imgur.com/Cog4eIE.png",
+            headerHeight = 82,
         },
         Cyan = {
             r = 96, g = 198, b = 232,
@@ -2130,11 +2161,10 @@ do
             fit = true,
         },
         Noel = {
-            -- The banner gold is a warm antique amber, not a flat lemon:
-            -- the fill is darker than the rim highlight so a 1 px sheen
-            -- reads as metal. Sampled against the art (#D6A36A body,
-            -- #E9CD9B highlight, #510107 shadow on the lettering).
-            r = 200, g = 154, b = 70,
+            -- The accent is the banner's crimson, not its gold. The art
+            -- keeps its own gold lettering; every chrome accent samples
+            -- the red field so the menu reads as one material.
+            r = 139, g = 14, b = 25,
             image = "https://i.imgur.com/GMPrnmf.png",
             -- 1573x390 is 4.033:1. At the 360 px base width, 90 px is the
             -- tallest header that still shows the full artwork: the draw
@@ -2143,44 +2173,52 @@ do
             -- crop that ate the tail of the name.
             headerHeight = 90,
             fill = true,
-            -- Black lacquer chrome. The Noel art is the only warm surface;
-            -- the gold sampled from its wordmark ties the frame, the
-            -- selected rim, the tab pill and the scroll thumb to the
-            -- banner. The body stays anthracite, so the rows can never
-            -- show the red-on-red edge the old palette had.
+            -- Black lacquer chrome. The banner is the only red surface;
+            -- the crimson sampled from its field carries the tab block,
+            -- the slider fill and the scroll thumb. The selected row and
+            -- the active tab take a brighter neon core (Neon) so the
+            -- selection reads as lit, not painted. No gold frame: the
+            -- body, the banner edge and the panel border are the same
+            -- black, so the list has no second outline.
             bg = { 10, 10, 12 },
             plate = { 16, 16, 19 },
-            -- Idle rows keep a cool graphite hairline; only the selected
-            -- row takes the bright gold rim.
+            -- Idle rows keep a cool graphite hairline; the selected row
+            -- takes the neon core and its halo.
             plateEdge = { 40, 40, 45 },
             selectedPlate = { 26, 26, 31 },
-            selectedEdge = { 200, 154, 70 },
-            selectedGlow = { 235, 206, 154 },
+            -- Deep crimson for the dossier rules; the selection uses the
+            -- neon core below so the rim reads as light on black.
+            selectedEdge = { 139, 14, 25 },
+            -- The sheen on the selected plate stays warm white; the halo
+            -- and the rim use Neon.
+            selectedGlow = { 245, 240, 232 },
+            -- Bright core sampled from the banner's lit edge. Three halo
+            -- layers of this colour sit outside the 2 px rim.
+            neon = { 255, 42, 51 },
             text = { 245, 240, 232 },
             header = { 10, 10, 12 },
-            frameEdge = { 200, 154, 70 },
+            frameEdge = { 10, 10, 12 },
             trackOff = { 34, 34, 38 },
-            -- The left rail is a quiet graphite capsule; the thumb and
-            -- the arrow glyphs carry the gold so the bar belongs to the
-            -- banner without becoming a second focal point.
+            -- The left rail is a quiet graphite capsule; the thumb is the
+            -- banner crimson and the arrow glyphs are cream.
             scrollTrack = { 16, 16, 19 },
             scrollEdge = { 52, 52, 58 },
-            scrollArrow = { 235, 206, 154 },
+            scrollArrow = { 245, 240, 232 },
             tabBar = { 0.039, 0.039, 0.047, 1.0 },
             tabBarBorder = { 0.039, 0.039, 0.047, 1.0 },
-            tabPill = { 0.784, 0.604, 0.275, 1.0 },
-            tabPillEdge = { 0.494, 0.325, 0.125, 1.0 },
-            tabPillHighlight = { 0.922, 0.808, 0.606, 1.0 },
-            tabText = { 0.039, 0.039, 0.047, 1.0 },
+            tabPill = { 0.545, 0.055, 0.098, 1.0 },
+            tabPillEdge = { 0.226, 0.016, 0.031, 1.0 },
+            tabPillHighlight = { 0.700, 0.130, 0.160, 1.0 },
+            tabText = { 0.961, 0.941, 0.910, 1.0 },
             tabIdleText = { 0.930, 0.895, 0.835, 1.0 },
         },
     }
 
     Menu.Banner = Menu.Banner or { enabled = true, height = 100 }
     Menu.Banner.enabled = true
-    -- White is 2173x724 (3:1) and keeps the 130 px header it was tuned for.
-    -- Cyan is 1032x252 (4.1:1): its header is set to 107 px so the shorter
-    -- image fills the frame instead of leaving tall dark bars.
+    -- White is 1440x294 (4.9:1): an 82 px header keeps its full-width plate
+    -- undistorted. Cyan is 1032x252 (4.1:1): its header is set to 107 px so
+    -- the shorter image fills the frame instead of leaving tall dark bars.
     Menu.Banner.height = 130
     if Menu.Position then
         Menu.Position.headerHeight = 130
@@ -2277,6 +2315,7 @@ do
         local selectedPlate = theme.selectedPlate or { 24, 24, 27 }
         local selectedEdge = theme.selectedEdge or { 82, 82, 87 }
         local selectedGlow = theme.selectedGlow or { 247, 247, 250 }
+        local neon = theme.neon or selectedEdge
         local frameEdge = theme.frameEdge or { 46, 46, 48 }
         local trackOff = theme.trackOff or { 43, 43, 46 }
         local scrollTrack = theme.scrollTrack or { 11, 11, 12 }
@@ -2292,6 +2331,7 @@ do
         Menu.Colors.SelectedPlate = { r = selectedPlate[1], g = selectedPlate[2], b = selectedPlate[3] }
         Menu.Colors.SelectedEdge = { r = selectedEdge[1], g = selectedEdge[2], b = selectedEdge[3] }
         Menu.Colors.SelectedGlow = { r = selectedGlow[1], g = selectedGlow[2], b = selectedGlow[3] }
+        Menu.Colors.Neon = { r = neon[1], g = neon[2], b = neon[3] }
         Menu.Colors.FrameEdge = { r = frameEdge[1], g = frameEdge[2], b = frameEdge[3] }
         Menu.Colors.TrackOff = { r = trackOff[1], g = trackOff[2], b = trackOff[3] }
         Menu.Colors.ScrollTrack = { r = scrollTrack[1], g = scrollTrack[2], b = scrollTrack[3] }
@@ -2299,8 +2339,8 @@ do
         Menu.Colors.ScrollArrow = { r = scrollArrow[1], g = scrollArrow[2], b = scrollArrow[3] }
         -- The right-hand dossier keeps its icons pure white on every theme.
         Menu.Colors.Icon = { r = 255, g = 255, b = 255 }
-        -- Active controls are the banner gold; the plate around them is
-        -- black lacquer. White and Cyan keep their existing dark plates.
+        -- Active controls are the banner crimson; the selection core is
+        -- the neon red. White and Cyan keep their existing dark plates.
         if Menu.Ui then
             Menu.Ui.tabBar = theme.tabBar or { 0.052, 0.052, 0.056, 1.0 }
             Menu.Ui.tabBarBorder = theme.tabBarBorder or { 0.052, 0.052, 0.056, 1.0 }
@@ -4043,10 +4083,19 @@ function Menu.DrawTabs(category, x, startY, width, tabHeight)
     local pillEdge = ui.tabPillEdge or { 0.640, 0.640, 0.670, 1.0 }
     local tabPillHi = ui.tabPillHighlight
     local tabText = ui.tabText or { 0.035, 0.035, 0.040, 1.0 }
+    local neon = type(Menu.Colors) == "table" and Menu.Colors.Neon or nil
+    local neonR, neonG, neonB = 0.0, 0.0, 0.0
+    if type(neon) == "table"
+        and type(neon.r) == "number"
+        and type(neon.g) == "number"
+        and type(neon.b) == "number" then
+        neonR, neonG, neonB = neon.r / 255.0, neon.g / 255.0, neon.b / 255.0
+    end
 
-    -- A theme may carry an explicit pill material (Noel: warm gold with a
-    -- bronze rim and a 1 px sheen). Themes without one derive the plate from
-    -- SelectedBg, which keeps the moving thumb and the active tab identical.
+    -- A theme may carry an explicit block material (Noel: banner crimson
+    -- with a dark rim, a light sheen and a neon halo). Themes without one
+    -- derive the plate from SelectedBg, which keeps the moving thumb and
+    -- the active tab identical.
     local selectedBg = type(Menu.Colors) == "table" and Menu.Colors.SelectedBg or nil
     if type(selectedBg) == "table"
         and type(selectedBg.r) == "number"
@@ -4064,7 +4113,7 @@ function Menu.DrawTabs(category, x, startY, width, tabHeight)
     if selected < 1 then selected = 1 end
     if selected > count then selected = count end
 
-    -- Selected tab follows the reference geometry: an accent rounded plate
+    -- Selected tab follows the reference geometry: an accent square block
     -- that fills its cell with a small inset, not a tight capsule floating
     -- inside the cell. The geometry is derived from the real cell width so
     -- four-tab and five-tab categories keep the same visual weight.
@@ -4089,23 +4138,35 @@ function Menu.DrawTabs(category, x, startY, width, tabHeight)
     if math.abs(Menu.TabSelectorX - targetX) < 0.5 then Menu.TabSelectorX = targetX end
     if math.abs(Menu.TabSelectorWidth - targetW) < 0.5 then Menu.TabSelectorWidth = targetW end
 
-    -- Flat accent plate with a soft lift behind it. No gloss, no halo: the
-    -- reference reads as a tab button, not a glass pill.
+    -- Square accent block with a neon halo behind it. The block itself
+    -- stays a flat rectangle; the halo is the only glow.
     local insetY = math.floor(6 * scale)
     local ph = tabHeight - insetY * 2
     local pw = Menu.TabSelectorWidth
     local px = Menu.TabSelectorX
     local py = startY + insetY
+    -- Keep the square block inside the strip even during the width tween.
+    if px < x then px = x end
+    if px + pw > x + stripW then pw = x + stripW - px end
     if pw > 2 and ph > 2 then
-        local pr = math.floor(8 * scale)
-        if pr > ph * 0.5 then pr = ph * 0.5 end
+        -- Square corners: a rounded capsule clipped on the last tab and
+        -- read as a floating pill. The tab is a rectangular block.
+        local pr = 0
         local edge = math.max(1, math.floor(1 * scale))
 
+        if neonR + neonG + neonB > 0.0 then
+            fill(px - 4 * scale, py - 4 * scale, pw + 8 * scale, ph + 8 * scale,
+                neonR, neonG, neonB, 0.06, pr)
+            fill(px - 2 * scale, py - 2 * scale, pw + 4 * scale, ph + 4 * scale,
+                neonR, neonG, neonB, 0.12, pr)
+            fill(px - 1 * scale, py - 1 * scale, pw + 2 * scale, ph + 2 * scale,
+                neonR, neonG, neonB, 0.24, pr)
+        end
         fill(px + 1 * scale, py + 2 * scale, pw, ph, 0.0, 0.0, 0.0, 0.16, pr)
         fill(px, py, pw, ph,
             pillEdge[1], pillEdge[2], pillEdge[3], 1.0, pr)
         fill(px + edge, py + edge, pw - edge * 2, ph - edge * 2,
-            tabPill[1], tabPill[2], tabPill[3], 1.0, math.max(1, pr - edge))
+            tabPill[1], tabPill[2], tabPill[3], 1.0, 0)
         if tabPillHi and pw > edge * 2 + 2 and ph > edge * 2 + 2 then
             fill(px + edge + 1, py + edge, pw - edge * 2 - 2,
                 math.max(1, math.floor(1 * scale)),
@@ -4231,9 +4292,20 @@ if type(originalDrawCategories) == "function" then
                         local _se = Menu.Colors.SelectedEdge or { r = 82, g = 82, b = 87 }
                         local _sp = Menu.Colors.SelectedPlate or { r = 24, g = 24, b = 27 }
                         local _sg = Menu.Colors.SelectedGlow or { r = 247, g = 247, b = 250 }
+                        local _ne = Menu.Colors.Neon or _se
+                        local _neR, _neG, _neB = _ne.r / 255.0, _ne.g / 255.0, _ne.b / 255.0
+                        local halo = math.floor(5 * scale)
+                        local haloIn = math.floor(3 * scale)
+                        local haloCore = math.floor(1 * scale)
                         if plateW > 4 and plateH > 4 then
+                            fill(plateX - halo, plateY - halo, plateW + halo * 2, plateH + halo * 2,
+                                _neR, _neG, _neB, 0.06, plateR + halo)
+                            fill(plateX - haloIn, plateY - haloIn, plateW + haloIn * 2, plateH + haloIn * 2,
+                                _neR, _neG, _neB, 0.12, plateR + haloIn)
+                            fill(plateX - haloCore, plateY - haloCore, plateW + haloCore * 2, plateH + haloCore * 2,
+                                _neR, _neG, _neB, 0.22, plateR + haloCore)
                             fill(plateX, plateY, plateW, plateH,
-                                _se.r / 255.0, _se.g / 255.0, _se.b / 255.0, 1.0, plateR)
+                                _neR, _neG, _neB, 1.0, plateR)
                             fill(plateX + 2, plateY + 2, plateW - 4, plateH - 4,
                                 _sp.r / 255.0, _sp.g / 255.0, _sp.b / 255.0, 1.0, math.max(1, plateR - 2))
                             fill(plateX + 2, plateY + 2, plateW - 4, math.floor((plateH - 4) * 0.5),
@@ -4341,6 +4413,22 @@ Menu.Visible = false
 
 Menu.SelectedPlayer = nil
 Menu.SelectedPlayers = {}
+
+-- One entry point for every target change. It releases the previous target's
+-- features before the new id becomes visible, so a loop can never run one tick
+-- against the wrong player. The reset function is defined later in the chunk;
+-- at runtime it exists before any menu input can call this.
+function Menu.__vgdSetSelectedPlayer(serverId, reason)
+    local nextId = tonumber(serverId)
+    if Menu.SelectedPlayer == nextId then return nextId end
+    if not Menu.__vgdResettingTarget
+        and type(Menu.ResetTargetFeatures) == "function" then
+        pcall(Menu.ResetTargetFeatures, reason or "target changed")
+    end
+    Menu.SelectedPlayer = nextId
+    return nextId
+end
+
 Menu.PlayerListSelectIndex = 1
 Menu.PlayerListTeleportIndex = 1
 Menu.PlayerListSpectateEnabled = false
@@ -7312,7 +7400,8 @@ local function UpdatePlayerList()
             -- Selection is the server-id set the other tabs act on. Seed only
             -- ids that are connected at click time; the next rebuild prunes
             -- anything that leaves afterwards, so Select All cannot carry a
-            -- ghost target into a multi-player action.
+            -- ghost target into a multi-player action. Any active target
+            -- feature is released before the set changes.
             local live = Menu.__vgdConnectedServerIds()
             local nextSelection = { myServerId }
             for _, playerData in ipairs(otherPlayers) do
@@ -7320,10 +7409,16 @@ local function UpdatePlayerList()
                     nextSelection[#nextSelection + 1] = playerData.id
                 end
             end
+            if type(Menu.ResetTargetFeatures) == "function" then
+                pcall(Menu.ResetTargetFeatures, "selection changed")
+            end
             Menu.SelectedPlayers = nextSelection
-            Menu.SelectedPlayer = myServerId
+            Menu.__vgdSetSelectedPlayer(myServerId, "selection changed")
         elseif index == 2 then
-            Menu.SelectedPlayer = nil
+            if type(Menu.ResetTargetFeatures) == "function" then
+                pcall(Menu.ResetTargetFeatures, "selection cleared")
+            end
+            Menu.__vgdSetSelectedPlayer(nil, "selection cleared")
             Menu.SelectedPlayers = {}
         end
     end
@@ -7357,10 +7452,11 @@ local function UpdatePlayerList()
         end
         if not found then
             table.insert(Menu.SelectedPlayers, playerId)
-            Menu.SelectedPlayer = playerId
+            Menu.__vgdSetSelectedPlayer(playerId, "target changed")
         else
             if Menu.SelectedPlayer == playerId then
-                Menu.SelectedPlayer = Menu.SelectedPlayers[1] or nil
+                Menu.__vgdSetSelectedPlayer(Menu.SelectedPlayers[1] or nil,
+                    "target changed")
             end
         end
     end
@@ -7462,10 +7558,7 @@ local function UpdatePlayerList()
 
     local primary = tonumber(Menu.SelectedPlayer)
     if Menu.SelectedPlayer ~= nil and (primary == nil or not present[primary]) then
-        Menu.SelectedPlayer = nil
-        if type(Menu.ResetTargetFeatures) == "function" then
-            pcall(Menu.ResetTargetFeatures, "player left")
-        end
+        Menu.__vgdSetSelectedPlayer(nil, "player left")
     end
 
     -- Re-anchor the cursor on its row key, then clamp. When the row survived,
@@ -16430,7 +16523,7 @@ function Menu.ActionBabayaga(enabled)
                 end
             end
         end
-        if target then Menu.SelectedPlayer = target end
+        if target then Menu.__vgdSetSelectedPlayer(target, "target changed") end
     end
     if not target then Menu.PosCtrlRelease() return end
 
@@ -19176,7 +19269,7 @@ end
                                             local targetPed = GetPlayerPed(player)
                                             if targetPed == hitPed then
                                                 local targetServerId = GetPlayerServerId(player)
-                                                Menu.SelectedPlayer = targetServerId
+                                                Menu.__vgdSetSelectedPlayer(targetServerId, "target changed")
                                                 
                                                 if Menu.Visible then
                                                     for i, cat in ipairs(Menu.Categories) do
@@ -39861,11 +39954,11 @@ local STAFF_R, STAFF_G, STAFF_B = 1.000, 0.220, 0.190
 -- The dossier icons stay pure white on every theme, as requested.
 local ICON_R, ICON_G, ICON_B = 1.000, 1.000, 1.000
 local TRACK_R, TRACK_G, TRACK_B = 0.155, 0.165, 0.180
-local HEALTH_R, HEALTH_G, HEALTH_B = 0.380, 0.760, 0.900
-local ARMOR_R, ARMOR_G, ARMOR_B = 0.420, 0.580, 0.920
--- The vital glyphs carry the reference colours even when the gauge changes
--- with the current value: health is green, armour is blue. The values live in
--- the draw table below so this file keeps its main-chunk local budget.
+local HEALTH_R, HEALTH_G, HEALTH_B = 1.000, 1.000, 1.000
+local ARMOR_R, ARMOR_G, ARMOR_B = 1.000, 1.000, 1.000
+-- The vital glyphs and gauges stay monochrome white on every theme; only
+-- the card chrome carries the banner crimson. The values live in the draw
+-- table below so this file keeps its main-chunk local budget.
 local DIV_R, DIV_G, DIV_B = 0.180, 0.190, 0.210
 
 -- The reference card is narrower than the menu. The ratio keeps the card as a
@@ -41785,14 +41878,7 @@ function Menu.DrawPlayerInfoPanel()
     local armor = finite(info.armor, 0)
     local armorPercent = clamp01(armor / 100.0)
 
-    local hpR, hpG, hpB
-    if healthPercent > 0.5 then
-        hpR, hpG, hpB = 0.30, 0.78, 0.36
-    elseif healthPercent > 0.25 then
-        hpR, hpG, hpB = 0.95, 0.62, 0.18
-    else
-        hpR, hpG, hpB = 0.90, 0.24, 0.22
-    end
+    local hpR, hpG, hpB = 1.0, 1.0, 1.0
 
     local vitals = {
         {
@@ -45391,7 +45477,7 @@ local function deleteTick(fromFrame)
     end
 
     if Menu.Visible ~= true then return false end
-    if Menu.SelectingKey or Menu.SelectingBind or Menu.InputOpen then return false end
+    if Menu.SelectingKey or Menu.SelectingBind or Menu.InputOpen or Menu.__vgdPromptActive then return false end
     if Menu.SelectedKey == key then return false end
 
     if key == 0x08 then
@@ -47496,6 +47582,9 @@ local function installFlash()
         name = "Flash Loop",
         type = "toggle",
         value = FL.active == true,
+        -- Owned by the selected player: a target change or a leave must stop
+        -- the loop before the next player can inherit it.
+        targetBound = true,
         onClick = function(value)
             local active
             if value then
@@ -49254,7 +49343,26 @@ function Menu.__vgdTargetAvailable(serverId)
     return false
 end
 
+-- Optional target-owned resetters. A module that keeps state outside a menu
+-- row (attached props, spawned actors, a freeze handle) registers its release
+-- here once; every target change and every target loss runs it after the row
+-- sweep. The table is keyed so a re-install replaces its own callback.
+Menu.__vgdTargetResetters = Menu.__vgdTargetResetters or {}
+
+function Menu.RegisterTargetReset(name, fn)
+    if type(name) ~= "string" or type(fn) ~= "function" then return false end
+    Menu.__vgdTargetResetters[name] = fn
+    return true
+end
+
+function Menu.UnregisterTargetReset(name)
+    Menu.__vgdTargetResetters[name] = nil
+end
+
 function Menu.__vgdResetTargetFeatures(reason)
+    -- The setter guards on this flag, so a release callback can never recurse
+    -- into another selection reset while the sweep is already running.
+    Menu.__vgdResettingTarget = true
     local reset = 0
     local blackHoleReset = false
 
@@ -49283,6 +49391,15 @@ function Menu.__vgdResetTargetFeatures(reason)
     if not blackHoleReset and type(Menu.__vgd_stopBlackHole) == "function" then
         pcall(Menu.__vgd_stopBlackHole)
     end
+
+    for name, fn in pairs(Menu.__vgdTargetResetters) do
+        local ok, err = pcall(fn, reason)
+        if not ok and type(O) == "table" and type(O.log) == "function" then
+            O.log("target: resetter %s failed: %s", tostring(name), tostring(err))
+        end
+    end
+
+    Menu.__vgdResettingTarget = false
 
     if reset > 0 and type(O) == "table" and type(O.log) == "function" then
         O.log("target: reset %d target-bound toggle(s) (%s)", reset, tostring(reason or "change"))
@@ -49324,7 +49441,9 @@ function Menu.__vgdStartTargetWatch()
                     end
                     if missingAt and (GetGameTimer() - missingAt) >= 1500 then
                         local gone = current
-                        if Menu.SelectedPlayer == gone then Menu.SelectedPlayer = nil end
+                        if Menu.SelectedPlayer == gone then
+                            Menu.__vgdSetSelectedPlayer(nil, "target left")
+                        end
                         if type(Menu.SelectedPlayers) == "table" then
                             for i = #Menu.SelectedPlayers, 1, -1 do
                                 if Menu.SelectedPlayers[i] == gone then
@@ -50513,22 +50632,288 @@ local function installLumiaFeatures()
         return n
     end
 
-    function LF.InputChain(steps, done)
-        if type(Menu.OpenInput) ~= "function" then
-            LFNotify("Input window unavailable", LF_COLORS.red)
+    LF.prompt = LF.prompt or {
+        active = false,
+        keys = {},
+        text = "",
+    }
+
+    function LF.PromptRawDown(code)
+        if type(Susano) ~= "table" or type(Susano.GetAsyncKeyState) ~= "function" then
             return false
         end
+        local ok, down = pcall(Susano.GetAsyncKeyState, code)
+        if not ok then return false end
+        return down == true or down == 1
+    end
+
+    function LF.PromptRawActive(code)
+        if type(Susano) ~= "table" or type(Susano.GetAsyncKeyState) ~= "function" then
+            return false
+        end
+        local ok, down, pressed = pcall(Susano.GetAsyncKeyState, code)
+        if not ok then return false end
+        return down == true or down == 1 or pressed == true or pressed == 1
+    end
+
+    function LF.PromptEdge(code)
+        if type(Susano) ~= "table" or type(Susano.GetAsyncKeyState) ~= "function" then
+            return false
+        end
+        local ok, down, pressed = pcall(Susano.GetAsyncKeyState, code)
+        if not ok then return false end
+        down = down == true or down == 1
+        pressed = pressed == true or pressed == 1
+        local was = LF.prompt.keys[code] == true
+        LF.prompt.keys[code] = down
+        return (pressed or down) and not was
+    end
+
+    function LF.PromptFill(x, y, width, height, r, g, b, a, radius)
+        if type(Susano) == "table" and type(Susano.DrawRectFilled) == "function" then
+            Susano.DrawRectFilled(x, y, width, height, r / 255.0, g / 255.0, b / 255.0, a or 1.0, radius or 0)
+            return
+        end
+        local previous = Menu.DrawAlpha
+        Menu.DrawAlpha = 1.0
+        if type(Menu.DrawRoundedRect) == "function" then
+            Menu.DrawRoundedRect(x, y, width, height, r, g, b, math.floor((a or 1.0) * 255), radius or 0)
+        elseif type(Menu.DrawRect) == "function" then
+            Menu.DrawRect(x, y, width, height, r, g, b, math.floor((a or 1.0) * 255))
+        end
+        Menu.DrawAlpha = previous
+    end
+
+    function LF.PromptText(x, y, text, size, r, g, b, a)
+        if type(Susano) == "table" and type(Susano.DrawText) == "function" then
+            Susano.DrawText(x, y, tostring(text), size, r / 255.0, g / 255.0, b / 255.0, a or 1.0)
+            return
+        end
+        local previous = Menu.DrawAlpha
+        Menu.DrawAlpha = 1.0
+        if type(Menu.DrawText) == "function" then
+            Menu.DrawText(x, y, tostring(text), size, r / 255.0, g / 255.0, b / 255.0, a or 1.0)
+        end
+        Menu.DrawAlpha = previous
+    end
+
+    function LF.PromptWidth(text, size)
+        if type(Susano) == "table" and type(Susano.GetTextWidth) == "function" then
+            local ok, width = pcall(Susano.GetTextWidth, tostring(text), size)
+            if ok and type(width) == "number" then return width end
+        end
+        return #tostring(text) * size * 0.55
+    end
+
+    function LF.PromptDraw()
+        local prompt = LF.prompt
+        local screenWidth, screenHeight = 1920, 1080
+        if type(Susano) == "table" then
+            if type(Susano.GetScreenWidth) == "function" then
+                local ok, width = pcall(Susano.GetScreenWidth)
+                if ok and type(width) == "number" then screenWidth = width end
+            end
+            if type(Susano.GetScreenHeight) == "function" then
+                local ok, height = pcall(Susano.GetScreenHeight)
+                if ok and type(height) == "number" then screenHeight = height end
+            end
+        end
+
+        LF.PromptFill(0, 0, screenWidth, screenHeight, 0, 0, 0, 0.55, 0)
+
+        local panelWidth, panelHeight = 390, 154
+        local panelX = (screenWidth - panelWidth) / 2
+        local panelY = (screenHeight - panelHeight) / 2
+        LF.PromptFill(panelX - 1, panelY - 1, panelWidth + 2, panelHeight + 2, 76, 143, 88, 1.0, 7)
+        LF.PromptFill(panelX, panelY, panelWidth, panelHeight, 16, 16, 20, 1.0, 6)
+
+        local title = tostring(prompt.title or "Input")
+        local titleWidth = LF.PromptWidth(title, 20)
+        LF.PromptText(panelX + (panelWidth - titleWidth) / 2, panelY + 14, title, 20, 255, 255, 255, 1.0)
+        LF.PromptText(panelX + 20, panelY + 45, tostring(prompt.subtitle or "Enter text"), 14, 190, 190, 200, 1.0)
+
+        local boxX, boxY = panelX + 20, panelY + 70
+        local boxWidth, boxHeight = panelWidth - 40, 30
+        LF.PromptFill(boxX - 1, boxY - 1, boxWidth + 2, boxHeight + 2, 52, 52, 58, 1.0, 4)
+        LF.PromptFill(boxX, boxY, boxWidth, boxHeight, 34, 34, 40, 1.0, 4)
+
+        local shown = tostring(prompt.text or "")
+        local now = 0
+        if type(GetGameTimer) == "function" then
+            local ok, value = pcall(GetGameTimer)
+            if ok and type(value) == "number" then now = value end
+        end
+        if math.floor(now / 500) % 2 == 0 then shown = shown .. "|" end
+        if #shown > 40 then shown = "..." .. string.sub(shown, -40) end
+        LF.PromptText(boxX + 10, boxY + 6, shown, 16, 255, 255, 255, 1.0)
+
+        LF.PromptText(panelX + 20, panelY + 120, "ENTER confirm   ESC cancel", 12, 150, 150, 160, 1.0)
+    end
+
+    function LF.PromptSubmit(text)
+        if not LF.prompt.active then return end
+        LF.prompt.text = tostring(text or "")
+        LF.PromptFinish(true)
+    end
+
+    function LF.PromptFinish(commit)
+        local prompt = LF.prompt
+        if not prompt.active then return end
+        local callback = prompt.callback
+        local text = tostring(prompt.text or "")
+        prompt.active = false
+        prompt.callback = nil
+        prompt.text = ""
+        prompt.keys = {}
+        Menu.__vgdPromptActive = false
+        Menu.InputOpen = false
+        Menu.InputCallback = nil
+        Menu.KeyStates = Menu.KeyStates or {}
+        if commit then
+            Menu.KeyStates[0x0D] = true
+        else
+            Menu.KeyStates[0x1B] = true
+        end
+        if commit and type(callback) == "function" then
+            local ok, err = pcall(callback, text)
+            if not ok then
+                if type(O) == "table" and type(O.log) == "function" then
+                    O.log("lumia prompt: %s", tostring(err))
+                end
+                LFNotify("Input action failed", LF_COLORS.red)
+            end
+        end
+    end
+
+    function LF.PromptTick()
+        local prompt = LF.prompt
+        if not prompt.active then return end
+
+        local shift = LF.PromptRawDown(0x10) or LF.PromptRawDown(0xA0) or LF.PromptRawDown(0xA1)
+        local function add(value)
+            if #prompt.text < 128 then
+                prompt.text = prompt.text .. value
+            end
+        end
+
+        if LF.PromptEdge(0x0D) then
+            LF.PromptFinish(true)
+            return
+        end
+        if LF.PromptEdge(0x1B) then
+            LF.PromptFinish(false)
+            return
+        end
+        if LF.PromptEdge(0x08) then
+            if #prompt.text > 0 then
+                prompt.text = string.sub(prompt.text, 1, -2)
+            end
+        end
+
+        for code = 0x41, 0x5A do
+            if LF.PromptEdge(code) then
+                local character = string.char(code)
+                add(shift and character or string.lower(character))
+            end
+        end
+        local shiftedDigits = { ")", "!", "@", "#", "$", "%", "^", "&", "*", "(" }
+        for code = 0x30, 0x39 do
+            if LF.PromptEdge(code) then
+                add(shift and shiftedDigits[code - 0x30 + 1] or string.char(code))
+            end
+        end
+        for code = 0x60, 0x69 do
+            if LF.PromptEdge(code) then add(string.char(code - 0x60 + 0x30)) end
+        end
+        if LF.PromptEdge(0x20) then add(" ") end
+        if LF.PromptEdge(0xBD) then add(shift and "_" or "-") end
+        if LF.PromptEdge(0xBE) then add(shift and ">" or ".") end
+        if LF.PromptEdge(0xBC) then add(shift and "<" or ",") end
+        if LF.PromptEdge(0xBF) then add(shift and "?" or "/") end
+        if LF.PromptEdge(0xBA) then add(shift and ":" or ";") end
+        if LF.PromptEdge(0xDE) then add(shift and "\"" or "'") end
+        if LF.PromptEdge(0xBB) then add(shift and "+" or "=") end
+        if LF.PromptEdge(0xDB) then add(shift and "{" or "[") end
+        if LF.PromptEdge(0xDD) then add(shift and "}" or "]") end
+        if LF.PromptEdge(0xDC) then add(shift and "|" or "\\") end
+        if LF.PromptEdge(0xC0) then add(shift and "~" or "`") end
+        if LF.PromptEdge(0x6B) then add("+") end
+        if LF.PromptEdge(0x6D) then add("-") end
+        if LF.PromptEdge(0x6A) then add("*") end
+        if LF.PromptEdge(0x6F) then add("/") end
+        if LF.PromptEdge(0x6E) then add(".") end
+
+        Menu.InputText = prompt.text
+        LF.PromptDraw()
+    end
+
+    function LF.PromptInstall()
+        if LF.promptInstalled then return end
+        LF.promptInstalled = true
+        local originalDrawInput = Menu.DrawInputWindow
+        LF.promptOriginalDraw = originalDrawInput
+        Menu.DrawInputWindow = function()
+            if LF.prompt and LF.prompt.active then
+                LF.PromptTick()
+                return
+            end
+            if type(originalDrawInput) == "function" then
+                originalDrawInput()
+            end
+        end
+    end
+
+    function LF.PromptStart(title, subtitle, callback)
+        if type(Susano) ~= "table" or type(Susano.GetAsyncKeyState) ~= "function" then
+            return false
+        end
+        LF.PromptInstall()
+        local prompt = LF.prompt
+        prompt.active = true
+        prompt.title = tostring(title or "Input")
+        prompt.subtitle = tostring(subtitle or "Enter text")
+        prompt.text = ""
+        prompt.callback = callback
+        prompt.keys = {}
+        prompt.keys[0x0D] = LF.PromptRawActive(0x0D)
+        prompt.keys[0x1B] = LF.PromptRawActive(0x1B)
+        prompt.keys[0x08] = LF.PromptRawActive(0x08)
+        Menu.__vgdPromptActive = true
+        Menu.InputOpen = true
+        Menu.InputTitle = prompt.title
+        Menu.InputSubtitle = prompt.subtitle
+        Menu.InputText = ""
+        Menu.InputCallback = LF.PromptSubmit
+        Menu.SelectingKey = false
+        Menu.SelectingBind = false
+        return true
+    end
+
+    function LF.InputChain(steps, done)
+        if type(steps) ~= "table" or #steps == 0 then return false end
         local values = {}
         local function advance(index)
             if index > #steps then
                 if done then done(values) end
                 return
             end
-            local step = steps[index]
-            Menu.OpenInput(step[1], step[2], function(text)
-                if text == nil then return end
-                values[index] = tostring(text)
+            local step = steps[index] or {}
+            local title = tostring(step[1] or "Input")
+            local subtitle = tostring(step[2] or "Enter text")
+            local function accept(text)
+                values[index] = tostring(text or "")
                 advance(index + 1)
+            end
+            if LF.PromptStart(title, subtitle, accept) then
+                return
+            end
+            if type(Menu.OpenInput) ~= "function" then
+                LFNotify("Input window unavailable", LF_COLORS.red)
+                return
+            end
+            Menu.OpenInput(title, subtitle, function(text)
+                if text == nil then return end
+                accept(text)
             end)
         end
         advance(1)
@@ -52885,10 +53270,11 @@ local function installLumiaFeatures()
             return { name = "", isSeparator = true, separatorText = text }
         end
 
-        local function Toggle(name, initial, handler)
+        local function Toggle(name, initial, handler, targetBound)
             local row
             row = {
                 name = name, type = "toggle", value = initial,
+                targetBound = targetBound == true or nil,
                 onClick = function(value)
                     local result = handler(value)
                     if result ~= nil then row.value = result end
@@ -53389,7 +53775,7 @@ local function installLumiaFeatures()
             LFNotify(ok and "Waypoint set" or "Waypoint failed",
                 ok and LF_COLORS.green or LF_COLORS.red)
         end))
-        Add(onlineTab, Toggle("Taze Loop", false, function(value)
+        LF.items.tazeLoop = Add(onlineTab, Toggle("Taze Loop", false, function(value)
             if value and LFSelectedPed() == 0 then
                 LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
                 return false
@@ -53398,7 +53784,7 @@ local function installLumiaFeatures()
             LFNotify(value and "Taze loop enabled" or "Taze loop disabled",
                 value and LF_COLORS.green or LF_COLORS.grey)
             return value
-        end))
+        end, true))
         Add(onlineTab, Action("Explode Selected", function()
             local target = LFSelectedPed()
             if target == 0 then
@@ -53429,7 +53815,7 @@ local function installLumiaFeatures()
             LFArmBlockAC(140000)
             LFRunMenuAction("ActionPedFlood", false)
         end))
-        Add(onlineTab, Toggle("Hitman Loop", false, function(value)
+        LF.items.hitman = Add(onlineTab, Toggle("Hitman Loop", false, function(value)
             if value and LFSelectedPed() == 0 then
                 LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
                 return false
@@ -53439,8 +53825,8 @@ local function installLumiaFeatures()
             LFNotify(value and "Hitman enabled" or "Hitman disabled",
                 value and LF_COLORS.green or LF_COLORS.grey)
             return value
-        end))
-        Add(onlineTab, Toggle("Explosion Loop", false, function(value)
+        end, true))
+        LF.items.explosionLoop = Add(onlineTab, Toggle("Explosion Loop", false, function(value)
             if value and LFSelectedPed() == 0 then
                 LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
                 return false
@@ -53449,7 +53835,7 @@ local function installLumiaFeatures()
                 pcall(Menu.ActionExplosionLoop, value)
             end
             return value
-        end))
+        end, true))
         Add(onlineTab, Sep("Mass Actions"))
         Add(onlineTab, Action("Mass Explode", function()
             LFArmBlockAC(6000)
@@ -53488,9 +53874,9 @@ local function installLumiaFeatures()
         end))
 
         Add(onlineTab, Sep("Selected Player Tools"))
-        Add(onlineTab, Toggle("Freeze Selected", false, function(value)
+        LF.items.freezeSelected = Add(onlineTab, Toggle("Freeze Selected", false, function(value)
             return LF.SetTargetFreeze(value)
-        end))
+        end, true))
         Add(onlineTab, Action("Lag Selected", function()
             local target = LFSelectedPed()
             if target == 0 then
@@ -53939,6 +54325,29 @@ local function installLumiaFeatures()
     end
 
     LFInstallCategory()
+
+    -- Target-owned state that is not represented by a single row: attached
+    -- props, lag entities, spawned hitmen and the freeze hold. The row sweep
+    -- already switches the four target-bound toggles off; this callback is
+    -- the release for everything else the target owned.
+    if type(Menu.RegisterTargetReset) == "function" then
+        Menu.RegisterTargetReset("lumia-target", function()
+            LF.tazeLoop = false
+            LF.hitman = false
+            pcall(LF.SetTargetFreeze, false)
+            pcall(LF.ClearHitmen)
+            pcall(LF.ClearTracked, LF.attachedObjects)
+            pcall(LF.ClearTracked, LF.lagEntities)
+            local function off(row)
+                if type(row) == "table" then row.value = false end
+            end
+            off(LF.items.tazeLoop)
+            off(LF.items.hitman)
+            off(LF.items.explosionLoop)
+            off(LF.items.freezeSelected)
+        end)
+    end
+
     LFStartLoops()
     LFInstallRender()
 
@@ -54215,7 +54624,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-03-r144"
+local MENU_REV = "2026-12-03-r145"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
