@@ -223,15 +223,22 @@ do
         Menu.DrawRoundedRect(x, footerY, footerWidth, footerHeight, 0, 0, 0, 255, footerRounding)
     end]],
         [[    if Susano and Susano.DrawRectFilled then
+        local _fr = Menu.Colors.FooterBlack
         Susano.DrawRectFilled(x, footerY, footerWidth, footerHeight,
-            0.180, 0.180, 0.190, 0.99,
+            _fr.r / 255.0 + 0.13, _fr.g / 255.0 + 0.13, _fr.b / 255.0 + 0.13, 0.99,
             footerRounding)
         Susano.DrawRectFilled(x + 1, footerY + 1, footerWidth - 2, footerHeight - 2,
-            0.052, 0.052, 0.056, 0.99,
+            _fr.r / 255.0, _fr.g / 255.0, _fr.b / 255.0, 0.99,
             footerRounding)
     else
-        Menu.DrawRoundedRect(x, footerY, footerWidth, footerHeight, 46, 46, 48, 252, footerRounding)
-        Menu.DrawRoundedRect(x + 1, footerY + 1, footerWidth - 2, footerHeight - 2, 13, 13, 14, 252, footerRounding)
+        Menu.DrawRoundedRect(x, footerY, footerWidth, footerHeight,
+            math.floor(Menu.Colors.FooterBlack.r + 33),
+            math.floor(Menu.Colors.FooterBlack.g + 33),
+            math.floor(Menu.Colors.FooterBlack.b + 33), 252, footerRounding)
+        Menu.DrawRoundedRect(x + 1, footerY + 1, footerWidth - 2, footerHeight - 2,
+            math.floor(Menu.Colors.FooterBlack.r),
+            math.floor(Menu.Colors.FooterBlack.g),
+            math.floor(Menu.Colors.FooterBlack.b), 252, footerRounding)
     end]]
     )
     LibraryCode = footerCode
@@ -297,11 +304,11 @@ do
             local drawX = x + framePad + (availW - drawW) / 2
             local drawY = y + framePad + (availH - drawH) / 2
             Susano.DrawImage(Menu.bannerTexture, drawX, drawY, drawW, drawH, 1, 1, 1, 1, imgRounding)]],
-        [[            -- Cyan uses a 4.1:1 banner; full-bleed hid the rounded top
+        [[            -- Cyan and Noel use a 4.1:1 banner; full-bleed hid the rounded top
             -- frame and made the image read as if it sat outside the card.
-            -- Cyan keeps an 8 px inset and its natural aspect inside the frame.
-            -- White keeps the full-width plate it was tuned for.
-            local _cyan = (Menu.CurrentTheme == "Cyan")
+            -- Both keep an 8 px inset and their natural aspect inside the
+            -- frame. White keeps the full-width plate it was tuned for.
+            local _cyan = Menu.Banner.fit or (Menu.CurrentTheme == "Cyan")
             local _pad = _cyan and (8 * scale) or 0
             local imgRounding = _cyan and (6 * scale) or 0
             local availW = width - 2 - _pad * 2
@@ -346,7 +353,7 @@ do
     LibraryCode = replacePlain(
         LibraryCode,
         "                Susano.DrawRectFilled(x + 1, tabsY + 1, width - 2, menuBarH - 1, 0.0, 0.0, 0.0, 1.0, menuRadius)",
-        "                Susano.DrawRectFilled(x + 1, tabsY + 1, width - 2, menuBarH - 1, 0.052, 0.052, 0.056, 1.0, menuRadius)"
+        "                Susano.DrawRectFilled(x + 1, tabsY + 1, width - 2, menuBarH - 1, Menu.Colors.BackgroundDark.r / 255.0, Menu.Colors.BackgroundDark.g / 255.0, Menu.Colors.BackgroundDark.b / 255.0, 1.0, menuRadius)"
     )
 
     -- Scrollbar: same geometry, quieter track.
@@ -1964,6 +1971,26 @@ do
             -- 100 px left side bands and made the image look detached from
             -- the card. The extra 7 px keeps the banner flush to the inset.
             headerHeight = 107,
+            fit = true,
+        },
+        Noel = {
+            r = 212, g = 175, b = 55,
+            image = "https://i.imgur.com/GMPrnmf.png",
+            -- 1560x384 is 4.06:1, the same inner-frame aspect as Cyan. The
+            -- banner keeps the inset fit path. The accent is the banner gold
+            -- for every active control; the plate, footer and tab bar take
+            -- the deep banner red so the menu reads as the same piece of art.
+            headerHeight = 107,
+            fit = true,
+            bg = { 42, 6, 12 },
+            text = { 245, 240, 232 },
+            header = { 42, 6, 12 },
+            tabBar = { 0.165, 0.024, 0.047, 1.0 },
+            tabBarBorder = { 0.165, 0.024, 0.047, 1.0 },
+            tabPill = { 0.831, 0.686, 0.216, 1.0 },
+            tabPillEdge = { 0.690, 0.565, 0.180, 1.0 },
+            tabText = { 0.035, 0.020, 0.015, 1.0 },
+            tabIdleText = { 0.720, 0.680, 0.640, 1.0 },
         },
     }
 
@@ -2051,13 +2078,31 @@ do
 
     function Menu.ApplyTheme(themeName)
         local theme = themes[themeName] or themes.White
-        -- The banner draw branches on the active theme: Cyan is inset and
-        -- aspect-locked inside the frame; White keeps the full-width plate.
-        Menu.CurrentTheme = (theme == themes.Cyan) and "Cyan" or "White"
-        -- HeaderPink is the no-banner fallback only. Keep it anthracite so a
-        -- slow or missing banner never paints a bright slab over the frame.
-        Menu.Colors.HeaderPink = { r = 18, g = 18, b = 20 }
+        -- The banner draw branches on the active theme: Cyan and Noel are
+        -- inset and aspect-locked inside the frame; White keeps the full-width
+        -- plate. The fit flag keeps the draw decision out of the theme name.
+        Menu.CurrentTheme = themes[themeName] and themeName or "White"
+        Menu.Banner.fit = theme.fit or false
+        -- HeaderPink is the no-banner fallback only. Keep it on the theme's
+        -- plate colour so a slow or missing banner never paints a bright slab.
+        local bg = theme.bg or { 10, 10, 12 }
+        local text = theme.text or { 245, 245, 245 }
+        local header = theme.header or { 18, 18, 20 }
+        Menu.Colors.HeaderPink = { r = header[1], g = header[2], b = header[3] }
+        Menu.Colors.BackgroundDark = { r = bg[1], g = bg[2], b = bg[3] }
+        Menu.Colors.FooterBlack = { r = bg[1], g = bg[2], b = bg[3] }
+        Menu.Colors.TextWhite = { r = text[1], g = text[2], b = text[3] }
         Menu.Colors.SelectedBg = { r = theme.r, g = theme.g, b = theme.b }
+        -- Active controls are the banner gold; the plate around them is the
+        -- deep red. White and Cyan keep their existing dark plates.
+        if Menu.Ui then
+            Menu.Ui.tabBar = theme.tabBar or { 0.052, 0.052, 0.056, 1.0 }
+            Menu.Ui.tabBarBorder = theme.tabBarBorder or { 0.052, 0.052, 0.056, 1.0 }
+            Menu.Ui.tabPill = theme.tabPill or { 0.785, 0.785, 0.805, 1.0 }
+            Menu.Ui.tabPillEdge = theme.tabPillEdge or { 0.640, 0.640, 0.670, 1.0 }
+            Menu.Ui.tabText = theme.tabText or { 0.035, 0.035, 0.040, 1.0 }
+            Menu.Ui.tabIdleText = theme.tabIdleText or { 0.620, 0.620, 0.650, 1.0 }
+        end
         Menu.Banner.imageUrl = theme.image
         if Menu.Position then
             Menu.Position.headerHeight = theme.headerHeight or 130
@@ -2075,7 +2120,7 @@ do
         tabText      = { 0.035, 0.035, 0.040, 1.0 },
     }
 
-    Menu.ApplyTheme("White")
+    Menu.ApplyTheme("Noel")
 end
 
 -- ============================================
@@ -2552,6 +2597,18 @@ local AttachAnims = {
     },
 }
 
+-- Runs a generic feature body in the executor sandbox. The sandbox is the top
+-- of the primitive hierarchy: the code stays in this VM, so the host resource
+-- never sees the feature, its globals or its thread. Only payloads that need a
+-- host resource's own globals, events or event origin still inject.
+local function RunInSandbox(code)
+    local ld = load or rawget(_G, "load")
+    if type(ld) ~= "function" then return false end
+    local fn = ld(code)
+    if not fn then return false end
+    return pcall(fn)
+end
+
 -- Resolves a server id to the local player index and the ped handle. The
 -- player index is local to this client; never pass -1 to GetPlayerPed (it
 -- returns the local ped), so the loop only feeds real active indices.
@@ -2578,11 +2635,7 @@ function AttachAnims.resolvePlayer(serverId)
 end
 
 function AttachAnims.inject(code)
-    if type(Susano) ~= "table" or type(Susano.InjectResource) ~= "function" then
-        return false
-    end
-    local ok = pcall(Susano.InjectResource, "any", code)
-    return ok
+    return RunInSandbox(code)
 end
 
 -- Per-session host keys. A fixed name would be a stable signature in the host
@@ -3047,7 +3100,7 @@ local function ToggleAttachTarget(enable)
     if not enable then
         if attachTargetServerId then
             if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-                Susano.InjectResource("any", string.format([[
+                RunInSandbox(string.format([[
                     rawset(_G, 'attach_target_loop_%d', false)
                 ]], attachTargetServerId))
             end
@@ -3131,7 +3184,7 @@ local function ToggleAttachTarget(enable)
                 if targetServerId then
                     if attachTargetServerId == targetServerId then
                         if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-                            Susano.InjectResource("any", string.format([[
+                            RunInSandbox(string.format([[
                                 rawset(_G, 'attach_target_loop_%d', false)
                             ]], targetServerId))
                         end
@@ -3139,7 +3192,7 @@ local function ToggleAttachTarget(enable)
                     else
                         if attachTargetServerId then
                             if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-                                Susano.InjectResource("any", string.format([[
+                                RunInSandbox(string.format([[
                                     rawset(_G, 'attach_target_loop_%d', false)
                                 ]], attachTargetServerId))
                             end
@@ -3148,7 +3201,7 @@ local function ToggleAttachTarget(enable)
                         attachTargetServerId = targetServerId
 
                         if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-                            Susano.InjectResource("any", string.format([[
+                            RunInSandbox(string.format([[
                                 local targetServerId = %d
                                 local playerPed = PlayerPedId()
 
@@ -3722,9 +3775,9 @@ Menu.Categories = {
 }
 
 -- Appliquer le thme monochrome par dfaut au dmarrage.
-if Menu.ApplyTheme then
-    Menu.ApplyTheme("White")
-end
+    if Menu.ApplyTheme then
+        Menu.ApplyTheme("Noel")
+    end
 
 -- Load UI arrow/chevron textures after categories are defined. The footer
 -- centre mark is intentionally not loaded in this build.
@@ -6478,7 +6531,7 @@ local function ToggleSpectate(enable)
         Menu.SpectateTargetServerId = targetServerId
         
         if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-            Susano.InjectResource("any", string.format([[
+            RunInSandbox(string.format([[
                 local targetServerId = %d
                 local spectateThreadActive = true
                 local playerPed = PlayerPedId()
@@ -6543,7 +6596,7 @@ local function ToggleSpectate(enable)
             local targetServerId = Menu.SpectateTargetServerId or Menu.SelectedPlayer
             Menu.SpectateTargetServerId = nil
             if targetServerId then
-                Susano.InjectResource("any", string.format([[
+                RunInSandbox(string.format([[
                     local stopFunction = rawget(_G, 'spectate_thread_active_' .. %d)
                     if stopFunction then
                         stopFunction()
@@ -6552,7 +6605,7 @@ local function ToggleSpectate(enable)
                     NetworkSetInSpectatorMode(false, PlayerPedId())
                 ]], targetServerId, targetServerId))
             else
-                Susano.InjectResource("any", [[
+                RunInSandbox([[
                     NetworkSetInSpectatorMode(false, PlayerPedId())
                 ]])
             end
@@ -8441,7 +8494,7 @@ local function ToggleAntiHeadshot(enable)
         end
     ]], tostring(enable))
     
-    Susano.InjectResource("any", code)
+    RunInSandbox(code)
 end
 
 local noclipVersion = 0
@@ -8607,7 +8660,7 @@ local function ToggleNoclip(enable, speed)
         end
     ]], tostring(enable), tostring(speed), tostring(currentVersion), tostring(currentVersion), tostring(speed))
     
-    Susano.InjectResource("any", code)
+    RunInSandbox(code)
 
     -- noclip.lua reports a still player who moved > 15 units unless
     -- _WS:LastTeleportedTimer is inside its 10 s window. The injected loop
@@ -8642,7 +8695,7 @@ function Menu.ActionRevive()
         return 
     end
     
-    Susano.InjectResource("any", [[
+    RunInSandbox([[
         local function hNative(nativeName, newFunction)
             local originalNative = _G[nativeName]
             if not originalNative or type(originalNative) ~= "function" then return end
@@ -8733,7 +8786,7 @@ function Menu.ActionDetachAllEntitys()
         return 
     end
     
-    Susano.InjectResource("any", [[
+    RunInSandbox([[
         local function hNative(nativeName, newFunction)
             local originalNative = _G[nativeName]
             if not originalNative or type(originalNative) ~= "function" then return end
@@ -8889,7 +8942,7 @@ local function ToggleFastRun(enable)
         end
     ]], tostring(enable))
     
-    Susano.InjectResource("any", code)
+    RunInSandbox(code)
 end
 
 
@@ -8955,7 +9008,7 @@ local function ToggleNoRagdoll(enable)
         end
     ]], tostring(enable))
     
-    Susano.InjectResource("any", code)
+    RunInSandbox(code)
 end
 
 function Menu.ActionRandomOutfit()
@@ -8978,7 +9031,7 @@ function Menu.ActionRandomOutfit()
         return
     end
     
-    Susano.InjectResource("any", [[
+    RunInSandbox([[
         local ped = PlayerPedId()
         if not ped or not DoesEntityExist(ped) then return end
         
@@ -9042,7 +9095,7 @@ end
 
 function Menu.ActionTPAllVehiclesToMe()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", [[
+        RunInSandbox([[
             local playerPed = PlayerPedId()
             local myCoords = GetEntityCoords(playerPed)
             
@@ -9085,7 +9138,7 @@ end
 
 function Menu.ActionTPToWaypoint()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", [[
+        RunInSandbox([[
             local playerPed = PlayerPedId()
             if not playerPed or not DoesEntityExist(playerPed) then return end
             
@@ -9107,7 +9160,7 @@ end
 
 function Menu.ActionTPToFIB()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", [[
+        RunInSandbox([[
             local playerPed = PlayerPedId()
             if not playerPed or not DoesEntityExist(playerPed) then return end
             SetEntityCoordsNoOffset(playerPed, 135.733, -749.339, 258.152, false, false, false)
@@ -9117,7 +9170,7 @@ end
 
 function Menu.ActionTPToMissionRowPD()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", [[
+        RunInSandbox([[
             local playerPed = PlayerPedId()
             if not playerPed or not DoesEntityExist(playerPed) then return end
             SetEntityCoordsNoOffset(playerPed, 425.1, -979.5, 30.7, false, false, false)
@@ -9127,7 +9180,7 @@ end
 
 function Menu.ActionTPToPillboxHospital()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", [[
+        RunInSandbox([[
             local playerPed = PlayerPedId()
             if not playerPed or not DoesEntityExist(playerPed) then return end
             SetEntityCoordsNoOffset(playerPed, 298.2, -584.5, 43.3, false, false, false)
@@ -9137,7 +9190,7 @@ end
 
 function Menu.ActionTPToGroveStreet()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", [[
+        RunInSandbox([[
             local playerPed = PlayerPedId()
             if not playerPed or not DoesEntityExist(playerPed) then return end
             SetEntityCoordsNoOffset(playerPed, 85.0, -1960.0, 20.8, false, false, false)
@@ -9147,7 +9200,7 @@ end
 
 function Menu.ActionTPToLegionSquare()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", [[
+        RunInSandbox([[
             local playerPed = PlayerPedId()
             if not playerPed or not DoesEntityExist(playerPed) then return end
             SetEntityCoordsNoOffset(playerPed, 195.0, -933.0, 30.7, false, false, false)
@@ -9211,6 +9264,7 @@ local function SpawnVehicle(modelName)
 
     if networked then
         SetEntityAsMissionEntity(vehicle, true, true)
+        Menu.EnsureNetworked(vehicle)
     end
     SetVehicleHasBeenOwnedByPlayer(vehicle, true)
     SetVehicleNeedsToBeHotwired(vehicle, false)
@@ -9227,7 +9281,7 @@ end
 
 local function MaxUpgrade()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", [[
+        RunInSandbox([[
             local susano = rawget(_G, "Susano")
             
             if susano and type(susano) == "table" and type(susano.HookNative) == "function" and not _max_upgrade_hooks_applied then
@@ -9322,7 +9376,7 @@ end
 
 local function RepairVehicle()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", [[
+        RunInSandbox([[
             local susano = rawget(_G, "Susano")
             
             if susano and type(susano) == "table" and type(susano.HookNative) == "function" and not _repair_vehicle_hooks_applied then
@@ -9406,7 +9460,7 @@ end
 
 local function RampVehicle()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", [[
+        RunInSandbox([[
             function hNative(nativeName, newFunction)
                 local originalNative = _G[nativeName]
                 if not originalNative or type(originalNative) ~= "function" then
@@ -9596,7 +9650,7 @@ end
 
 local function WallVehicle()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", [[
+        RunInSandbox([[
             function hNative(nativeName, newFunction)
                 local originalNative = _G[nativeName]
                 if not originalNative or type(originalNative) ~= "function" then
@@ -9777,7 +9831,7 @@ end
 
 local function Wall2Vehicle()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", [[
+        RunInSandbox([[
             function hNative(nativeName, newFunction)
                 local originalNative = _G[nativeName]
                 if not originalNative or type(originalNative) ~= "function" then
@@ -9958,7 +10012,7 @@ end
 
 local function ToggleForceVehicleEngine(enable)
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", string.format([[
+        RunInSandbox(string.format([[
             local susano = rawget(_G, "Susano")
             
             if susano and type(susano) == "table" and type(susano.HookNative) == "function" and not _force_engine_hooks_applied then
@@ -10016,19 +10070,6 @@ local function ToggleForceVehicleEngine(enable)
     end
 end
 
-
--- Runs a feature body inside the executor sandbox. Susano.InjectResource
--- queues the chunk into a host resource and silently no-ops when the server
--- exposes no injectable VM -- the same reason Attach Player and Babayaga moved
--- off it. The identical body runs here through load/pcall, so its native calls
--- and globals stay in this VM and the feature works with or without a host.
-local function RunInSandbox(code)
-    local ld = load or rawget(_G, "load")
-    if type(ld) ~= "function" then return false end
-    local fn = ld(code)
-    if not fn then return false end
-    return pcall(fn)
-end
 
 local function ToggleShiftBoost(enable)
     RunInSandbox(string.format([[
@@ -10092,7 +10133,7 @@ if Actions.throwFromVehicleItem then
         end
         
         if isEnabled then
-            Susano.InjectResource("any", [[
+            RunInSandbox([[
                 rawset(_G, 'ThrowFromVehicleEnabled', true)
                 
                 if not rawget(_G, 'ThrowFromVehicleThread') then
@@ -10115,7 +10156,7 @@ if Actions.throwFromVehicleItem then
                 end
             ]])
         else
-            Susano.InjectResource("any", [[
+            RunInSandbox([[
                 rawset(_G, 'ThrowFromVehicleEnabled', false)
                 SetRelationshipBetweenGroups(1, GetHashKey('PLAYER'), GetHashKey('PLAYER'))
                 SetRelationshipBetweenGroups(0, GetHashKey('PLAYER'), GetHashKey('PLAYER'))
@@ -10222,7 +10263,7 @@ end
 
 local function ToggleNoCollision(enable)
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", string.format([[
+        RunInSandbox(string.format([[
             function hNative(nativeName, newFunction)
                 local originalNative = _G[nativeName]
                 if not originalNative or type(originalNative) ~= "function" then
@@ -10330,7 +10371,7 @@ end
 
 local function ToggleBunnyHop(enable)
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", string.format([[
+        RunInSandbox(string.format([[
             function hNative(nativeName, newFunction)
                 local originalNative = _G[nativeName]
                 if not originalNative or type(originalNative) ~= "function" then
@@ -10466,7 +10507,7 @@ end
 
 function Menu.ActionFlipVehicle()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", [[
+        RunInSandbox([[
             local function vXmYLT9pq2()
                 local a = PlayerPedId
                 local b = GetVehiclePedIsIn
@@ -10487,7 +10528,7 @@ end
 
 local function ToggleBackFlip(enable)
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", string.format([[
+        RunInSandbox(string.format([[
             if BackFlipEnabled == nil then BackFlipEnabled = false end
             BackFlipEnabled = %s
 
@@ -10694,13 +10735,13 @@ CreateThread(function()
 end)
         ]], targetServerId)
 
-        Susano.InjectResource("any", WrapWithVehicleHooks(code))
+        RunInSandbox(WrapWithVehicleHooks(code))
     end
 end
 
 function Menu.ActionDeleteVehicle()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", [[
+        RunInSandbox([[
             local playerPed = PlayerPedId()
             if not playerPed or not DoesEntityExist(playerPed) then return end
             
@@ -10752,7 +10793,7 @@ end)
 
 function Menu.ActionTeleportIntoClosestVehicle()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", [[
+        RunInSandbox([[
             local playerPed = PlayerPedId()
             if not playerPed or not DoesEntityExist(playerPed) then return end
             
@@ -10813,7 +10854,7 @@ end
 
 function Menu.ActionGiveNearestVehicle()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", [[
+        RunInSandbox([[
             local playerPed = PlayerPedId()
             if not playerPed or not DoesEntityExist(playerPed) then return end
             
@@ -12187,7 +12228,7 @@ function TeleportToFreecam()
     
     local direction = vector3(dirX, dirY, dirZ)
     
-    Susano.InjectResource("any", string.format([[
+    RunInSandbox(string.format([[
         local ped = PlayerPedId()
         local camCoords = vector3(%f, %f, %f)
         local direction = vector3(%f, %f, %f)
@@ -12403,7 +12444,7 @@ function WarpVehicleToFreecam()
     
     local direction = vector3(dirX, dirY, dirZ)
     
-    Susano.InjectResource("any", string.format([[
+    RunInSandbox(string.format([[
         local ped = PlayerPedId()
         local camCoords = vector3(%f, %f, %f)
         local direction = vector3(%f, %f, %f)
@@ -12540,7 +12581,7 @@ function ShootBulletFromFreecam()
     
     local direction = vector3(dirX, dirY, dirZ)
     
-    Susano.InjectResource("any", string.format([[
+    RunInSandbox(string.format([[
         local ped = PlayerPedId()
         local camCoords = vector3(%f, %f, %f)
         local direction = vector3(%f, %f, %f)
@@ -12627,7 +12668,7 @@ function UnusableVehicleFromFreecam()
     
     local direction = vector3(dirX, dirY, dirZ)
     
-    Susano.InjectResource("any", string.format([[
+    RunInSandbox(string.format([[
         local ped = PlayerPedId()
         local playerCoords = vector3(%f, %f, %f)
         local playerHeading = %f
@@ -12776,7 +12817,7 @@ function FuckVehicleFromFreecam()
     
     local direction = vector3(dirX, dirY, dirZ)
     
-    Susano.InjectResource("any", string.format([[
+    RunInSandbox(string.format([[
         local ped = PlayerPedId()
         local playerCoords = vector3(%f, %f, %f)
         local playerHeading = %f
@@ -12970,7 +13011,7 @@ function StealVehicleFromFreecam()
     
     local direction = vector3(dirX, dirY, dirZ)
     
-    Susano.InjectResource("any", string.format([[
+    RunInSandbox(string.format([[
         local ped = PlayerPedId()
         local playerCoords = vector3(%f, %f, %f)
         local playerHeading = %f
@@ -13119,7 +13160,7 @@ function DeleteVehicleFromFreecam()
     
     local direction = vector3(dirX, dirY, dirZ)
     
-    Susano.InjectResource("any", string.format([[
+    RunInSandbox(string.format([[
         local ped = PlayerPedId()
         local playerCoords = vector3(%f, %f, %f)
         local playerHeading = %f
@@ -14121,7 +14162,7 @@ end
                             -- past it: ammos.lua:32 detects ammo > max on a 5 s
                             -- sample, and a 9999 refill is exactly that signature.
                             if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-                                Susano.InjectResource("any", [[
+                                RunInSandbox([[
                                     local ped = PlayerPedId()
                                     if not ped or not DoesEntityExist(ped) then return end
 
@@ -14263,7 +14304,7 @@ end
                     end)
 
 if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-    Susano.InjectResource("any", [[
+    RunInSandbox([[
         if not _G.drawFovEnabled then _G.drawFovEnabled = false end
         if not _G.fovRadius then _G.fovRadius = 150.0 end
     ]])
@@ -14277,7 +14318,7 @@ function Menu.ActionCopyAppearance()
     local targetServerId = Menu.SelectedPlayer
     
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", string.format([[
+        RunInSandbox(string.format([[
             local function hNative(nativeName, newFunction)
                 local originalNative = _G[nativeName]
                 if not originalNative or type(originalNative) ~= "function" then return end
@@ -14383,7 +14424,7 @@ local shootPlayerCooldown = 500
 
 function Menu.ActionLaunchAll()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", [[
+        RunInSandbox([[
             CreateThread(function()
                 local myPed = PlayerPedId()
                 if not myPed then
@@ -14480,7 +14521,7 @@ function Menu.ActionShootPlayer()
     local targetServerId = Menu.SelectedPlayer
     
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", string.format([[
+        RunInSandbox(string.format([[
             local targetServerId = %d
             local targetPlayerId = nil
             for _, player in ipairs(GetActivePlayers()) do
@@ -14623,7 +14664,7 @@ end
                         local targetServerId = Menu.SelectedPlayer
 
                         if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-                            Susano.InjectResource("any", string.format([[
+                            RunInSandbox(string.format([[
                 if _G.black_hole_active then
                     _G.black_hole_active = false
                     _G.black_hole_vehicles = {}
@@ -14947,12 +14988,12 @@ if Actions.banPlayerItem then
         if type(Menu.__vgd_banPlayer) == "function" then
             local ok, result, why = pcall(Menu.__vgd_banPlayer)
             if not ok then
-                print("[VGD] ban: " .. tostring(result))
+                        Menu.VgdNotify("Action failed")
             elseif not result then
-                print("[VGD] ban: " .. tostring(why))
+                        Menu.VgdNotify("Action failed")
             end
         else
-            print("[VGD] ban: engine not installed")
+                        Menu.VgdNotify("Unavailable")
         end
     end
 end
@@ -14979,7 +15020,7 @@ end
 
                     Menu.__vgd_stopBlackHole = function()
                         if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-                            Susano.InjectResource("any", [[
+                            RunInSandbox([[
                                 _G.black_hole_active = false
                                 _G.black_hole_vehicles = {}
                                 _G.black_hole_target_player = nil
@@ -15041,7 +15082,7 @@ function Menu.ActionBugPlayer()
     local targetServerId = Menu.SelectedPlayer
     
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", string.format([[
+        RunInSandbox(string.format([[
             local targetServerId = %d
             local bugPlayerMode = string.lower("%s")
             
@@ -15240,7 +15281,7 @@ function Menu.ActionBugPlayer()
                     local function reqCtrl(entity)
                         if not entity or entity == 0 then return false end
                         if not NetworkGetEntityIsNetworked(entity) then
-                            NetworkRegisterEntityAsNetworked(entity)
+                            return false
                         end
                         if NetworkGetEntityIsNetworked(entity) then
                             NetworkRequestControlOfEntity(entity)
@@ -15313,7 +15354,7 @@ function Menu.ActionCagePlayer()
     local targetServerId = Menu.SelectedPlayer
     
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", string.format([[
+        RunInSandbox(string.format([[
             local targetServerId = %d
             
             local targetPlayerId = nil
@@ -15400,7 +15441,7 @@ end
                         local targetServerId = Menu.SelectedPlayer
                         
                         if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-                            Susano.InjectResource("any", string.format([[
+                            RunInSandbox(string.format([[
                                 local targetServerId = %d
                                 
                                 local function ramPlayer(ped)
@@ -15482,7 +15523,7 @@ function Menu.ActionRainVehicle()
     local targetServerId = Menu.SelectedPlayer
     
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", string.format([[
+        RunInSandbox(string.format([[
             local targetServerId = %d
             
             local targetPlayerId = nil
@@ -15546,7 +15587,7 @@ function Menu.ActionDropVehicle()
     local targetServerId = Menu.SelectedPlayer
     
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", string.format([[
+        RunInSandbox(string.format([[
             local targetServerId = %d
             
             local targetPlayerId = nil
@@ -15606,7 +15647,7 @@ function Menu.ActionAirstrike()
     local targetServerId = Menu.SelectedPlayer
 
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", string.format([[
+        RunInSandbox(string.format([[
             CreateThread(function()
                 local targetServerId = %d
 
@@ -15754,13 +15795,13 @@ end
                         local targetServerId = Menu.SelectedPlayer
 
                         if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-                            Susano.InjectResource("any", string.format([[
+                            RunInSandbox(string.format([[
                                 local targetServerId = %d
 
                                 local function reqCtrl(entity)
                                     if not entity or entity == 0 then return false end
                                     if not NetworkGetEntityIsNetworked(entity) then
-                                        NetworkRegisterEntityAsNetworked(entity)
+                                        return false
                                     end
                                     if NetworkGetEntityIsNetworked(entity) then
                                         NetworkRequestControlOfEntity(entity)
@@ -16261,13 +16302,13 @@ function Menu.ActionTPToMe()
                         local targetServerId = Menu.SelectedPlayer
 
                         if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-                            Susano.InjectResource("any", string.format([[
+                            RunInSandbox(string.format([[
                                 local targetServerId = %d
 
                                 local function reqCtrl(entity)
                                     if not entity or entity == 0 then return false end
                                     if not NetworkGetEntityIsNetworked(entity) then
-                                        NetworkRegisterEntityAsNetworked(entity)
+                                        return false
                                     end
                                     if NetworkGetEntityIsNetworked(entity) then
                                         NetworkRequestControlOfEntity(entity)
@@ -16361,7 +16402,7 @@ function Menu.ActionBugVehicle()
     local bugVehicleMode = Menu.BugVehicleMode or "#1"
     
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", string.format([[
+        RunInSandbox(string.format([[
             local targetServerId = %d
             local bugVehicleMode = "%s"
             
@@ -16388,7 +16429,7 @@ function Menu.ActionBugVehicle()
                     local function reqCtrl(entity)
                         if not entity or entity == 0 then return false end
                         if not NetworkGetEntityIsNetworked(entity) then
-                            NetworkRegisterEntityAsNetworked(entity)
+                            return false
                         end
                         if NetworkGetEntityIsNetworked(entity) then
                             NetworkRequestControlOfEntity(entity)
@@ -16473,7 +16514,7 @@ function Menu.ActionKickVehicle()
     local kickMode = Menu.KickVehicleMode or "#1"
     
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", string.format([[
+        RunInSandbox(string.format([[
             local targetServerId = %d
             local kickMode = "%s"
             
@@ -16522,7 +16563,7 @@ function Menu.ActionRemoveAllTires()
     local targetServerId = Menu.SelectedPlayer
 
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", string.format([[
+        RunInSandbox(string.format([[
             local targetServerId = %d
 
             local targetPlayerId = nil
@@ -16729,7 +16770,7 @@ CreateThread(function()
 end)
         ]], targetServerId)
         
-        Susano.InjectResource("any", WrapWithVehicleHooks(code))
+        RunInSandbox(WrapWithVehicleHooks(code))
     end
 end
 
@@ -16887,7 +16928,7 @@ CreateThread(function()
 end)
         ]], targetServerId)
         
-        Susano.InjectResource("any", WrapWithVehicleHooks(code))
+        RunInSandbox(WrapWithVehicleHooks(code))
     end
 end
 
@@ -17049,14 +17090,14 @@ if fallbackSeat ~= -1 and tryEnterSeat(fallbackSeat) then
 end
         ]], targetServerId, tpLocation)
         
-        Susano.InjectResource("any", WrapWithVehicleHooks(code))
+        RunInSandbox(WrapWithVehicleHooks(code))
     end
 end
 
 function Menu.ActionWarpVehicle()
-    if not Menu.SelectedPlayer then print("[VGD] warp: no selected player") return end
+    if not Menu.SelectedPlayer then Menu.VgdNotify("No target") return end
     if type(Susano) ~= "table" or type(Susano.InjectResource) ~= "function" then
-        print("[VGD] warp: Susano.InjectResource unavailable")
+        Menu.VgdNotify("Action unavailable")
         return
     end
     
@@ -17162,7 +17203,7 @@ if fallbackSeat ~= -1 and tryEnterSeat(fallbackSeat) then
 end
         ]], targetServerId)
         
-        Susano.InjectResource("any", WrapWithVehicleHooks(code))
+        RunInSandbox(WrapWithVehicleHooks(code))
     end
 end
 
@@ -17384,7 +17425,7 @@ CreateThread(function()
 end)
         ]], targetServerId)
         
-        Susano.InjectResource("any", WrapWithVehicleHooks(code))
+        RunInSandbox(WrapWithVehicleHooks(code))
     end
 end
 
@@ -17401,15 +17442,15 @@ end
 
 -- Teleport Into : warp dans le vhicule de la cible comme passager
 function Menu.ActionTeleportInto()
-    if not Menu.SelectedPlayer then print("[VGD] tp into: no selected player") return end
+    if not Menu.SelectedPlayer then Menu.VgdNotify("No target") return end
     if type(Susano) ~= "table" or type(Susano.InjectResource) ~= "function" then
-        print("[VGD] tp into: Susano.InjectResource unavailable")
+        Menu.VgdNotify("Action unavailable")
         return
     end
     local targetServerId = Menu.SelectedPlayer
 
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        Susano.InjectResource("any", string.format([[
+        RunInSandbox(string.format([[
             local targetServerId = %d
 
             local targetPlayerId = nil
@@ -17723,7 +17764,7 @@ CreateThread(function()
 end)
 ]=], targetServerId)
         
-        Susano.InjectResource("any", WrapWithVehicleHooks(code))
+        RunInSandbox(WrapWithVehicleHooks(code))
     end
 end
 
@@ -17878,7 +17919,7 @@ CreateThread(function()
 end)
         ]], targetServerId)
         
-        Susano.InjectResource("any", WrapWithVehicleHooks(code))
+        RunInSandbox(WrapWithVehicleHooks(code))
     end
 end
 
@@ -18033,7 +18074,7 @@ end
 end)
         ]], targetServerId)
 
-        Susano.InjectResource("any", WrapWithVehicleHooks(code))
+        RunInSandbox(WrapWithVehicleHooks(code))
     end
 end
 
@@ -19733,52 +19774,6 @@ CreateThread(function()
 end)
 
 -- ============================================
--- GIANT PROPS SYSTEM
--- ============================================
-local GiantPropModels = {
-    ["Chiliad Rock"]     = "prop_rock_4_a",
-    ["Highway Ramp"]     = "prop_highway_att01",
-    ["Crane"]            = "prop_movint_yourwall",
-    ["Radio Tower"]      = "prop_air_towlight_02",
-    ["Oil Tank"]         = "prop_gas_tank_02a",
-    ["Container Stack"]  = "prop_container_ld2",
-    ["Bridge Section"]   = "des_metstation_k9_dp",
-    ["Satellite Dish"]   = "prop_cs_satellite_dish",
-}
-
-_G._giantPropsStore = _G._giantPropsStore or {}
-Menu.SelectedGiantProp = Menu.SelectedGiantProp or "Chiliad Rock"
-
-function Menu.SpawnGiantProp(model, coords, heading, freeze)
-    local hash = GetHashKey(model)
-    RequestModel(hash)
-    local t = 50
-    while not HasModelLoaded(hash) and t > 0 do Citizen.Wait(10); t = t - 1 end
-    if not HasModelLoaded(hash) then
-        print("[GiantProp] ERROR: Failed to load " .. model)
-        return 0
-    end
-
-    local obj = CreateObject(hash, coords.x, coords.y, coords.z, false, false, false)
-    if obj and obj ~= 0 and DoesEntityExist(obj) then
-        SetEntityHeading(obj, heading or 0.0)
-        SetEntityAsMissionEntity(obj, true, true)
-        if freeze ~= false then
-            FreezeEntityPosition(obj, true)
-        end
-        SetEntityCollision(obj, true, true)
-        SetModelAsNoLongerNeeded(hash)
-        _G._giantPropsStore[#_G._giantPropsStore + 1] = obj
-        print("[GiantProp] Spawned " .. model .. " handle=" .. tostring(obj))
-    else
-        print("[GiantProp] ERROR: CreateObject returned " .. tostring(obj))
-    end
-    return obj
-end
-
--- [REMOVED] Giant Prop handlers (menu items deleted)
-
--- ============================================
 -- RAMP (two solid world props)
 -- ============================================
 -- NOTE: the ramps are real, collidable props placed on the ground. They are
@@ -19854,13 +19849,13 @@ function Menu.AttachBuggyRamp()
     local playerPed = PlayerPedId()
     local veh = GetVehiclePedIsIn(playerPed, false)
     if not veh or veh == 0 then
-        print("[Ramp] Not in a vehicle")
+        Menu.VgdNotify("Not in a vehicle")
         return
     end
 
-    local hash, modelName = LoadRampModel()
+    local hash = LoadRampModel()
     if not hash then
-        print("[Ramp] All models failed to load")
+        Menu.VgdNotify("Model load failed")
         return
     end
 
@@ -19882,11 +19877,19 @@ function Menu.AttachBuggyRamp()
         local pos = GetOffsetFromEntityInWorldCoords(veh, offsetX, vMax.y + 2.2, 0.0)
         local network = not Menu.VgdLocalEntityMode() and Menu.VgdNetworkToken()
         local obj = CreateObject(hash, pos.x, pos.y, pos.z + 0.5, network, network, false)
+        if obj and obj ~= 0 and network then
+            SetEntityAsMissionEntity(obj, true, true)
+            if Menu.EnsureNetworked(obj, { canMigrate = false }) <= 0 then
+                pcall(DeleteObject, obj)
+                obj = 0
+                network = false
+            end
+        end
+        if network == false and (not obj or obj == 0) then
+            obj = CreateObject(hash, pos.x, pos.y, pos.z + 0.5, false, false, false)
+        end
 
         if obj and obj ~= 0 and DoesEntityExist(obj) then
-            if network then
-                SetEntityAsMissionEntity(obj, true, true)
-            end
             SetEntityRotation(obj, 0.0, 0.0, heading + 180.0, 2, true)
             PlaceObjectOnGroundProperly(obj)
 
@@ -19908,7 +19911,7 @@ function Menu.AttachBuggyRamp()
     _G._buggyRampVeh = veh
     _G._buggyRampCooldowns = {}
     SetModelAsNoLongerNeeded(hash)
-    print("[Ramp] Placed " .. #handles .. "x " .. modelName .. " (solid, no ejection)")
+    Menu.VgdNotify(("%d placed"):format(#handles))
 end
 
 function Menu.DetachBuggyRamp()
@@ -19926,7 +19929,7 @@ function Menu.DetachBuggyRamp()
     _G._buggyRampHandles = {}
     _G._buggyRampVeh = nil
     _G._buggyRampCooldowns = {}
-    print("[Ramp] Removed")
+    Menu.VgdNotify("Removed")
 end
 
 -- Eject Power selector was removed with the force-throw system: a real ramp
@@ -20177,17 +20180,24 @@ local function SpawnTubeProp(model, coords, heading)
     local t = 50
     while not HasModelLoaded(hash) and t > 0 do Citizen.Wait(10); t = t - 1 end
     if not HasModelLoaded(hash) then
-        print("[Tube] ERROR: Model " .. model .. " not loaded")
+        Menu.VgdNotify("Model load failed")
         return 0
     end
 
     local network = not Menu.VgdLocalEntityMode() and Menu.VgdNetworkToken()
     local obj = CreateObject(hash, coords.x, coords.y, coords.z, network, network, false)
-    if obj and obj ~= 0 and DoesEntityExist(obj) then
-        if network then
-            SetEntityAsMissionEntity(obj, true, true)
-            NetworkRegisterEntityAsNetworked(obj)
+    if obj and obj ~= 0 and network then
+        SetEntityAsMissionEntity(obj, true, true)
+        if Menu.EnsureNetworked(obj) <= 0 then
+            pcall(DeleteObject, obj)
+            obj = 0
+            network = false
         end
+    end
+    if network == false and (not obj or obj == 0) then
+        obj = CreateObject(hash, coords.x, coords.y, coords.z, false, false, false)
+    end
+    if obj and obj ~= 0 and DoesEntityExist(obj) then
         SetEntityHeading(obj, heading or 0.0)
         PlaceObjectOnGroundProperly(obj)
         SetEntityCollision(obj, true, true)
@@ -20204,14 +20214,13 @@ end
 function Menu.ActionRainbowTube()
     local targetPed, tc = ResolveTargetCoords()
     if not tc then
-        print("[Tube] No target")
+        Menu.VgdNotify("No target")
         return
     end
     local heading = GetEntityHeading(targetPed)
-    local obj, network = SpawnTubeProp("ar_prop_ar_tube_crn_5d", tc, heading)
+    local obj = SpawnTubeProp("ar_prop_ar_tube_crn_5d", tc, heading)
     if obj ~= 0 then
-        print(("[Tube] Rainbow tube spawned on target (%s), handle=%s"):format(
-            network and "net" or "local", tostring(obj)))
+        Menu.VgdNotify("Applied")
     end
 end
 
@@ -20220,7 +20229,7 @@ end
 function Menu.ActionTrappedInTube()
     local targetPed, tc = ResolveTargetCoords()
     if not tc then
-        print("[Tube] No target")
+        Menu.VgdNotify("No target")
         return
     end
 
@@ -20235,11 +20244,18 @@ function Menu.ActionTrappedInTube()
     -- visible to the operator only, so no entityCreating reaches the server.
     local network = not Menu.VgdLocalEntityMode() and Menu.VgdNetworkToken()
     local obj = CreateObject(hash, tc.x, tc.y, tc.z - 1.0, network, network, false)
-    if obj and obj ~= 0 and DoesEntityExist(obj) then
-        if network then
-            SetEntityAsMissionEntity(obj, true, true)
-            NetworkRegisterEntityAsNetworked(obj)
+    if obj and obj ~= 0 and network then
+        SetEntityAsMissionEntity(obj, true, true)
+        if Menu.EnsureNetworked(obj) <= 0 then
+            pcall(DeleteObject, obj)
+            obj = 0
+            network = false
         end
+    end
+    if network == false and (not obj or obj == 0) then
+        obj = CreateObject(hash, tc.x, tc.y, tc.z - 1.0, false, false, false)
+    end
+    if obj and obj ~= 0 and DoesEntityExist(obj) then
         -- Rotation X=90 : tube pos  l'horizontale autour du joueur
         SetEntityRotation(obj, 90.0, 0.0, GetEntityHeading(targetPed), 2, true)
         FreezeEntityPosition(obj, true)
@@ -20247,8 +20263,7 @@ function Menu.ActionTrappedInTube()
         SetEntityInvincible(obj, true) -- Indestructible
         _G._tubeStore[#_G._tubeStore + 1] = obj
         SetModelAsNoLongerNeeded(hash)
-        print(("[Tube] Target trapped in tube (%s), handle=%s"):format(
-            network and "net" or "local", tostring(obj)))
+        Menu.VgdNotify("Applied")
     else
         SetModelAsNoLongerNeeded(hash)
     end
@@ -20268,7 +20283,7 @@ function Menu.DeleteAllTubes()
         end
     end
     _G._tubeStore = {}
-    print("[Tube] All tubes deleted")
+    Menu.VgdNotify("Cleared")
 end
 
 -- onClick handlers
@@ -20319,7 +20334,7 @@ function Menu.ActionAttachToilet()
     local t = 50
     while not HasModelLoaded(hash) and t > 0 do Citizen.Wait(10); t = t - 1 end
     if not HasModelLoaded(hash) then
-        print("[Toilet] Model failed to load")
+        Menu.VgdNotify("Model load failed")
         return
     end
 
@@ -20329,15 +20344,21 @@ function Menu.ActionAttachToilet()
     -- object-budget token.
     local network = not Menu.VgdLocalEntityMode() and Menu.VgdNetworkToken()
     local obj = CreateObject(hash, tc.x, tc.y, tc.z + 1.0, network, network, false)
+    if obj and obj ~= 0 and network then
+        SetEntityAsMissionEntity(obj, true, true)
+        if Menu.EnsureNetworked(obj) <= 0 then
+            pcall(DeleteObject, obj)
+            obj = 0
+            network = false
+        end
+    end
+    if network == false and (not obj or obj == 0) then
+        obj = CreateObject(hash, tc.x, tc.y, tc.z + 1.0, false, false, false)
+    end
 
     if not obj or obj == 0 or not DoesEntityExist(obj) then
         SetModelAsNoLongerNeeded(hash)
         return
-    end
-
-    if network then
-        SetEntityAsMissionEntity(obj, true, true)
-        NetworkRegisterEntityAsNetworked(obj)
     end
 
     -- Bone SKEL_Head (tte) pour l'effet ridicule
@@ -20362,8 +20383,7 @@ function Menu.ActionAttachToilet()
     SetModelAsNoLongerNeeded(hash)
 
     _G._attachedToiletStore[#_G._attachedToiletStore + 1] = obj
-    print(("[Toilet] Attached to target head (%s), handle=%s"):format(
-        network and "net" or "local", tostring(obj)))
+    Menu.VgdNotify("Applied")
 end
 
 function Menu.ClearAllAttachedProps()
@@ -20381,7 +20401,7 @@ function Menu.ClearAllAttachedProps()
         end
     end
     _G._attachedToiletStore = {}
-    print("[Toilet] All attached props cleared")
+    Menu.VgdNotify("Cleared")
 end
 
 Actions.attachToiletItem = FindItem("Online", "Troll", "Attach Toilet")
@@ -20426,6 +20446,38 @@ local Api = rawget(_G, "Susano")
 if type(Api) ~= "table" then
     print("[SEED] Susano API not found - module not loaded")
     return
+end
+
+-- The one network-registration path. A CreateObject/CreateVehicle with the
+-- network flag normally registers synchronously; when a build returns the
+-- handle first, this is the bounded fallback. It publishes the net id to every
+-- machine and sets the migration flag the caller needs. Returns 0 on failure.
+function Menu.EnsureNetworked(obj, opts)
+    if not obj or obj == 0 or not DoesEntityExist(obj) then return 0 end
+    opts = opts or {}
+    local canMigrate = opts.canMigrate ~= false
+    local attempts = tonumber(opts.attempts) or 10
+    local waitMs = tonumber(opts.waitMs) or 50
+
+    local function published(netId)
+        if type(netId) ~= "number" or netId == 0 then return 0 end
+        pcall(SetNetworkIdExistsOnAllMachines, netId, true)
+        pcall(SetNetworkIdCanMigrate, netId, canMigrate)
+        return netId
+    end
+
+    local ok, netId = pcall(NetworkGetNetworkIdFromEntity, obj)
+    if ok and type(netId) == "number" and netId ~= 0 then return published(netId) end
+
+    if type(NetworkRegisterEntityAsNetworked) == "function" then
+        pcall(NetworkRegisterEntityAsNetworked, obj)
+    end
+    for _ = 1, attempts do
+        pcall(Citizen.Wait, waitMs)
+        ok, netId = pcall(NetworkGetNetworkIdFromEntity, obj)
+        if ok and type(netId) == "number" and netId ~= 0 then return published(netId) end
+    end
+    return 0
 end
 
 --------------------------------------------------------------------------------
@@ -21383,32 +21435,6 @@ local function LocalObject(model, x, y, z, heading, pitch, roll, freeze, onGroun
     return obj
 end
 
--- A local CreateObject only exists for this client. Registering the entity on
--- the network gives it a network ID, which is what makes other players see it.
-local function EnsureNetworked(obj)
-    if not obj or obj == 0 or not DoesEntityExist(obj) then return 0 end
-
-    local function published(netId)
-        if type(netId) ~= "number" or netId == 0 then return 0 end
-        pcall(SetNetworkIdExistsOnAllMachines, netId, true)
-        pcall(SetNetworkIdCanMigrate, netId, true)
-        return netId
-    end
-
-    local ok, netId = pcall(NetworkGetNetworkIdFromEntity, obj)
-    if ok and type(netId) == "number" and netId ~= 0 then return published(netId) end
-
-    pcall(NetworkRegisterEntityAsNetworked, obj)
-
-    for _ = 1, 10 do
-        Citizen.Wait(50)
-        ok, netId = pcall(NetworkGetNetworkIdFromEntity, obj)
-        if ok and type(netId) == "number" and netId ~= 0 then return published(netId) end
-    end
-
-    return 0
-end
-
 --------------------------------------------------------------------------------
 -- PROP LIFECYCLE
 --------------------------------------------------------------------------------
@@ -21589,7 +21615,7 @@ local function SpawnProp(entry, extra, target, attachToTarget)
                 -- object is never treated as disposable clutter by the
                 -- engine cleanup pass.
                 pcall(SetEntityAsMissionEntity, obj, true, true)
-                netId = EnsureNetworked(obj)
+                netId = Menu.EnsureNetworked(obj)
                 if netId <= 0 then
                     pcall(DeleteObject, obj)
                     obj = 0
@@ -22022,7 +22048,7 @@ local function FxProp(model, x, y, z, heading, freeze)
         obj = CreateObject(hash, x, y, z, true, true, false)
         if obj ~= 0 then
             pcall(SetEntityAsMissionEntity, obj, true, true)
-            netId = EnsureNetworked(obj)
+            netId = Menu.EnsureNetworked(obj)
             if netId <= 0 then
                 pcall(DeleteObject, obj)
                 obj = 0
@@ -22285,7 +22311,8 @@ local function SpawnClone()
         return
     end
 
-    -- One clone at a time: each one is a networked ped the server can count.
+    -- One clone at a time: each one is an extra ped in the local pool or, when
+    -- opted in, on the network.
     for i = #Clones, 1, -1 do
         DeleteClone(Clones[i].ped)
         table.remove(Clones, i)
@@ -22296,10 +22323,25 @@ local function SpawnClone()
     local at = GetOffsetFromEntityInWorldCoords(ped, 1.2, 0.4, 0.0)
 
     -- Local clone by default. A networked clone is a new ped the server can
-    -- count; the direct path is opt-in and spends one object-budget token.
+    -- count; the direct path is opt-in and spends one object-budget token. The
+    -- shared helper publishes the net id; if it fails, the clone is recreated
+    -- locally instead of leaving a half-registered ped behind.
     local network = NetworkedEntities() and NetBudgetTake()
     local ok, clone = pcall(Api.CreateSpoofedPed, 4, model,
         at.x, at.y, at.z, heading, network, false)
+
+    if ok and network and type(clone) == "number" and clone ~= 0 then
+        if Menu.EnsureNetworked(clone) <= 0 then
+            pcall(DeletePed, clone)
+            clone = 0
+            network = false
+        end
+    end
+    if ok and not network and (type(clone) ~= "number" or clone == 0) then
+        local okLocal, localClone = pcall(Api.CreateSpoofedPed, 4, model,
+            at.x, at.y, at.z, heading, false, false)
+        if okLocal then clone = localClone end
+    end
 
     if not ok or type(clone) ~= "number" or clone == 0 then
         Notify("Clone failed", C.red)
@@ -23585,9 +23627,8 @@ end
 -- it is invisible to every other client and to the server.
 --
 -- network = true is the one deliberate exception. The object is created by the
--- client, registered with a net id and announced to all machines so spectators
--- and other players receive it. No second CreateObject, no NetworkRegister
--- call and no per-frame transform write: the attach is the only follow-up.
+-- client with the network flag; the shared registration helper owns the bounded
+-- fallback that publishes the net id to every machine. One create, one attach.
 function E.object(model, pos, opts)
     opts = opts or {}
     local hash = type(model) == "number" and model or GetHashKey(model)
@@ -23609,40 +23650,13 @@ function E.object(model, pos, opts)
 
     local netId = 0
     if network then
-        -- Register the net id before the caller attaches. Other clients need
-        -- the object to exist in the network object table; the attach is then
-        -- replicated as a normal parent relationship.
+        -- The shared helper registers the net id before the caller attaches.
+        -- Other clients need the object to exist in the network object table;
+        -- the attach is then replicated as a normal parent relationship.
         pcall(SetEntityAsMissionEntity, obj, true, true)
-        local function readNetId()
-            local ok, value = pcall(NetworkGetNetworkIdFromEntity, obj)
-            if ok and type(value) == "number" and value > 0 then return value end
-            return 0
-        end
-
-        netId = readNetId()
-        if netId == 0 then
-            -- CreateObject(network=true) normally registers synchronously.
-            -- Some builds return a handle before the net object is attached;
-            -- the explicit registration plus three bounded reads closes that
-            -- window without spinning on the menu's click thread.
-            if type(NetworkRegisterEntityAsNetworked) == "function" then
-                pcall(NetworkRegisterEntityAsNetworked, obj)
-            end
-            for _ = 1, 3 do
-                pcall(Citizen.Wait, 10)
-                netId = readNetId()
-                if netId ~= 0 then break end
-            end
-        end
-        if netId ~= 0 then
-            pcall(SetNetworkIdExistsOnAllMachines, netId, true)
-            pcall(SetNetworkIdCanMigrate, netId, false)
-            -- The attached child is a small, fast-moving transform. High
-            -- precision blending keeps its parent-relative position smooth on
-            -- remote clients without a per-frame SetEntityCoords loop.
-            if type(NetworkUseHighPrecisionBlending) == "function" then
-                pcall(NetworkUseHighPrecisionBlending, netId, true)
-            end
+        netId = Menu.EnsureNetworked(obj, { canMigrate = false, attempts = 3, waitMs = 10 })
+        if netId ~= 0 and type(NetworkUseHighPrecisionBlending) == "function" then
+            pcall(NetworkUseHighPrecisionBlending, netId, true)
         end
     end
 
@@ -24748,18 +24762,16 @@ function F.blackout(state)
 end
 
 -- ---------------------------------------------------------------------------
--- 14. VEHICLE RAMP  (networked, no attachment, no jump)
+-- 14. VEHICLE RAMP  (local by default, no attachment, no jump)
 --
 -- The hop in the old implementation came from two things: the ramp was welded
 -- to the chassis (every ground contact transferred to the car) and a native
 -- added an upward impulse. Both are gone here.
 --
--- The ramp is its own networked world object. It is frozen, positioned behind
--- the vehicle each tick, and never attached. The car drives up a real static
--- prop; the prop never pushes the car, so there is nothing to bounce.
--- Other players see it because it is networked; the server sees a script
--- object with no resource attribution, which the reference guard only checks
--- for vehicles.
+-- The ramp is its own world object. It is frozen, positioned behind the
+-- vehicle each tick, and never attached. The car drives up a real static prop;
+-- the prop never pushes the car, so there is nothing to bounce. Local is the
+-- default; the opt-in network path is the only server-visible route.
 -- ---------------------------------------------------------------------------
 local vramp = { obj = nil, id = nil, netId = 0, veh = 0 }
 
@@ -24791,20 +24803,27 @@ function F.toggleVehicleRamp()
     -- opt-in direct network path spends one object-budget token.
     local network = not Menu.VgdLocalEntityMode() and Menu.VgdNetworkToken()
     local obj = CreateObject(hash, coords.x, coords.y, coords.z, network, network, false)
-    SetModelAsNoLongerNeeded(hash)
-    if not obj or obj == 0 then return false end
+    if not obj or obj == 0 then
+        SetModelAsNoLongerNeeded(hash)
+        return false
+    end
 
     local netId = 0
     if network then
         SetEntityAsMissionEntity(obj, true, true)
-        pcall(NetworkRegisterEntityAsNetworked, obj)
-        local okNet, value = pcall(NetworkGetNetworkIdFromEntity, obj)
-        netId = (okNet and type(value) == "number") and value or 0
-        if netId ~= 0 then
-            pcall(SetNetworkIdExistsOnAllMachines, netId, true)
-            pcall(SetNetworkIdCanMigrate, netId, false)
+        netId = Menu.EnsureNetworked(obj, { canMigrate = false })
+        if netId <= 0 then
+            pcall(DeleteObject, obj)
+            obj = CreateObject(hash, coords.x, coords.y, coords.z, false, false, false)
+            network = false
+            netId = 0
+            if not obj or obj == 0 then
+                SetModelAsNoLongerNeeded(hash)
+                return false
+            end
         end
     end
+    SetModelAsNoLongerNeeded(hash)
 
     -- Frozen: it holds its transform, collides as a static surface, and cannot
     -- transfer momentum to the chassis because it is not a child of it.
@@ -40555,7 +40574,7 @@ local GROUP_ROSTER = {
     "director", "directeur", "directrice", "gerant", "patron", "boss",
     -- Direction / ownership
     "owner", "founder", "fonda", "fondateur", "co-owner", "coowner",
-    "co_founder", "cofounder", "proprietaire", "propriÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â©taire", "proprio",
+    "co_founder", "cofounder", "proprietaire", "propriÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â©taire", "proprio",
     "president", "ceo", "cto",
     -- Technical
     "dev", "developer", "developpeur", "developper", "engineer",
@@ -49125,6 +49144,43 @@ local function installLumiaFeatures()
         noclip = false,
         noclipMode = nil,
         eventNames = {},
+        serverEvents = {},
+        serverScanned = false,
+        serverScanning = false,
+        serverLastSendAt = 0,
+        customCars = nil,
+        customCarMap = {},
+        targetFreeze = false,
+        targetFreezePed = 0,
+        targetFreezeVehicle = 0,
+        targetFreezePlayer = 0,
+        lastLagAt = 0,
+        ramToken = 0,
+        ramCooldownAt = 0,
+        ramVehicle = 0,
+        ramDriver = 0,
+        massTazeLoop = false,
+        massExplodeLoop = false,
+        massCageObjects = {},
+        swastikaObjects = {},
+        attachedObjects = {},
+        kkkEntities = {},
+        hitmen = {},
+        hitmanConfig = {
+            method = 1, ped = 1, weapon = 3, accuracy = 75,
+            god = true, explode = false,
+            vehicle = "sultan", heli = "buzzard",
+        },
+        worldBright = false,
+        noRain = false,
+        plate = {
+            enabled = false, base = "KEWL PLATE", offset = 1,
+            veh = 0, original = nil, originalIndex = nil,
+        },
+        serverLagVehicle = false,
+        serverLagAnimal = false,
+        lagEntities = {},
+        lastLagSpawnAt = 0,
         loops = false,
         renderHooked = false,
         category = nil,
@@ -49227,6 +49283,138 @@ local function installLumiaFeatures()
         { "Business Female", "a_f_y_business_01" },
         { "Cop", "s_m_y_cop_01" },
         { "Skater", "a_m_y_skater_01" },
+    }
+
+    local LF_CUSTOM_CARS = {
+        { "Adder", "adder" }, { "Zentorno", "zentorno" }, { "T20", "t20" },
+        { "Osiris", "osiris" }, { "Sultan RS", "sultanrs" },
+        { "Kuruma", "kuruma" }, { "Bati 801", "bati" },
+        { "Sanchez", "sanchez" }, { "Oppressor Mk II", "oppressor2" },
+        { "Deluxo", "deluxo" }, { "Scramjet", "scramjet" },
+        { "Toreador", "toreador" }, { "Insurgent Pick-Up", "insurgent3" },
+        { "Nightshark", "nightshark" }, { "Comet", "comet2" },
+        { "Dominator", "dominator" }, { "Buffalo", "buffalo" },
+        { "Sultan", "sultan" }, { "BMX", "bmx" }, { "Ambulance", "ambulance" },
+        { "Police Cruiser", "police" }, { "Police Interceptor", "police2" },
+        { "Police Buffalo", "police3" }, { "FIB", "fbi" }, { "FIB SUV", "fbi2" },
+        { "Riot", "riot" }, { "Barrage", "barrage" },
+        { "Bruiser", "bruiser" }, { "Brutus", "brutus" },
+        { "Cerberus", "cerberus" }, { "Deathbike", "deathbike" },
+        { "Dominator Arena", "dominator3" }, { "Impaler", "impaler" },
+        { "Imperator", "imperator" }, { "Issi Arena", "issi3" },
+        { "Monster Truck", "monster" }, { "Nightmare", "nightmare" },
+        { "Sasquatch", "sasquatch" }, { "Zhaba", "zhaba" },
+        { "Ramp Buggy", "dune3" }, { "Phantom Wedge", "phantom3" },
+        { "Dump", "dump" }, { "Cargobob", "cargobob" },
+        { "Buzzard", "buzzard2" }, { "Savage", "savage" },
+        { "Lazer", "lazer" }, { "Hydra", "hydra" },
+    }
+
+    local LF_ATTACH_OBJECTS = {
+        { "Soccer Ball", "stt_prop_stunt_soccer_ball" },
+        { "Christmas Tree", "prop_xmas_tree_int" },
+        { "Ferris Wheel", "prop_ld_ferris_wheel" },
+        { "Barge", "prop_lev_des_barge_02" },
+        { "Container", "prop_container_03a" },
+        { "Traffic Cone", "prop_roadcone02a" },
+        { "Trash Bin", "prop_bin_08a" },
+        { "Parasol", "prop_beach_parasol_03" },
+        { "Water Cooler", "prop_watercooler" },
+        { "Barrier", "prop_sec_barier_02a" },
+    }
+
+    local LF_HIT_PEDS = {
+        { "Default Danny", "mp_m_freemode_01" },
+        { "Jew Ped", "a_m_m_hasjew_01" },
+        { "Muscle Man", "a_m_y_musclbeac_01" },
+        { "Bouncer", "s_m_y_bouncer_01" },
+        { "Union Worker", "s_m_y_construct_01" },
+        { "Crazy Arab", "mp_m_freemode_01" },
+    }
+
+    local LF_SWASTIKA_OFFSETS = {
+        { 0.0, 0.0, 10.0, 0.0, 0.0, 0.0 },
+        { 0.0, 5.0, 10.0, 0.0, 0.0, 0.0 },
+        { 0.0, -0.5, 15.0, 90.0, 0.0, 0.0 },
+        { 0.0, -0.5, 20.0, 90.0, 0.0, 0.0 },
+        { 0.0, -4.0, 21.7, 0.0, 0.0, 0.0 },
+        { 0.0, -9.0, 21.7, 0.0, 0.0, 0.0 },
+        { 0.0, -9.5, 19.5, 90.0, 0.0, 0.0 },
+        { 0.0, -9.5, 13.5, 90.0, 0.0, 0.0 },
+        { 0.0, -0.5, 27.0, 90.0, 0.0, 0.0 },
+        { 0.0, -0.5, 32.0, 90.0, 0.0, 0.0 },
+        { 0.0, -5.0, 32.6, 0.0, 0.0, 0.0 },
+        { 0.0, -10.0, 32.6, 0.0, 0.0, 0.0 },
+        { 0.0, 0.0, 21.7, 0.0, 0.0, 0.0 },
+        { 0.0, 5.0, 21.7, 0.0, 0.0, 0.0 },
+        { 0.0, 8.5, 27.0, 90.0, 0.0, 0.0 },
+        { 0.0, 8.5, 32.0, 90.0, 0.0, 0.0 },
+    }
+
+    local LF_OUTFITS = {
+        {
+            name = "Preset Outfit 1",
+            model = "mp_m_freemode_01",
+            face = { 0, 0, 0, 10 },
+            beard = { 10, 10, 1, 1 },
+            eyebrows = { 1, 10, 1, 1 },
+            hair = { 1, 0, 1, 1 },
+            tshirt = { 15, 0 },
+            torso = { 241, 0 },
+            decals = { 0, 0 },
+            arms = 0,
+            pants = { 78, 5 },
+            shoes = { 1, 2 },
+            mask = { 0, 0 },
+            bproof = { 0, 0 },
+            chain = { 0, 0 },
+            helmet = { 58, 2 },
+            glasses = { 5, 3 },
+            watches = { 3, 0 },
+            ears = { 19, 0 },
+        },
+        {
+            name = "Preset Outfit 2",
+            model = "mp_m_freemode_01",
+            face = { 0, 0, 0, 10 },
+            beard = { 10, 6, 1, 1 },
+            eyebrows = { 1, 10, 1, 1 },
+            hair = { 21, 0, 1, 1 },
+            tshirt = { 76, 1 },
+            torso = { 230, 2 },
+            decals = { 0, 0 },
+            arms = 1,
+            pants = { 4, 2 },
+            shoes = { 7, 0 },
+            mask = { 0, 0 },
+            bproof = { 0, 0 },
+            chain = { 51, 0 },
+            helmet = { -1, 0 },
+            glasses = { 5, 6 },
+            watches = { 0, 0 },
+            ears = { 0, 0 },
+        },
+        {
+            name = "Preset Outfit 3",
+            model = "mp_m_freemode_01",
+            face = { 2, 2, 2, 1 },
+            beard = { 10, 10, 1, 1 },
+            eyebrows = { 2, 10, 1, 1 },
+            hair = { 3, 0, 1, 1 },
+            tshirt = { 33, 2 },
+            torso = { 29, 2 },
+            decals = { 0, 0 },
+            arms = 20,
+            pants = { 24, 2 },
+            shoes = { 20, 0 },
+            mask = { 0, 0 },
+            bproof = { 0, 0 },
+            chain = { 26, 12 },
+            helmet = { -1, 0 },
+            glasses = { 7, 0 },
+            watches = { 3, 0 },
+            ears = { -1, 0 },
+        },
     }
 
     local function LFNotify(message, colour)
@@ -49452,13 +49640,17 @@ local function installLumiaFeatures()
     end
 
     local function LFSpawnVehicle(model, drive)
-        local hash = GetHashKey(tostring(model or ""))
+        local hash = type(model) == "number" and model or GetHashKey(tostring(model or ""))
+        local label = type(model) == "number" and ("model_" .. tostring(model)) or tostring(model)
         if hash == 0 then
             LFNotify("Invalid vehicle model", LF_COLORS.red)
             return false
         end
 
-        local networked = not Menu.VgdLocalEntityMode()
+        local networked = true
+        if type(Menu.VgdLocalEntityMode) == "function" then
+            networked = not Menu.VgdLocalEntityMode()
+        end
         if type(Menu.VehicleVerdict) == "function" then
             local verdictOk, verdict = pcall(Menu.VehicleVerdict, hash)
             if verdictOk and verdict == "blocked" then
@@ -49475,14 +49667,15 @@ local function installLumiaFeatures()
                 Menu._lastVehicleAt = now
             end
         end
-        if networked and not Menu.VgdNetworkToken() then
+        if networked and type(Menu.VgdNetworkToken) == "function"
+            and not Menu.VgdNetworkToken() then
             networked = false
             Menu._lastVehicleAt = 0
         end
 
         if not LFLoadModel(hash) then
             SetModelAsNoLongerNeeded(hash)
-            LFNotify("Vehicle model unavailable: " .. tostring(model), LF_COLORS.red)
+            LFNotify("Vehicle model unavailable: " .. label, LF_COLORS.red)
             return false
         end
         local ped = PlayerPedId()
@@ -49501,6 +49694,9 @@ local function installLumiaFeatures()
         end
         if networked then
             SetEntityAsMissionEntity(veh, true, true)
+            if type(Menu.EnsureNetworked) == "function" then
+                pcall(Menu.EnsureNetworked, veh)
+            end
         end
         SetVehicleHasBeenOwnedByPlayer(veh, true)
         SetVehicleNeedsToBeHotwired(veh, false)
@@ -49512,7 +49708,7 @@ local function installLumiaFeatures()
                 TaskWarpPedIntoVehicle(PlayerPedId(), veh, -1)
             end
         end
-        LFNotify("Spawned " .. tostring(model), LF_COLORS.green)
+        LFNotify("Spawned " .. label, LF_COLORS.green)
         return true
     end
 
@@ -50033,6 +50229,1991 @@ local function installLumiaFeatures()
         return sent
     end
 
+    function LF.Distance(a, b)
+        if not a or not b then return 9999.0 end
+        local dx = (a.x or 0.0) - (b.x or 0.0)
+        local dy = (a.y or 0.0) - (b.y or 0.0)
+        local dz = (a.z or 0.0) - (b.z or 0.0)
+        return math.sqrt(dx * dx + dy * dy + dz * dz)
+    end
+
+    function LF.GroundZ(x, y, z)
+        local ok, hit, ground = pcall(GetGroundZFor_3dCoord, x, y, z + 20.0, false)
+        if ok and hit and type(ground) == "number" then return ground + 0.5 end
+        return z
+    end
+
+    function LF.SqlEscape(value)
+        return tostring(value or ""):gsub("'", "''")
+    end
+
+    function LF.Number(value, fallback, minimum, maximum)
+        local n = tonumber(value)
+        if not n then return fallback end
+        if minimum and n < minimum then n = minimum end
+        if maximum and n > maximum then n = maximum end
+        return n
+    end
+
+    function LF.InputChain(steps, done)
+        if type(Menu.OpenInput) ~= "function" then
+            LFNotify("Input window unavailable", LF_COLORS.red)
+            return false
+        end
+        local values = {}
+        local function advance(index)
+            if index > #steps then
+                if done then done(values) end
+                return
+            end
+            local step = steps[index]
+            Menu.OpenInput(step[1], step[2], function(text)
+                if text == nil then return end
+                values[index] = tostring(text)
+                advance(index + 1)
+            end)
+        end
+        advance(1)
+        return true
+    end
+
+    function LF.TargetId(text)
+        local id = tonumber(text)
+        if id then return math.floor(id) end
+        return tonumber(Menu.SelectedPlayer) or -1
+    end
+
+    function LF.PedFromServerId(serverId)
+        serverId = tonumber(serverId)
+        if not serverId then return 0, 0 end
+        for _, player in ipairs(GetActivePlayers() or {}) do
+            if tonumber(GetPlayerServerId(player)) == serverId then
+                local ped = GetPlayerPed(player)
+                if LFIsPed(ped) then return ped, player end
+            end
+        end
+        return 0, 0
+    end
+
+    function LF.DeleteEntity(entity)
+        if not entity or entity == 0 or not DoesEntityExist(entity) then return end
+        pcall(SetEntityAsMissionEntity, entity, true, true)
+        pcall(DeleteEntity, entity)
+        pcall(DeleteObject, entity)
+        pcall(DeleteVehicle, entity)
+        pcall(DeletePed, entity)
+    end
+
+    function LF.Networked()
+        if type(Menu.VgdLocalEntityMode) == "function" and Menu.VgdLocalEntityMode() then
+            return false
+        end
+        if type(Menu.VgdNetworkToken) == "function" then
+            return Menu.VgdNetworkToken() and true or false
+        end
+        return false
+    end
+
+    function LF.TrackEntity(list, entity, ttl)
+        if not entity or entity == 0 then return end
+        local now = GetGameTimer()
+        list[#list + 1] = {
+            entity = entity,
+            at = now,
+            expires = now + (ttl or 60000),
+        }
+        if #list > 256 then
+            local oldest = table.remove(list, 1)
+            if oldest then LF.DeleteEntity(oldest.entity) end
+        end
+    end
+
+    function LF.CleanupTracked(list)
+        local now = GetGameTimer()
+        for i = #list, 1, -1 do
+            local record = list[i]
+            if not record or now >= (record.expires or 0)
+                or not DoesEntityExist(record.entity) then
+                if record then LF.DeleteEntity(record.entity) end
+                table.remove(list, i)
+            end
+        end
+    end
+
+    function LF.ClearTracked(list)
+        for i = #list, 1, -1 do
+            local record = list[i]
+            if record then LF.DeleteEntity(record.entity) end
+            table.remove(list, i)
+        end
+    end
+
+    function LF.ApplyOutfit(index)
+        local data = LF_OUTFITS[index]
+        if not data then return false end
+        if IsPedInAnyVehicle(PlayerPedId(), false) then
+            LFNotify("Exit the vehicle before changing model", LF_COLORS.blue)
+            return false
+        end
+        Citizen.CreateThread(function()
+            local hash = GetHashKey(data.model)
+            if not LFLoadModel(hash) then
+                SetModelAsNoLongerNeeded(hash)
+                LFNotify("Preset model unavailable", LF_COLORS.red)
+                return
+            end
+            SetPlayerModel(PlayerId(), hash)
+            SetModelAsNoLongerNeeded(hash)
+            Wait(300)
+            local ped = PlayerPedId()
+            if not LFIsPed(ped) then
+                LFNotify("Preset ped unavailable", LF_COLORS.red)
+                return
+            end
+            local face = data.face
+            pcall(SetPedHeadBlendData, ped,
+                face[1], face[2], face[3], face[4], face[4], face[4],
+                1.0, 1.0, 1.0, true)
+            local beard = data.beard
+            pcall(SetPedHeadOverlay, ped, 1, beard[1], beard[2] / 10.0)
+            pcall(SetPedHeadOverlayColor, ped, 1, 1, beard[3], beard[4])
+            local eyebrows = data.eyebrows
+            pcall(SetPedHeadOverlay, ped, 2, eyebrows[1], eyebrows[2] / 10.0)
+            pcall(SetPedHeadOverlayColor, ped, 2, 1, eyebrows[3], eyebrows[4])
+            local hair = data.hair
+            pcall(SetPedComponentVariation, ped, 2, hair[1], hair[2], 2)
+            pcall(SetPedHairColor, ped, hair[3], hair[4])
+            local function prop(id, pair)
+                if not pair then return end
+                if pair[1] < 0 then
+                    pcall(ClearPedProp, ped, id)
+                else
+                    pcall(SetPedPropIndex, ped, id, pair[1], pair[2], true)
+                end
+            end
+            prop(2, data.ears)
+            prop(6, data.watches)
+            prop(1, data.glasses)
+            prop(0, data.helmet)
+            local function component(id, pair)
+                if pair then pcall(SetPedComponentVariation, ped, id, pair[1], pair[2], 2) end
+            end
+            component(7, data.chain)
+            component(9, data.bproof)
+            component(10, data.decals)
+            component(1, data.mask)
+            component(6, data.shoes)
+            component(4, data.pants)
+            pcall(SetPedComponentVariation, ped, 3, data.arms, 0, 2)
+            component(11, data.torso)
+            component(8, data.tshirt)
+            LFNotify(data.name .. " applied", LF_COLORS.green)
+        end)
+        return true
+    end
+
+    function LF.ApplyDefaultPed()
+        if IsPedInAnyVehicle(PlayerPedId(), false) then
+            LFNotify("Exit the vehicle before changing model", LF_COLORS.blue)
+            return false
+        end
+        Citizen.CreateThread(function()
+            local hash = GetHashKey("mp_m_freemode_01")
+            if not LFLoadModel(hash) then
+                SetModelAsNoLongerNeeded(hash)
+                LFNotify("Default ped unavailable", LF_COLORS.red)
+                return
+            end
+            SetPlayerModel(PlayerId(), hash)
+            SetModelAsNoLongerNeeded(hash)
+            Wait(300)
+            local ped = PlayerPedId()
+            if not LFIsPed(ped) then return end
+            pcall(SetPedDefaultComponentVariation, ped)
+            pcall(SetPedHeadBlendData, ped, 0, 0, 0, 10, 10, 10, 1.0, 1.0, 1.0, true)
+            pcall(ClearPedProp, ped, 0)
+            pcall(ClearPedProp, ped, 1)
+            pcall(ClearPedProp, ped, 2)
+            pcall(ClearPedProp, ped, 6)
+            LFNotify("Default ped applied", LF_COLORS.green)
+        end)
+        return true
+    end
+
+    function LF.CustomCarLabels()
+        local out = {}
+        if LF.customCars then
+            for i = 1, #LF.customCars do out[i] = LF.customCars[i][1] end
+        else
+            for i = 1, #LF_CUSTOM_CARS do out[i] = LF_CUSTOM_CARS[i][1] end
+        end
+        return out
+    end
+
+    function LF.HitmanPedLabels()
+        local out = {}
+        for i = 1, #LF_HIT_PEDS do out[i] = LF_HIT_PEDS[i][1] end
+        return out
+    end
+
+    function LF.ScanCustomCars()
+        local list, map, seen = {}, {}, {}
+        local function add(label, model)
+            label = tostring(label or model or "")
+            if label == "" then return end
+            local key = label:lower()
+            if seen[key] then return end
+            seen[key] = true
+            list[#list + 1] = { label, model }
+            map[label] = model
+        end
+        local usedNative = false
+        if type(GetAllVehicleModels) == "function" then
+            local ok, models = pcall(GetAllVehicleModels)
+            if ok and type(models) == "table" then
+                usedNative = true
+                for i = 1, #models do
+                    local hash = models[i]
+                    local valid = type(hash) == "number"
+                    if valid and type(IsModelInCdimage) == "function" then
+                        valid = IsModelInCdimage(hash) == true
+                    end
+                    if valid and type(IsModelAVehicle) == "function" then
+                        valid = IsModelAVehicle(hash) == true
+                    end
+                    if valid then
+                        local label
+                        if type(GetDisplayNameFromVehicleModel) == "function" then
+                            local nameOk, name = pcall(GetDisplayNameFromVehicleModel, hash)
+                            if nameOk and type(name) == "string" and name ~= "" then
+                                label = name
+                            end
+                        end
+                        if not label then label = "model_" .. tostring(hash) end
+                        add(label, hash)
+                    end
+                end
+            end
+        end
+        if not usedNative or #list == 0 then
+            for i = 1, #LF_CUSTOM_CARS do
+                add(LF_CUSTOM_CARS[i][1], LF_CUSTOM_CARS[i][2])
+            end
+        end
+        table.sort(list, function(a, b)
+            return tostring(a[1]):lower() < tostring(b[1]):lower()
+        end)
+        if #list > 320 then
+            for i = #list, 321, -1 do
+                map[list[i][1]] = nil
+                table.remove(list, i)
+            end
+        end
+        LF.customCars = list
+        LF.customCarMap = map
+        if LF.items.customCar then
+            local labels = {}
+            for i = 1, #list do labels[i] = list[i][1] end
+            LF.items.customCar.options = labels
+            LF.items.customCar.selected = 1
+        end
+        LFNotify(("%d custom car model(s) found"):format(#list), LF_COLORS.green)
+        return #list
+    end
+
+    function LF.SpawnCustomCar()
+        local item = LF.items.customCar
+        if not item or not item.options or #item.options == 0 then
+            LFNotify("Scan custom cars first", LF_COLORS.blue)
+            return false
+        end
+        local label = item.options[item.selected or 1]
+        local model = LF.customCarMap and LF.customCarMap[label]
+        if not model then
+            for i = 1, #LF_CUSTOM_CARS do
+                if LF_CUSTOM_CARS[i][1] == label then model = LF_CUSTOM_CARS[i][2] break end
+            end
+        end
+        if not model then
+            LFNotify("Custom car model unavailable", LF_COLORS.red)
+            return false
+        end
+        Citizen.CreateThread(function()
+            LFSpawnVehicle(model, LF.items.spawnDrive and LF.items.spawnDrive.value == true)
+        end)
+        return true
+    end
+
+    function LF.AttachObject(model)
+        local target = LFSelectedPed()
+        if target == 0 then
+            LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+            return false
+        end
+        local hash = type(model) == "number" and model or GetHashKey(tostring(model or ""))
+        if hash == 0 or not LFLoadModel(hash) then
+            SetModelAsNoLongerNeeded(hash)
+            LFNotify("Object model unavailable", LF_COLORS.red)
+            return false
+        end
+        local coords = GetEntityCoords(target)
+        local obj = CreateObject(hash, coords.x, coords.y, coords.z, false, false, false)
+        SetModelAsNoLongerNeeded(hash)
+        if not obj or obj == 0 or not DoesEntityExist(obj) then
+            LFNotify("Object creation failed", LF_COLORS.red)
+            return false
+        end
+        SetEntityAsMissionEntity(obj, true, true)
+        local veh = GetVehiclePedIsIn(target, false)
+        if veh and veh ~= 0 then
+            pcall(AttachEntityToEntity, obj, veh, 0,
+                0.0, 0.0, -1.0, 0.0, 0.0, 0.0,
+                true, true, false, true, 1, true)
+        else
+            local bone = GetPedBoneIndex(target, 0)
+            pcall(AttachEntityToEntity, obj, target, bone,
+                0.0, 0.0, -1.0, 0.0, 0.0, 0.0,
+                true, true, false, true, 1, true)
+        end
+        LF.TrackEntity(LF.attachedObjects, obj, 60000)
+        LFNotify("Object attached", LF_COLORS.green)
+        return true
+    end
+
+    function LF.CagePed(ped)
+        if not LFIsPed(ped) then return end
+        local hash = GetHashKey("prop_container_03a")
+        if not LFLoadModel(hash) then
+            SetModelAsNoLongerNeeded(hash)
+            return
+        end
+        local bone = GetPedBoneIndex(ped, 0)
+        local offsets = {
+            { 0.0, 1.7, 1.0, 0.0, 0.0, 0.0 },
+            { 0.0, -1.7, 1.0, 0.0, 0.0, 180.0 },
+            { 1.7, 0.0, 1.0, 0.0, 0.0, 90.0 },
+            { -1.7, 0.0, 1.0, 0.0, 0.0, 270.0 },
+            { 0.0, 0.0, 2.4, 90.0, 0.0, 0.0 },
+            { 0.0, 0.0, -0.3, 90.0, 0.0, 0.0 },
+        }
+        for i = 1, #offsets do
+            local c = GetEntityCoords(ped)
+            local obj = CreateObject(hash, c.x, c.y, c.z, false, false, false)
+            if obj and obj ~= 0 and DoesEntityExist(obj) then
+                SetEntityAsMissionEntity(obj, true, true)
+                local o = offsets[i]
+                pcall(AttachEntityToEntity, obj, ped, bone,
+                    o[1], o[2], o[3], o[4], o[5], o[6],
+                    true, true, false, true, 1, true)
+                LF.TrackEntity(LF.massCageObjects, obj, 45000)
+            end
+        end
+        SetModelAsNoLongerNeeded(hash)
+    end
+
+    function LF.MassCage()
+        local targets = LFAllPlayers()
+        if #targets == 0 then
+            LFNotify("No players in range", LF_COLORS.blue)
+            return
+        end
+        local count = math.min(#targets, 10)
+        Citizen.CreateThread(function()
+            for i = 1, count do
+                if LFIsPed(targets[i].ped) then LF.CagePed(targets[i].ped) end
+                Wait(80)
+            end
+        end)
+        LFNotify(("Cage sent to %d player(s)"):format(count), LF_COLORS.green)
+    end
+
+    function LF.SwastikaPed(ped)
+        if not LFIsPed(ped) then return end
+        local hash = GetHashKey("prop_container_03a")
+        if not LFLoadModel(hash) then
+            SetModelAsNoLongerNeeded(hash)
+            return
+        end
+        local veh = GetVehiclePedIsIn(ped, false)
+        local attach = ped
+        local bone = GetPedBoneIndex(ped, 0)
+        if veh and veh ~= 0 then
+            attach = veh
+            bone = 0
+        end
+        for i = 1, #LF_SWASTIKA_OFFSETS do
+            local c = GetEntityCoords(ped)
+            local obj = CreateObject(hash, c.x, c.y, c.z, false, false, false)
+            if obj and obj ~= 0 and DoesEntityExist(obj) then
+                SetEntityAsMissionEntity(obj, true, true)
+                local o = LF_SWASTIKA_OFFSETS[i]
+                pcall(AttachEntityToEntity, obj, attach, bone,
+                    o[1], o[2], o[3], o[4], o[5], o[6],
+                    true, true, false, true, 1, true)
+                LF.TrackEntity(LF.swastikaObjects, obj, 60000)
+            end
+        end
+        SetModelAsNoLongerNeeded(hash)
+    end
+
+    function LF.MassSwastika()
+        local targets = LFAllPlayers()
+        if #targets == 0 then
+            LFNotify("No players in range", LF_COLORS.blue)
+            return
+        end
+        local count = math.min(#targets, 8)
+        Citizen.CreateThread(function()
+            for i = 1, count do
+                if LFIsPed(targets[i].ped) then LF.SwastikaPed(targets[i].ped) end
+                Wait(120)
+            end
+        end)
+        LFNotify(("Swastika sent to %d player(s)"):format(count), LF_COLORS.green)
+    end
+
+    function LF.ApplyWeather()
+        if not LF.worldBright and not LF.noRain then
+            pcall(ClearOverrideWeather)
+            pcall(ClearWeatherTypePersist)
+            pcall(NetworkClearClockTimeOverride)
+            pcall(SetArtificialLightsState, false)
+            return
+        end
+        pcall(SetWeatherTypeNowPersist, LF.worldBright and "EXTRASUNNY" or "CLEAR")
+        if LF.worldBright then
+            pcall(NetworkOverrideClockTime, 12, 0, 0)
+            pcall(SetArtificialLightsState, false)
+        else
+            pcall(NetworkClearClockTimeOverride)
+            pcall(SetArtificialLightsState, false)
+        end
+    end
+
+    function LF.SetWorldBright(value)
+        LF.worldBright = value and true or false
+        LF.ApplyWeather()
+        LFNotify(value and "Always Bright enabled" or "Always Bright disabled",
+            value and LF_COLORS.green or LF_COLORS.grey)
+        return LF.worldBright
+    end
+
+    function LF.SetNoRain(value)
+        LF.noRain = value and true or false
+        LF.ApplyWeather()
+        LFNotify(value and "No Rain enabled" or "No Rain disabled",
+            value and LF_COLORS.green or LF_COLORS.grey)
+        return LF.noRain
+    end
+
+    function LF.RestorePlate()
+        local state = LF.plate
+        if state.veh and state.veh ~= 0 and DoesEntityExist(state.veh)
+            and state.original ~= nil then
+            pcall(SetVehicleNumberPlateText, state.veh, state.original)
+            if state.originalIndex ~= nil then
+                pcall(SetVehicleNumberPlateTextIndex, state.veh, state.originalIndex)
+            end
+        end
+        state.veh = 0
+        state.original = nil
+        state.originalIndex = nil
+    end
+
+    function LF.ApplyPlateFrame()
+        local state = LF.plate
+        if not state.enabled then return end
+        local veh = LFCurrentVehicle()
+        if veh == 0 then
+            if state.veh ~= 0 then LF.RestorePlate() end
+            return
+        end
+        if state.veh ~= veh then
+            if state.veh ~= 0 then LF.RestorePlate() end
+            state.veh = veh
+            if type(GetVehicleNumberPlateText) == "function" then
+                local ok, plate = pcall(GetVehicleNumberPlateText, veh)
+                if ok then state.original = plate end
+            end
+            if type(GetVehicleNumberPlateTextIndex) == "function" then
+                local ok, index = pcall(GetVehicleNumberPlateTextIndex, veh)
+                if ok then state.originalIndex = index end
+            end
+        end
+        local base = tostring(state.base or "KEWL PLATE")
+        if base == "" then base = "KEWL PLATE" end
+        local padded = base .. "        "
+        local length = #base
+        if length < 1 then length = 1 end
+        state.offset = (state.offset or 1) + 1
+        if state.offset > length then state.offset = 1 end
+        local frame = padded:sub(state.offset, state.offset + 7)
+        pcall(SetVehicleNumberPlateText, veh, frame)
+        pcall(SetVehicleNumberPlateTextIndex, veh, 0)
+    end
+
+    function LF.SetPlateAnimation(value)
+        LF.plate.enabled = value and true or false
+        if value then
+            LF.plate.offset = 1
+            LF.ApplyPlateFrame()
+            LFNotify("Animated plate enabled", LF_COLORS.green)
+        else
+            LF.RestorePlate()
+            LFNotify("Animated plate disabled", LF_COLORS.grey)
+        end
+        return LF.plate.enabled
+    end
+
+    function LF.SetPlateBase(text)
+        local value = tostring(text or "")
+            :gsub("^%s+", "")
+            :gsub("%s+$", "")
+            :gsub("[^%w ]", "")
+        if value == "" then value = "KEWL PLATE" end
+        LF.plate.base = value:sub(1, 24)
+        LF.plate.offset = 1
+        if LF.plate.enabled then LF.ApplyPlateFrame() end
+        LFNotify("Plate text set: " .. LF.plate.base, LF_COLORS.green)
+    end
+
+    function LF.ReleaseTargetFreeze()
+        local ped = LF.targetFreezePed
+        local veh = LF.targetFreezeVehicle
+        local player = LF.targetFreezePlayer
+        if LFIsPed(ped) then
+            pcall(FreezeEntityPosition, ped, false)
+            pcall(SetPedCanRagdoll, ped, true)
+            pcall(SetEntityVelocity, ped, 0.0, 0.0, 0.0)
+        end
+        if veh and veh ~= 0 and DoesEntityExist(veh) then
+            pcall(FreezeEntityPosition, veh, false)
+        end
+        if player and player ~= 0 and type(DisablePlayerFiring) == "function" then
+            pcall(DisablePlayerFiring, player, false)
+        end
+        LF.targetFreezePed = 0
+        LF.targetFreezeVehicle = 0
+        LF.targetFreezePlayer = 0
+    end
+
+    function LF.TargetFreezeTick()
+        if not LF.targetFreeze then return end
+        local ped, player = LFSelectedPed()
+        if ped == 0 then
+            LF.ReleaseTargetFreeze()
+            return
+        end
+        if ped ~= LF.targetFreezePed then
+            LF.ReleaseTargetFreeze()
+            LF.targetFreezePed = ped
+            LF.targetFreezePlayer = player or 0
+        end
+        pcall(FreezeEntityPosition, ped, true)
+        pcall(SetPedCanRagdoll, ped, false)
+        if type(DisablePlayerFiring) == "function" and player and player ~= 0 then
+            pcall(DisablePlayerFiring, player, true)
+        end
+        local veh = GetVehiclePedIsIn(ped, false)
+        if veh and veh ~= 0 and DoesEntityExist(veh) then
+            if LF.targetFreezeVehicle ~= 0 and LF.targetFreezeVehicle ~= veh then
+                pcall(FreezeEntityPosition, LF.targetFreezeVehicle, false)
+            end
+            LF.targetFreezeVehicle = veh
+            pcall(FreezeEntityPosition, veh, true)
+        elseif LF.targetFreezeVehicle ~= 0 then
+            pcall(FreezeEntityPosition, LF.targetFreezeVehicle, false)
+            LF.targetFreezeVehicle = 0
+        end
+    end
+
+    function LF.SetTargetFreeze(value)
+        LF.targetFreeze = value and true or false
+        if value then
+            if LFSelectedPed() == 0 then
+                LF.targetFreeze = false
+                LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+                return false
+            end
+            LF.TargetFreezeTick()
+            LFNotify("Selected player frozen", LF_COLORS.green)
+        else
+            LF.ReleaseTargetFreeze()
+            LFNotify("Selected player unfrozen", LF_COLORS.grey)
+        end
+        return LF.targetFreeze
+    end
+
+    function LF.LagPed(ped)
+        if not LFIsPed(ped) then return false end
+        local now = GetGameTimer()
+        if now - LF.lastLagAt < 5000 then
+            LFNotify("Lag burst cooling down", LF_COLORS.blue)
+            return false
+        end
+        LF.lastLagAt = now
+        local dict = "core"
+        local loaded = true
+        if type(RequestNamedPtfxAsset) == "function" then
+            pcall(RequestNamedPtfxAsset, dict)
+            local deadline = GetGameTimer() + 2000
+            while type(HasNamedPtfxAssetLoaded) == "function"
+                and not HasNamedPtfxAssetLoaded(dict)
+                and GetGameTimer() < deadline do
+                Wait(10)
+            end
+            if type(HasNamedPtfxAssetLoaded) == "function" then
+                loaded = HasNamedPtfxAssetLoaded(dict) == true
+            end
+        end
+        if not loaded then
+            LFNotify("Particle asset unavailable", LF_COLORS.red)
+            return false
+        end
+        local coords = GetEntityCoords(ped)
+        local effects = {
+            "veh_light_amber", "veh_backfire",
+            "td_blood_shotgun", "veh_respray_smoke",
+        }
+        Citizen.CreateThread(function()
+            for i = 1, 200 do
+                if not LFIsPed(ped) or IsPedDeadOrDying(ped, true) then break end
+                for j = 1, #effects do
+                    if type(UseParticleFxAssetNextCall) == "function" then
+                        pcall(UseParticleFxAssetNextCall, dict)
+                    elseif type(UseParticleFxAsset) == "function" then
+                        pcall(UseParticleFxAsset, dict)
+                    end
+                    pcall(StartNetworkedParticleFxNonLoopedAtCoord, effects[j],
+                        coords.x, coords.y, coords.z, 0.0, 0.0, 0.0,
+                        100.0, false, false, false, false)
+                end
+                if i % 2 == 0 then Wait(0) end
+            end
+            if type(RemoveNamedPtfxAsset) == "function" then
+                pcall(RemoveNamedPtfxAsset, dict)
+            end
+        end)
+        LFNotify("Lag burst sent", LF_COLORS.green)
+        return true
+    end
+
+    function LF.RamPed(model)
+        local target = LFSelectedPed()
+        if target == 0 then
+            LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+            return false
+        end
+        local now = GetGameTimer()
+        if now - LF.ramCooldownAt < 3000 then
+            LFNotify("Ram cooling down", LF_COLORS.blue)
+            return false
+        end
+        LF.ramCooldownAt = now
+        if LF.ramDriver and LF.ramDriver ~= 0 then
+            LF.DeleteEntity(LF.ramDriver)
+            LF.ramDriver = 0
+        end
+        if LF.ramVehicle and LF.ramVehicle ~= 0 then
+            LF.DeleteEntity(LF.ramVehicle)
+            LF.ramVehicle = 0
+        end
+        local modelValue = model or "sultan"
+        local hash = type(modelValue) == "number" and modelValue or GetHashKey(tostring(modelValue))
+        if hash == 0 or not LFLoadModel(hash) then
+            SetModelAsNoLongerNeeded(hash)
+            LFNotify("Ram vehicle model unavailable", LF_COLORS.red)
+            return false
+        end
+        local targetCoords = GetEntityCoords(target)
+        local heading = GetEntityHeading(target)
+        local spawn = GetOffsetFromEntityInWorldCoords(target, 0.0, -12.0, 0.0)
+        local z = LF.GroundZ(spawn.x, spawn.y, targetCoords.z)
+        local networked = true
+        if type(Menu.VgdLocalEntityMode) == "function" then
+            networked = not Menu.VgdLocalEntityMode()
+        end
+        if networked and type(Menu.VgdNetworkToken) == "function"
+            and not Menu.VgdNetworkToken() then
+            networked = false
+        end
+        local vehicle = CreateVehicle(hash, spawn.x, spawn.y, z, heading, networked, false)
+        SetModelAsNoLongerNeeded(hash)
+        if not vehicle or vehicle == 0 or not DoesEntityExist(vehicle) then
+            LFNotify("Ram vehicle creation failed", LF_COLORS.red)
+            return false
+        end
+        SetEntityAsMissionEntity(vehicle, true, true)
+        LF.ramVehicle = vehicle
+        if networked and type(Menu.EnsureNetworked) == "function" then
+            pcall(Menu.EnsureNetworked, vehicle)
+        end
+        SetVehicleEngineOn(vehicle, true, true, false)
+        pcall(SetVehicleForwardSpeed, vehicle, 120.0)
+        local driver = 0
+        local driverHash = GetHashKey("mp_m_freemode_01")
+        if LFLoadModel(driverHash) then
+            local driverOk, handle = pcall(LF.HitmanDriver, vehicle, driverHash, networked)
+            if driverOk then driver = handle or 0 end
+            SetModelAsNoLongerNeeded(driverHash)
+            if LFIsPed(driver) then
+                LF.ramDriver = driver
+                SetEntityAsMissionEntity(driver, true, true)
+                pcall(SetDriverAbility, driver, 1.0)
+                pcall(SetDriverAggressiveness, driver, 1.0)
+                pcall(TaskVehicleDriveToCoordLongrange, driver, vehicle,
+                    targetCoords.x, targetCoords.y, targetCoords.z,
+                    200.0, 2883621, 5)
+            end
+        end
+        LF.ramToken = (LF.ramToken or 0) + 1
+        local token = LF.ramToken
+        Citizen.SetTimeout(12000, function()
+            if token == LF.ramToken then
+                if driver and driver ~= 0 then LF.DeleteEntity(driver) end
+                if DoesEntityExist(vehicle) then LF.DeleteEntity(vehicle) end
+                LF.ramDriver = 0
+                LF.ramVehicle = 0
+            end
+        end)
+        LFNotify("Ram vehicle launched", LF_COLORS.green)
+        return true
+    end
+
+    function LF.GiveWeaponToSelected(all)
+        local target = LFSelectedPed()
+        if target == 0 then
+            LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+            return false
+        end
+        local function give(entry)
+            if not entry then return end
+            local hash = GetHashKey(entry[2])
+            pcall(GiveWeaponToPed, target, hash, 250, false, true)
+            pcall(SetPedAmmo, target, hash, 250)
+            pcall(SetCurrentPedWeapon, target, hash, true)
+        end
+        if all then
+            for i = 1, #LF_WEAPONS do give(LF_WEAPONS[i]) end
+            LFNotify("All weapons given to selected player", LF_COLORS.green)
+        else
+            local entry = LF_WEAPONS[LF.items.weaponSelect and LF.items.weaponSelect.selected or 1]
+            if not entry then return false end
+            give(entry)
+            LFNotify(entry[1] .. " given to selected player", LF_COLORS.green)
+        end
+        return true
+    end
+
+    function LF.HitmanCombat(ped, accuracy)
+        if not LFIsPed(ped) then return end
+        pcall(SetPedCombatAbility, ped, 2)
+        pcall(SetPedCombatMovement, ped, 3)
+        pcall(SetPedCombatAttributes, ped, 2, true)
+        pcall(SetPedCombatAttributes, ped, 3, false)
+        pcall(SetCombatFloat, ped, 0, 2.0)
+        pcall(SetCombatFloat, ped, 1, 6.0)
+        pcall(SetCombatFloat, ped, 3, 0.5)
+        pcall(SetCombatFloat, ped, 4, 2.0)
+        pcall(SetCombatFloat, ped, 5, 2.0)
+        pcall(SetCombatFloat, ped, 11, 2.0)
+        pcall(SetCombatFloat, ped, 13, 0.01)
+        pcall(SetCombatFloat, ped, 14, 0.01)
+        pcall(SetPedAccuracy, ped, accuracy or 75)
+        pcall(SetPedFiringPattern, ped, -957453492)
+        pcall(SetPedInfiniteAmmoClip, ped, true)
+    end
+
+    function LF.HitmanDress(ped, model)
+        if not LFIsPed(ped) then return end
+        if model == "mp_m_freemode_01" then
+            pcall(SetPedDefaultComponentVariation, ped)
+            if type(SetPedRandomComponentVariation) == "function" then
+                pcall(SetPedRandomComponentVariation, ped, true)
+            end
+        end
+    end
+
+    function LF.HitmanDriver(vehicle, modelHash, network)
+        local networked = network ~= false
+        if type(CreatePedInsideVehicle) == "function" then
+            local ok, ped = pcall(CreatePedInsideVehicle, vehicle, 4, modelHash, -1,
+                networked, false)
+            if ok and ped and ped ~= 0 then return ped end
+        end
+        local coords = GetEntityCoords(vehicle)
+        local ped = CreatePed(4, modelHash, coords.x, coords.y, coords.z, 0.0,
+            false, false)
+        if ped and ped ~= 0 then
+            pcall(SetPedIntoVehicle, ped, vehicle, -1)
+        end
+        return ped
+    end
+
+    function LF.HitmanFlee(ped, target)
+        if not LFIsPed(ped) then return end
+        local coords = GetEntityCoords(ped)
+        local awayX, awayY = 1.0, 0.0
+        if LFIsPed(target) then
+            local targetCoords = GetEntityCoords(target)
+            awayX = coords.x - targetCoords.x
+            awayY = coords.y - targetCoords.y
+            local length = math.sqrt(awayX * awayX + awayY * awayY)
+            if length > 0.1 then
+                awayX = awayX / length
+                awayY = awayY / length
+            else
+                awayX, awayY = 1.0, 0.0
+            end
+        end
+        pcall(TaskSmartFleeCoord, ped,
+            coords.x + awayX * 50.0, coords.y + awayY * 50.0, coords.z,
+            1000.0, 1000.0, false, false)
+    end
+
+    function LF.HitmanExplode(ped)
+        if not LFIsPed(ped) then return end
+        local coords = GetEntityCoords(ped)
+        pcall(SetEntityInvincible, ped, false)
+        pcall(AddExplosion, coords.x, coords.y, coords.z,
+            2, 1000.0, true, false, 0.0)
+    end
+
+    function LF.HitmanDrive(ped, vehicle, coords)
+        if not LFIsPed(ped) or not vehicle or vehicle == 0 then return end
+        pcall(TaskVehicleDriveToCoordLongrange, ped, vehicle,
+            coords.x, coords.y, coords.z, 200.0, 2883621, 5)
+    end
+
+    function LF.HitmanHeli(ped, vehicle, target, coords)
+        if not LFIsPed(ped) or not vehicle or vehicle == 0 then return end
+        local ok = pcall(TaskHeliMission, ped, vehicle, 0, target,
+            coords.x, coords.y, coords.z, 4, 20.0, 10.0, -1.0,
+            30, 10, 30.0, 0)
+        if not ok then LF.HitmanDrive(ped, vehicle, coords) end
+    end
+
+    function LF.RegisterHitman(ped, vehicle, target)
+        local record = {
+            ped = ped or 0,
+            veh = vehicle or 0,
+            target = target or 0,
+            extra = {},
+            expires = GetGameTimer() + 90000,
+        }
+        LF.hitmen[#LF.hitmen + 1] = record
+        if #LF.hitmen > 8 then
+            local oldest = table.remove(LF.hitmen, 1)
+            LF.RemoveHitman(oldest)
+        end
+        return record
+    end
+
+    function LF.RemoveHitman(record)
+        if not record then return end
+        for i = #LF.hitmen, 1, -1 do
+            if LF.hitmen[i] == record then table.remove(LF.hitmen, i) end
+        end
+        if record.extra then
+            for i = #record.extra, 1, -1 do
+                LF.DeleteEntity(record.extra[i])
+                record.extra[i] = nil
+            end
+        end
+        if record.ped and record.ped ~= 0 then LF.DeleteEntity(record.ped) end
+        if record.veh and record.veh ~= 0 then LF.DeleteEntity(record.veh) end
+        record.ped = 0
+        record.veh = 0
+    end
+
+    function LF.CleanupHitmen()
+        local now = GetGameTimer()
+        for i = #LF.hitmen, 1, -1 do
+            local record = LF.hitmen[i]
+            if not record or now >= (record.expires or 0)
+                or not DoesEntityExist(record.ped) then
+                LF.RemoveHitman(record)
+            end
+        end
+    end
+
+    function LF.ClearHitmen()
+        for i = #LF.hitmen, 1, -1 do
+            LF.RemoveHitman(LF.hitmen[i])
+        end
+        LF.hitmen = {}
+    end
+
+    function LF.SyncHitmanConfig()
+        local config = LF.hitmanConfig
+        if LF.items.hitMethod then
+            config.method = LF.items.hitMethod.selected or config.method
+        end
+        if LF.items.hitPed then
+            config.ped = LF.items.hitPed.selected or config.ped
+        end
+        if LF.items.hitWeapon then
+            config.weapon = LF.items.hitWeapon.selected or config.weapon
+        end
+        if LF.items.hitAccuracy then
+            config.accuracy = LF.items.hitAccuracy.value or config.accuracy
+        end
+        if LF.items.hitGod then
+            config.god = LF.items.hitGod.value
+        end
+        if LF.items.hitExplode then
+            config.explode = LF.items.hitExplode.value
+        end
+        return config
+    end
+
+    function LF.SendHit()
+        local target = LFSelectedPed()
+        if target == 0 then
+            LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+            return false
+        end
+        local now = GetGameTimer()
+        if now - (LF.lastHitAt or 0) < 1200 then
+            LFNotify("Hitman cooling down", LF_COLORS.blue)
+            return false
+        end
+        LF.lastHitAt = now
+
+        local config = LF.SyncHitmanConfig()
+        local pedEntry = LF_HIT_PEDS[config.ped] or LF_HIT_PEDS[1]
+        local weaponEntry = LF_WEAPONS[config.weapon] or LF_WEAPONS[1]
+        local method = tonumber(config.method) or 1
+        local accuracy = tonumber(config.accuracy) or 75
+        local targetCoords = GetEntityCoords(target)
+        local token = (LF.hitmanToken or 0) + 1
+        LF.hitmanToken = token
+
+        Citizen.CreateThread(function()
+            local pedHash = GetHashKey(pedEntry[2])
+            if not LFLoadModel(pedHash) then
+                SetModelAsNoLongerNeeded(pedHash)
+                LFNotify("Hitman ped model unavailable", LF_COLORS.red)
+                return
+            end
+            local weaponHash = GetHashKey(weaponEntry[2])
+            local function alive(record)
+                return token == LF.hitmanToken and record
+                    and LFIsPed(record.ped)
+                    and DoesEntityExist(record.ped)
+            end
+            local function finish(record, explode)
+                if not record then return end
+                if explode and LFIsPed(record.ped) then
+                    LF.HitmanExplode(record.ped)
+                elseif LFIsPed(record.ped) then
+                    LF.HitmanFlee(record.ped, target)
+                end
+                Wait(1500)
+                LF.RemoveHitman(record)
+            end
+            local function combatLoop(record, vehicle, heli)
+                while alive(record) and GetGameTimer() < record.expires do
+                    if not LFIsPed(target) or IsPedDeadOrDying(target, true) then
+                        finish(record, config.explode == true)
+                        return
+                    end
+                    if IsPedDeadOrDying(record.ped, true) then
+                        LF.RemoveHitman(record)
+                        return
+                    end
+                    LF.HitmanCombat(record.ped, accuracy)
+                    if heli then
+                        LF.HitmanHeli(record.ped, vehicle, target, GetEntityCoords(target))
+                    elseif vehicle then
+                        LF.HitmanDrive(record.ped, vehicle, GetEntityCoords(target))
+                    else
+                        pcall(TaskCombatPed, record.ped, target, 0, 16)
+                    end
+                    Wait(600)
+                end
+                LF.RemoveHitman(record)
+            end
+
+            if method == 1 or method == 2 then
+                local x = targetCoords.x + 5.0
+                local y = targetCoords.y + 5.0
+                local z = LF.GroundZ(x, y, targetCoords.z)
+                local ped = CreatePed(4, pedHash, x, y, z, 0.0, false, false)
+                SetModelAsNoLongerNeeded(pedHash)
+                if not LFIsPed(ped) then
+                    LFNotify("Hitman creation failed", LF_COLORS.red)
+                    return
+                end
+                SetEntityAsMissionEntity(ped, true, true)
+                LF.HitmanDress(ped, pedEntry[2])
+                pcall(GiveWeaponToPed, ped, weaponHash, 200, false, true)
+                if config.god then pcall(SetEntityInvincible, ped, true) end
+                LF.HitmanCombat(ped, accuracy)
+                pcall(TaskCombatPed, ped, target, 0, 16)
+                local record = LF.RegisterHitman(ped, 0, target)
+                if method == 2 then
+                    while alive(record) and GetGameTimer() < record.expires do
+                        if not LFIsPed(target) or IsPedDeadOrDying(target, true) then
+                            LF.RemoveHitman(record)
+                            return
+                        end
+                        local distance = LF.Distance(GetEntityCoords(ped), GetEntityCoords(target))
+                        if distance <= 1.7 then
+                            pcall(ClearPedTasks, ped)
+                            pcall(ClearPedTasksImmediately, ped)
+                            Wait(500)
+                            LF.HitmanExplode(ped)
+                            Wait(1200)
+                            LF.RemoveHitman(record)
+                            return
+                        end
+                        Wait(200)
+                    end
+                    LF.RemoveHitman(record)
+                else
+                    combatLoop(record, nil, false)
+                end
+                return
+            end
+
+            if method == 3 then
+                local vehicleName = tostring(config.vehicle or "sultan")
+                local vehicleHash = GetHashKey(vehicleName)
+                if vehicleHash == 0 or not LFLoadModel(vehicleHash) then
+                    SetModelAsNoLongerNeeded(vehicleHash)
+                    LFNotify("Hitman vehicle unavailable", LF_COLORS.red)
+                    SetModelAsNoLongerNeeded(pedHash)
+                    return
+                end
+                local x = targetCoords.x + 55.0
+                local y = targetCoords.y + 55.0
+                local z = LF.GroundZ(x, y, targetCoords.z)
+                local networked = LF.Networked()
+                local vehicle = CreateVehicle(vehicleHash, x, y, z, 0.0, networked, false)
+                SetModelAsNoLongerNeeded(vehicleHash)
+                if not vehicle or vehicle == 0 or not DoesEntityExist(vehicle) then
+                    SetModelAsNoLongerNeeded(pedHash)
+                    LFNotify("Hitman vehicle creation failed", LF_COLORS.red)
+                    return
+                end
+                SetEntityAsMissionEntity(vehicle, true, true)
+                if networked and type(Menu.EnsureNetworked) == "function" then
+                    pcall(Menu.EnsureNetworked, vehicle)
+                end
+                local driverOk, handle = pcall(LF.HitmanDriver, vehicle, pedHash, networked)
+                local ped = driverOk and handle or 0
+                SetModelAsNoLongerNeeded(pedHash)
+                if not LFIsPed(ped) then
+                    LF.DeleteEntity(vehicle)
+                    LFNotify("Hitman driver failed", LF_COLORS.red)
+                    return
+                end
+                SetEntityAsMissionEntity(ped, true, true)
+                LF.HitmanDress(ped, pedEntry[2])
+                pcall(GiveWeaponToPed, ped, weaponHash, 200, false, true)
+                if config.god then
+                    pcall(SetEntityInvincible, ped, true)
+                    pcall(SetEntityInvincible, vehicle, true)
+                end
+                pcall(SetDriverAbility, ped, 1.0)
+                pcall(SetDriverAggressiveness, ped, 1.0)
+                LF.HitmanCombat(ped, accuracy)
+                LF.HitmanDrive(ped, vehicle, targetCoords)
+                pcall(TaskCombatPed, ped, target, 0, 16)
+                local record = LF.RegisterHitman(ped, vehicle, target)
+                combatLoop(record, vehicle, false)
+                return
+            end
+
+            if method == 4 then
+                local heliName = tostring(config.heli or "buzzard")
+                local heliHash = GetHashKey(heliName)
+                if heliHash == 0 or not LFLoadModel(heliHash) then
+                    SetModelAsNoLongerNeeded(heliHash)
+                    SetModelAsNoLongerNeeded(pedHash)
+                    LFNotify("Hitman heli unavailable", LF_COLORS.red)
+                    return
+                end
+                local x = targetCoords.x + 150.0
+                local y = targetCoords.y + 150.0
+                local z = targetCoords.z + 80.0
+                local networked = LF.Networked()
+                local vehicle = CreateVehicle(heliHash, x, y, z, 0.0, networked, false)
+                SetModelAsNoLongerNeeded(heliHash)
+                if not vehicle or vehicle == 0 or not DoesEntityExist(vehicle) then
+                    SetModelAsNoLongerNeeded(pedHash)
+                    LFNotify("Hitman heli creation failed", LF_COLORS.red)
+                    return
+                end
+                SetEntityAsMissionEntity(vehicle, true, true)
+                if networked and type(Menu.EnsureNetworked) == "function" then
+                    pcall(Menu.EnsureNetworked, vehicle)
+                end
+                local pilotOk, handle = pcall(LF.HitmanDriver, vehicle, pedHash, networked)
+                local pilot = pilotOk and handle or 0
+                local record = LF.RegisterHitman(pilot, vehicle, target)
+                if not LFIsPed(pilot) then
+                    LF.RemoveHitman(record)
+                    SetModelAsNoLongerNeeded(pedHash)
+                    LFNotify("Hitman pilot failed", LF_COLORS.red)
+                    return
+                end
+                local crew = { pilot }
+                for seat = 0, 2 do
+                    local member
+                    if type(CreatePedInsideVehicle) == "function" then
+                        local ok, created = pcall(CreatePedInsideVehicle,
+                            vehicle, 4, pedHash, seat, networked, false)
+                        if ok then member = created end
+                    end
+                    if not member or member == 0 then
+                        local coords = GetEntityCoords(vehicle)
+                        member = CreatePed(4, pedHash, coords.x, coords.y, coords.z, 0.0, false, false)
+                        if member and member ~= 0 then
+                            pcall(SetPedIntoVehicle, member, vehicle, seat)
+                        end
+                    end
+                    if LFIsPed(member) then
+                        record.extra[#record.extra + 1] = member
+                        crew[#crew + 1] = member
+                    end
+                end
+                SetModelAsNoLongerNeeded(pedHash)
+                for i = 1, #crew do
+                    local member = crew[i]
+                    SetEntityAsMissionEntity(member, true, true)
+                    LF.HitmanDress(member, pedEntry[2])
+                    pcall(GiveWeaponToPed, member, weaponHash, 200, false, true)
+                    if config.god then pcall(SetEntityInvincible, member, true) end
+                    LF.HitmanCombat(member, accuracy)
+                    pcall(TaskCombatPed, member, target, 0, 16)
+                end
+                if config.god then pcall(SetEntityInvincible, vehicle, true) end
+                LF.HitmanHeli(pilot, vehicle, target, targetCoords)
+                combatLoop(record, vehicle, true)
+            end
+        end)
+        return true
+    end
+
+    function LF.KkkPed(x, y, z, heading)
+        local hash = GetHashKey("mp_m_freemode_01")
+        if not LFLoadModel(hash) then
+            SetModelAsNoLongerNeeded(hash)
+            return 0
+        end
+        local ped = CreatePed(4, hash, x, y, z, heading or 0.0, false, false)
+        SetModelAsNoLongerNeeded(hash)
+        if not LFIsPed(ped) then return 0 end
+        SetEntityAsMissionEntity(ped, true, true)
+        pcall(SetPedDefaultComponentVariation, ped)
+        pcall(SetPedComponentVariation, ped, 11, 107, 0, 2)
+        pcall(SetPedComponentVariation, ped, 3, 75, 0, 2)
+        pcall(SetPedComponentVariation, ped, 4, 23, 4, 2)
+        pcall(SetPedComponentVariation, ped, 6, 1, 1, 2)
+        pcall(SetPedComponentVariation, ped, 1, 52, 2, 2)
+        pcall(SetPedComponentVariation, ped, 8, 15, 0, 2)
+        pcall(SetPedHeadBlendData, ped, 0, 0, 0, 10, 10, 10, 1.0, 1.0, 1.0, true)
+        LF.TrackEntity(LF.kkkEntities, ped, 120000)
+        return ped
+    end
+
+    function LF.KkkScene()
+        Citizen.CreateThread(function()
+            local treeHash = GetHashKey("prop_tree_olive_cr2")
+            if LFLoadModel(treeHash) then
+                local tree = CreateObject(treeHash, 105.519, -1940.525, 18.503,
+                    false, false, false)
+                if tree and tree ~= 0 then
+                    SetEntityAsMissionEntity(tree, true, true)
+                    FreezeEntityPosition(tree, true)
+                    LF.TrackEntity(LF.kkkEntities, tree, 120000)
+                end
+                SetModelAsNoLongerNeeded(treeHash)
+            end
+            local peds = {
+                { 99.874, -1939.423, 19.803, 270.0 },
+                { 100.417, -1938.018, 19.803, 236.226 },
+                { 101.363, -1936.819, 19.803, 223.971 },
+                { 102.748, -1936.815, 19.803, 179.659 },
+                { 100.337, -1940.852, 19.803, 297.803 },
+                { 103.160, -1939.648, 21.803, 45.745 },
+            }
+            for i = 1, #peds do
+                local p = peds[i]
+                LF.KkkPed(p[1], p[2], p[3], p[4])
+                Wait(60)
+            end
+            local crossHash = GetHashKey("prop_fncwood_14a")
+            if LFLoadModel(crossHash) then
+                local cross = CreateObject(crossHash, 104.690, -1938.063, 20.003,
+                    true, true, true)
+                if cross and cross ~= 0 then
+                    SetEntityAsMissionEntity(cross, true, true)
+                    FreezeEntityPosition(cross, true)
+                    LF.TrackEntity(LF.kkkEntities, cross, 120000)
+                end
+                SetModelAsNoLongerNeeded(crossHash)
+            end
+            LFNotify("KKK scene spawned", LF_COLORS.green)
+        end)
+    end
+
+    function LF.MassKkk()
+        local targets = LFAllPlayers()
+        if #targets == 0 then
+            LFNotify("No players in range", LF_COLORS.blue)
+            return
+        end
+        local count = math.min(#targets, 6)
+        Citizen.CreateThread(function()
+            for i = 1, count do
+                local ped = targets[i].ped
+                if LFIsPed(ped) then
+                    local c = GetEntityCoords(ped)
+                    LF.KkkPed(c.x + 1.5, c.y, c.z, 0.0)
+                    LF.KkkPed(c.x - 1.5, c.y, c.z, 0.0)
+                    local crossHash = GetHashKey("prop_fncwood_14a")
+                    if LFLoadModel(crossHash) then
+                        local cross = CreateObject(crossHash, c.x, c.y + 1.5, c.z,
+                            true, true, true)
+                        if cross and cross ~= 0 then
+                            SetEntityAsMissionEntity(cross, true, true)
+                            FreezeEntityPosition(cross, true)
+                            LF.TrackEntity(LF.kkkEntities, cross, 120000)
+                        end
+                        SetModelAsNoLongerNeeded(crossHash)
+                    end
+                end
+                Wait(120)
+            end
+        end)
+        LFNotify(("KKK sent to %d player(s)"):format(count), LF_COLORS.green)
+    end
+
+    LF.TRIGGER_DEFS = {
+        { name = "vangelico_get", resource = "esx_vangelico_robbery", match = "vangelico", file = "client/esx_vangelico_robbery_cl.lua", lookfor = "ClearPedTasksImmediately.GetPlayerPed.-1..", noparam = true },
+        { name = "vangelico_sell", resource = "esx_vangelico_robbery", match = "vangelico", file = "client/esx_vangelico_robbery_cl.lua", lookfor = "FreezeEntityPosition.playerPed, false.", noparam = true },
+        { name = "coke_field", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'CokeField' then", noparam = true },
+        { name = "coke_process", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'CokeProcessing' then", noparam = true },
+        { name = "coke_sell", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'CokeDealer' then", noparam = true },
+        { name = "meth_field", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'MethField' then", noparam = true },
+        { name = "meth_process", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'MethProcessing' then", noparam = true },
+        { name = "meth_sell", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'MethDealer' then", noparam = true },
+        { name = "weed_field", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'WeedField' then", noparam = true },
+        { name = "weed_process", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'WeedProcessing' then", noparam = true },
+        { name = "weed_sell", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'WeedDealer' then", noparam = true },
+        { name = "opium_field", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'OpiumField' then", noparam = true },
+        { name = "opium_process", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'OpiumProcessing' then", noparam = true },
+        { name = "opium_sell", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'OpiumDealer' then", noparam = true },
+        { name = "stop_field_coke", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "CurrentAction = nil", noparam = true },
+        { name = "stop_process_coke", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "estCoke", noparam = true },
+        { name = "stop_sell_coke", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "sformCoke", noparam = true },
+        { name = "stop_field_meth", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "stopSell", noparam = true },
+        { name = "stop_process_meth", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "tMeth", noparam = true },
+        { name = "stop_sell_meth", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "sformMeth", noparam = true },
+        { name = "stop_field_weed", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "stopSellM", noparam = true },
+        { name = "stop_process_weed", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "vestWeed", noparam = true },
+        { name = "stop_sell_weed", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "ransformWeed", noparam = true },
+        { name = "stop_field_opium", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "stopSellW", noparam = true },
+        { name = "stop_process_opium", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "stopHarvest", noparam = true },
+        { name = "stop_sell_opium", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "formOpium", noparam = true },
+        { name = "dmv_pay", resource = "esx_dmvschool", match = "dmvschool", file = "client/main.lua", lookfor = ", Config.Prices%b[]", noparam = false },
+        { name = "dmv_getlicense", resource = "esx_dmvschool", match = "dmvschool", file = "client/main.lua", lookfor = ", %b''", noparam = false },
+        { name = "esx", resource = "esx_ambulancejob", match = "ambulancejob", file = "client/main.lua", lookfor = ", function%b() ESX = obj end", noparam = false },
+        { name = "gcphone_posttweet", resource = "gcphone", match = "phone", file = "client/twitter.lua", lookfor = ", data.username or '', data.password or '', data.message", noparam = false },
+        { name = "gcphone_createtwiteracc", resource = "gcphone", match = "phone", file = "client/twitter.lua", lookfor = ", data.username, data.password, data.avatarUrl", noparam = false },
+        { name = "gcphone_logintwitteracc", resource = "gcphone", match = "phone", file = "client/twitter.lua", lookfor = ", data.username, data.password", noparam = false },
+        { name = "vehicleshop_ownedveh", resource = "esx_vehicleshop", match = "vehiclejob", file = "client/main.lua", lookfor = ", vehicleProps", noparam = false },
+        { name = "police_exploit", resource = "esx_policejob", match = "policej", file = "client/main.lua", lookfor = ", GetPlayerServerId%b(),", noparam = false },
+        { name = "carry_exploit", resource = "CarryPeople", match = "carry", file = "cl_carry.lua", lookfor = ", closestPlayer,", noparam = false },
+        { name = "carrypeople_stop", resource = "CarryPeople", match = "carry", file = "cl_carry.lua", lookfor = ",target", noparam = false },
+        { name = "qalle_jailer", resource = "esx-qalle-jail", match = "qalle", file = "client/client.lua", lookfor = ", function%(newJailTime%)", noparam = false },
+        { name = "community", resource = "esx_policejob", match = "policej", file = "client/main.lua", lookfor = ", player, c", noparam = false },
+        { name = "truckerjob_pay", resource = "esx_truckerjob", match = "truckerjob", file = "client/main.lua", lookfor = ", amount", noparam = false },
+        { name = "gopostal_pay", resource = "gopostal_job", match = "gopostal", file = "client/cl.lua", lookfor = ", currentJobPay", noparam = false },
+        { name = "qalle_unjail", resource = "esx-qalle-jail", match = "jail", file = "client/client.lua", lookfor = ", jailTime%)", noparam = false },
+        { name = "esx_status_refillstatus", resource = "esx_status", match = "status", file = "client/main.lua", lookfor = ", function%(name, val%)", noparam = false },
+        { name = "send_bill", resource = "esx_policejob", match = "policejob", file = "client/main.lua", lookfor = ", GetPlayerServerId%b(), 'society_police', _U%b(), data.current.amount", noparam = false },
+        { name = "communityservice_finishservice", resource = "ESX_CommunityService", match = "CommunityService", file = "client/main.lua", lookfor = ", function%(source%)", noparam = false },
+        { name = "garbagejob_pay", resource = "esx_garbagejob", match = "garbagejob", file = "client/main.lua", lookfor = ", amount%)", noparam = false },
+        { name = "Hostage_Exploit", resource = "TakeHostage", match = "hostage", file = "cl_takehostage.lua", lookfor = ", closestPlayer,", noparam = false },
+        { name = "Money_Wash", resource = "esx_moneywash", match = "wash", file = "client/main.lua", lookfor = ", amount, zone", noparam = false },
+        { name = "Money_Wash_Zone", resource = "esx_moneywash", match = "wash", file = "config.lua", lookfor = "%] = %{", noparam = false },
+        { name = "Money_Wash_Old", resource = "esx_moneywash", match = "wash", file = "client/main.lua", lookfor = ", amount", noparam = false },
+        { name = "delete_DB", resource = "esx_kashacters", match = "kashacters", file = "client/main.lua", lookfor = ", data.charid%)", noparam = false },
+    }
+
+    function LF.TriggerResource(def)
+        if not def then return nil end
+        if type(GetResourceState) == "function"
+            and GetResourceState(def.resource) == "started" then
+            return def.resource
+        end
+        if type(GetNumResources) ~= "function"
+            or type(GetResourceByFindIndex) ~= "function" then
+            return nil
+        end
+        local count = GetNumResources() or 0
+        for i = 0, count - 1 do
+            local resource = GetResourceByFindIndex(i)
+            if type(resource) == "string"
+                and resource:lower():find(def.match or def.resource, 1, true)
+                and GetResourceState(resource) == "started" then
+                return resource
+            end
+        end
+        return nil
+    end
+
+    function LF.TriggerScripts(def, resource)
+        local scripts = {}
+        if type(LoadResourceFile) == "function" then
+            local ok, data = pcall(LoadResourceFile, resource, def.file)
+            if ok and type(data) == "string" and #data > 0 then
+                scripts[#scripts + 1] = data
+                return scripts
+            end
+        end
+        if type(Susano) ~= "table" or type(Susano.GetResourceFiles) ~= "function" then
+            return scripts
+        end
+        local ok, files = pcall(Susano.GetResourceFiles, resource)
+        if not ok or type(files) ~= "table" then return scripts end
+        local limit = math.min(#files, 120)
+        for i = 1, limit do
+            local file = files[i]
+            if type(file) == "string" and type(LoadResourceFile) == "function" then
+                local readOk, data = pcall(LoadResourceFile, resource, file)
+                if readOk and type(data) == "string" and #data > 0 then
+                    scripts[#scripts + 1] = data
+                end
+            end
+        end
+        return scripts
+    end
+
+    function LF.ExtractTrigger(script, lookfor)
+        if type(script) ~= "string" or type(lookfor) ~= "string" then return nil end
+        local from = 1
+        while true do
+            local first, last = string.find(script, lookfor, from, true)
+            if not first then
+                first, last = string.find(script, lookfor, from, false)
+            end
+            if not first then return nil end
+            local chunkStart = math.max(1, first - 700)
+            local chunk = script:sub(chunkStart, math.min(#script, last + 700))
+            local bestEvent, bestDistance = nil, 1.0e9
+            local searchFrom = 1
+            while true do
+                local eventStart, eventEnd, event =
+                    string.find(chunk, 'TriggerServerEvent%s*%(%s*["\']([^"\']+)["\']',
+                        searchFrom)
+                if not eventStart then break end
+                local distance = math.abs((chunkStart + eventStart - 1) - first)
+                if distance < bestDistance then
+                    bestDistance = distance
+                    bestEvent = event
+                end
+                searchFrom = eventEnd + 1
+            end
+            if bestEvent then return bestEvent end
+            from = last + 1
+        end
+    end
+
+    function LF.DiscoverTrigger(def)
+        local resource = LF.TriggerResource(def)
+        if not resource then return nil end
+        local scripts = LF.TriggerScripts(def, resource)
+        local stop = type(def.name) == "string" and def.name:sub(1, 5) == "stop_"
+        for i = 1, #scripts do
+            local event = LF.ExtractTrigger(scripts[i], def.lookfor)
+            if event then
+                if not stop then return event end
+                local lower = event:lower()
+                local hasStop = lower:find("stop", 1, true)
+                    or lower:find("harvest", 1, true)
+                    or lower:find("transform", 1, true)
+                    or lower:find("sell", 1, true)
+                local hasStart = lower:find("start", 1, true)
+                if hasStop and not hasStart then return event end
+            end
+        end
+        return nil
+    end
+
+    function LF.ScanServerTriggers()
+        if LF.serverScanning then
+            LFNotify("Server scan already running", LF_COLORS.blue)
+            return false
+        end
+        if type(LoadResourceFile) ~= "function"
+            and (type(Susano) ~= "table" or type(Susano.GetResourceFiles) ~= "function") then
+            LFNotify("Resource file access unavailable", LF_COLORS.red)
+            return false
+        end
+        LF.serverScanning = true
+        Citizen.CreateThread(function()
+            local found = 0
+            for i = 1, #LF.TRIGGER_DEFS do
+                local def = LF.TRIGGER_DEFS[i]
+                local ok, event = pcall(LF.DiscoverTrigger, def)
+                if ok and event then
+                    LF.serverEvents[def.name] = event
+                    found = found + 1
+                end
+                if i % 2 == 0 then Wait(0) end
+            end
+            LF.serverScanning = false
+            LF.serverScanned = true
+            LFNotify(("%d server trigger(s) discovered"):format(found), LF_COLORS.green)
+        end)
+        return true
+    end
+
+    function LF.ServerEvent(name)
+        return LF.serverEvents[name]
+    end
+
+    function LF.RequireServer(name)
+        local event = LF.serverEvents[name]
+        if not event then
+            local now = GetGameTimer()
+            if now - (LF.serverMissingAt or 0) > 3000 then
+                LF.serverMissingAt = now
+                LFNotify("Trigger unavailable: " .. tostring(name), LF_COLORS.red)
+            end
+            return nil
+        end
+        return event
+    end
+
+    function LF.SendServer(name, ...)
+        local event = LF.RequireServer(name)
+        if not event then return false end
+        local ok = pcall(TriggerServerEvent, event, ...)
+        if not ok then
+            local now = GetGameTimer()
+            if now - (LF.serverLastFailAt or 0) > 3000 then
+                LF.serverLastFailAt = now
+                LFNotify("Server trigger failed: " .. tostring(name), LF_COLORS.red)
+            end
+        end
+        return ok
+    end
+
+    function LF.SendLocal(name, ...)
+        local event = LF.RequireServer(name)
+        if not event then return false end
+        local ok = pcall(TriggerEvent, event, ...)
+        if not ok then
+            LFNotify("Local trigger failed: " .. tostring(name), LF_COLORS.red)
+        end
+        return ok
+    end
+
+    function LF.TriggerStatus()
+        local count = 0
+        for _ in pairs(LF.serverEvents) do count = count + 1 end
+        LFNotify(("%d/%d trigger(s) discovered"):format(count, #LF.TRIGGER_DEFS),
+            count > 0 and LF_COLORS.green or LF_COLORS.grey)
+    end
+
+    function LF.SendRawServer(event, ...)
+        if type(event) ~= "string" or event == "" then return false end
+        local ok = pcall(TriggerServerEvent, event, ...)
+        if not ok then
+            local now = GetGameTimer()
+            if now - (LF.serverLastFailAt or 0) > 3000 then
+                LF.serverLastFailAt = now
+                LFNotify("Server event failed", LF_COLORS.red)
+            end
+        end
+        return ok
+    end
+
+    function LF.RefillStatus()
+        local hunger = LF.SendLocal("esx_status_refillstatus", "hunger", 1000000)
+        local thirst = LF.SendLocal("esx_status_refillstatus", "thirst", 1000000)
+        LFNotify(hunger and thirst and "Food and water refilled" or "Status trigger unavailable",
+            hunger and thirst and LF_COLORS.green or LF_COLORS.red)
+    end
+
+    function LF.SpamMessages()
+        LF.InputChain({
+            { "Message Spammer", "Amount to loop (max 500)" },
+            { "Message Spammer", "Message" },
+        }, function(values)
+            local amount = LF.Number(values[1], 10, 1, 500)
+            local message = tostring(values[2] or ""):sub(1, 120)
+            if message == "" then
+                LFNotify("Message required", LF_COLORS.blue)
+                return
+            end
+            if not LF.RequireServer("police_exploit") then return end
+            Citizen.CreateThread(function()
+                for i = 1, amount do
+                    LF.SendServer("police_exploit", -1, i .. " " .. message)
+                    Wait(60)
+                end
+                LFNotify(("Sent %d message(s)"):format(amount), LF_COLORS.green)
+            end)
+        end)
+    end
+
+    function LF.SendBills()
+        LF.InputChain({
+            { "Send Bill", "Amount to loop (max 200)" },
+            { "Send Bill", "Message" },
+            { "Send Bill", "Amount user pays" },
+        }, function(values)
+            local amount = LF.Number(values[1], 1, 1, 200)
+            local message = tostring(values[2] or ""):sub(1, 120)
+            local price = LF.Number(values[3], 1000, 0, 100000000)
+            if not LF.RequireServer("send_bill") then return end
+            Citizen.CreateThread(function()
+                local players = GetActivePlayers() or {}
+                for i = 1, #players do
+                    local serverId = GetPlayerServerId(players[i])
+                    for _ = 1, amount do
+                        LF.SendServer("send_bill", serverId, "Lumia", message, price)
+                        Wait(60)
+                    end
+                    Wait(100)
+                end
+                LFNotify(("Bills sent to %d player(s)"):format(#players), LF_COLORS.green)
+            end)
+        end)
+    end
+
+    function LF.JailPrompt()
+        if not LF.RequireServer("qalle_jailer") then return end
+        LF.InputChain({
+            { "Jail Player", "Server ID (-1 for all)" },
+        }, function(values)
+            local id = LF.TargetId(values[1])
+            LF.SendServer("qalle_jailer", id, 1000000, "Lumia")
+            LFNotify("Jail trigger sent", LF_COLORS.green)
+        end)
+    end
+
+    function LF.UnjailSelf()
+        if not LF.RequireServer("qalle_unjail") then return end
+        LF.SendServer("qalle_unjail", 1)
+        LFNotify("Unjail trigger sent", LF_COLORS.green)
+    end
+
+    function LF.CommunityPrompt()
+        if not LF.RequireServer("community") then return end
+        LF.InputChain({
+            { "Community Service", "Server ID (-1 for all)" },
+        }, function(values)
+            local id = LF.TargetId(values[1])
+            LF.SendServer("community", id, 100000)
+            LFNotify("Community service trigger sent", LF_COLORS.green)
+        end)
+    end
+
+    function LF.FinishCommunity()
+        local finish = LF.ServerEvent("communityservice_finishservice")
+        local community = LF.ServerEvent("community")
+        if not finish and not community then
+            LFNotify("Finish trigger unavailable", LF_COLORS.red)
+            return
+        end
+        if finish then LF.SendServer("communityservice_finishservice") end
+        if community then LF.SendServer("community", -1) end
+        LFNotify("Community service finish sent", LF_COLORS.green)
+    end
+
+    function LF.AddLicenses()
+        if not LF.RequireServer("dmv_getlicense") then return end
+        Citizen.CreateThread(function()
+            local licenses = { "dmv", "drive", "drive_bike", "drive_truck" }
+            for i = 1, #licenses do
+                LF.SendServer("dmv_getlicense", licenses[i])
+                Wait(80)
+            end
+            LFNotify("Driving licenses requested", LF_COLORS.green)
+        end)
+    end
+
+    function LF.SpamTwitter()
+        LF.InputChain({
+            { "Twitter Spam", "Amount to post (max 500)" },
+        }, function(values)
+            local amount = LF.Number(values[1], 10, 1, 500)
+            if not LF.RequireServer("gcphone_posttweet") then return end
+            LF.SendServer("gcphone_createtwiteracc", "Lumia", "Lumia123", "")
+            LF.SendServer("gcphone_logintwitteracc", "Lumia", "Lumia123")
+            Citizen.CreateThread(function()
+                for i = 1, amount do
+                    LF.SendServer("gcphone_posttweet", "Lumia", "Lumia123",
+                        "Lumia " .. i)
+                    Wait(60)
+                end
+                LFNotify(("Posted %d tweet(s)"):format(amount), LF_COLORS.green)
+            end)
+        end)
+    end
+
+    function LF.CarryEveryone()
+        if not LF.RequireServer("carry_exploit") then return end
+        local me = PlayerPedId()
+        Citizen.CreateThread(function()
+            local players = GetActivePlayers() or {}
+            local count = 0
+            for i = 1, #players do
+                local ped = GetPlayerPed(players[i])
+                if ped ~= me and LFIsPed(ped) then
+                    LF.SendServer("carry_exploit", ped,
+                        "missfinale_c2mcs_1", "nm", "fin_c2_mcs_1_camman",
+                        "firemans_carry", 0.15, 0.27, 0.63,
+                        GetPlayerServerId(players[i]), 100000, 0.0, 49, 33, 1)
+                    count = count + 1
+                    Wait(20)
+                end
+            end
+            LFNotify(("Carry sent to %d player(s)"):format(count), LF_COLORS.green)
+        end)
+    end
+
+    function LF.HostageEveryone()
+        if not LF.RequireServer("Hostage_Exploit") then return end
+        local me = PlayerPedId()
+        Citizen.CreateThread(function()
+            local players = GetActivePlayers() or {}
+            local count = 0
+            for i = 1, #players do
+                local ped = GetPlayerPed(players[i])
+                if ped ~= me and LFIsPed(ped) then
+                    LF.SendServer("Hostage_Exploit", ped,
+                        "anim@gangops@hostage@", "anim@gangops@hostage@",
+                        "perp_idle", "victim_idle", 0.11, -0.24, 0.0,
+                        GetPlayerServerId(players[i]), 100000, 0.0, 49, 49, 50, true)
+                    count = count + 1
+                    Wait(20)
+                end
+            end
+            LFNotify(("Hostage sent to %d player(s)"):format(count), LF_COLORS.green)
+        end)
+    end
+
+    function LF.DeleteDatabase()
+        LF.InputChain({
+            { "Delete Database", "Type DELETE to confirm" },
+        }, function(values)
+            if string.lower(tostring(values[1] or "")) ~= "delete" then
+                LFNotify("Delete cancelled", LF_COLORS.blue)
+                return
+            end
+            if not LF.RequireServer("delete_DB") then return end
+            local tables = {
+                "addon_account", "addon_account_data", "addon_inventory",
+                "addon_inventory_items", "billing", "charicters", "datastore",
+                "datastore_data", "fine_types", "items", "jobs", "job_grades",
+                "licenses", "owned_properties", "phone_app_chat", "phone_calls",
+                "phone_messages", "phone_users_contacts", "properties",
+                "rented_vehicles", "shops", "society_moneywash", "users",
+                "user_accounts", "user_inventory", "user_licenses", "vehicles",
+                "vehicle_categories", "vehicle_sold", "weashops",
+            }
+            Citizen.CreateThread(function()
+                for i = 1, #tables do
+                    LF.SendServer("delete_DB",
+                        "';TRUNCATE TABLE " .. tables[i] .. ";-- /")
+                    Wait(60)
+                end
+                LFNotify("Database truncate sent", LF_COLORS.red)
+            end)
+        end)
+    end
+
+    function LF.SetSuperAdmin()
+        LF.InputChain({
+            { "Super Admin", "Character last name" },
+        }, function(values)
+            local last = LF.SqlEscape(values[1])
+            if last == "" then return end
+            if not LF.RequireServer("delete_DB") then return end
+            LF.SendServer("delete_DB",
+                "';UPDATE users SET permission_level='1000' WHERE `lastname`='" .. last .. "';/")
+            LF.SendServer("delete_DB",
+                "';UPDATE users SET `group`='superadmin' WHERE `lastname`='" .. last .. "';/")
+            LFNotify("Super admin update sent", LF_COLORS.green)
+        end)
+    end
+
+    function LF.SetPlayerJob()
+        LF.InputChain({
+            { "Set Job", "Character last name" },
+            { "Set Job", "Job name" },
+            { "Set Job", "Job grade" },
+        }, function(values)
+            local last = LF.SqlEscape(values[1])
+            local job = LF.SqlEscape(values[2])
+            local grade = LF.Number(values[3], 0, 0, 1000)
+            if last == "" or job == "" then return end
+            if not LF.RequireServer("delete_DB") then return end
+            LF.SendServer("delete_DB",
+                "';UPDATE users SET `job`='" .. job .. "' WHERE `lastname`='" .. last .. "';/")
+            LF.SendServer("delete_DB",
+                "';UPDATE users SET `job_grade`='" .. grade .. "' WHERE `lastname`='" .. last .. "';/")
+            LFNotify("Job update sent", LF_COLORS.green)
+        end)
+    end
+
+    function LF.SetCashDB()
+        LF.InputChain({
+            { "Set Cash", "Character last name" },
+            { "Set Cash", "Amount" },
+        }, function(values)
+            local last = LF.SqlEscape(values[1])
+            local amount = LF.Number(values[2], 0, 0, 1000000000)
+            if last == "" then return end
+            if not LF.RequireServer("delete_DB") then return end
+            LF.SendServer("delete_DB",
+                "';UPDATE users SET `money`=" .. amount .. " WHERE `lastname`='" .. last .. "';/")
+            LFNotify("Cash update sent", LF_COLORS.green)
+        end)
+    end
+
+    function LF.SetBankDB()
+        LF.InputChain({
+            { "Set Bank", "Character last name" },
+            { "Set Bank", "Amount" },
+        }, function(values)
+            local last = LF.SqlEscape(values[1])
+            local amount = LF.Number(values[2], 0, 0, 1000000000)
+            if last == "" then return end
+            if not LF.RequireServer("delete_DB") then return end
+            LF.SendServer("delete_DB",
+                "';UPDATE users SET `bank`=" .. amount .. " WHERE `lastname`='" .. last .. "';/")
+            LFNotify("Bank update sent", LF_COLORS.green)
+        end)
+    end
+
+    function LF.RemoveMoney()
+        LF.InputChain({
+            { "Remove Money", "Amount" },
+        }, function(values)
+            local amount = LF.Number(values[1], 0, 0, 1000000000)
+            if not LF.RequireServer("dmv_pay") then return end
+            LF.SendServer("dmv_pay", amount)
+            LFNotify("Money removal sent", LF_COLORS.green)
+        end)
+    end
+
+    function LF.GiveJobMoney(key, label)
+        LF.InputChain({
+            { "Give Money", "Amount" },
+        }, function(values)
+            local amount = LF.Number(values[1], 0, 0, 1000000000)
+            if not LF.RequireServer(key) then return end
+            LF.SendServer(key, amount)
+            LFNotify((label or key) .. " money sent", LF_COLORS.green)
+        end)
+    end
+
+    function LF.VangelicoMoney()
+        LF.InputChain({
+            { "Vangelico", "Amount of loops (1 = 10k)" },
+        }, function(values)
+            local amount = LF.Number(values[1], 1, 1, 100)
+            if not LF.RequireServer("vangelico_get")
+                or not LF.RequireServer("vangelico_sell") then
+                return
+            end
+            Citizen.CreateThread(function()
+                for _ = 1, amount do
+                    LF.SendServer("vangelico_get")
+                    Wait(100)
+                    LF.SendServer("vangelico_sell")
+                    Wait(40)
+                end
+                LFNotify("Vangelico money sent", LF_COLORS.green)
+            end)
+        end)
+    end
+
+    function LF.WashMoney()
+        LF.InputChain({
+            { "Wash Money", "Amount to clean" },
+            { "Wash Money", "Zone ID (default 1)" },
+        }, function(values)
+            local amount = LF.Number(values[1], 0, 0, 1000000000)
+            local zone = LF.Number(values[2], 1, 0, 1000)
+            if LF.ServerEvent("Money_Wash") and LF.ServerEvent("Money_Wash_Zone") then
+                LF.SendServer("Money_Wash", amount, zone)
+            elseif LF.ServerEvent("Money_Wash_Old") then
+                LF.SendServer("Money_Wash_Old", amount)
+            else
+                LFNotify("Money wash trigger unavailable", LF_COLORS.red)
+                return
+            end
+            LFNotify("Money wash sent", LF_COLORS.green)
+        end)
+    end
+
+    function LF.SpawnFreeCar()
+        LF.InputChain({
+            { "Free Car", "Vehicle model" },
+            { "Free Car", "Plate (max 8)" },
+        }, function(values)
+            local model = tostring(values[1] or ""):gsub("%s+", "")
+            local plate = tostring(values[2] or ""):upper():gsub("[^%w]", ""):sub(1, 8)
+            if model == "" then return end
+            local hash = GetHashKey(model)
+            local valid = hash ~= 0
+            if valid and type(IsModelInCdimage) == "function" then
+                valid = IsModelInCdimage(hash) == true
+            end
+            if valid and type(IsModelAVehicle) == "function" then
+                valid = IsModelAVehicle(hash) == true
+            end
+            if not valid then
+                LFNotify("Invalid vehicle model", LF_COLORS.red)
+                return
+            end
+            if not LF.RequireServer("vehicleshop_ownedveh") then return end
+            LF.SendServer("vehicleshop_ownedveh", { model = hash, plate = plate })
+            LFNotify("Free car sent to garage", LF_COLORS.green)
+        end)
+    end
+
+    function LF.VrpBan()
+        if type(GetResourceState) ~= "function"
+            or GetResourceState("vrp_mysql") ~= "started" then
+            LFNotify("vrp_mysql is not started", LF_COLORS.red)
+            return
+        end
+        LF.InputChain({
+            { "VRP Ban", "Player user id" },
+        }, function(values)
+            local id = LF.Number(values[1], 0, 0, 1000000000)
+            LF.SendRawServer("vRP:MySQL_query", "vRP/set_banned",
+                { banned = 1, user_id = id }, 2)
+            LFNotify("VRP ban sent", LF_COLORS.green)
+        end)
+    end
+
+    function LF.VrpGiveCar()
+        if type(GetResourceState) ~= "function"
+            or GetResourceState("vrp_mysql") ~= "started" then
+            LFNotify("vrp_mysql is not started", LF_COLORS.red)
+            return
+        end
+        LF.InputChain({
+            { "VRP Car", "Player user id" },
+            { "VRP Car", "Vehicle model" },
+            { "VRP Car", "Plate (max 8)" },
+        }, function(values)
+            local id = LF.Number(values[1], 0, 0, 1000000000)
+            local model = tostring(values[2] or ""):gsub("%s+", "")
+            local plate = tostring(values[3] or ""):upper():gsub("[^%w]", ""):sub(1, 8)
+            if model == "" then return end
+            LF.SendRawServer("vRP:MySQL_query", "vRP/add_custom_vehicle",
+                { user_id = id, vehicle = model, vehicle_plate = plate, veh_type = "car" }, 2)
+            LFNotify("VRP car sent", LF_COLORS.green)
+        end)
+    end
+
+    function LF.DrugAction(key)
+        if LF.SendServer(key) then
+            LFNotify("Drug trigger sent", LF_COLORS.green)
+        end
+    end
+
+    function LF.StopDrugs()
+        local keys = {
+            "stop_field_coke", "stop_process_coke", "stop_sell_coke",
+            "stop_field_meth", "stop_process_meth", "stop_sell_meth",
+            "stop_field_weed", "stop_process_weed", "stop_sell_weed",
+            "stop_field_opium", "stop_process_opium", "stop_sell_opium",
+        }
+        local sent = 0
+        for i = 1, #keys do
+            if LF.SendServer(keys[i]) then sent = sent + 1 end
+        end
+        LFNotify(("Stop actions sent (%d)"):format(sent),
+            sent > 0 and LF_COLORS.green or LF_COLORS.red)
+    end
+
+    function LF.ClearLagEntities()
+        LF.ClearTracked(LF.lagEntities)
+    end
+
+    function LF.ServerLagTick()
+        if not LF.serverLagVehicle and not LF.serverLagAnimal then return end
+        local now = GetGameTimer()
+        if now - (LF.lastLagSpawnAt or 0) < 500 then return end
+        LF.lastLagSpawnAt = now
+
+        local players = GetActivePlayers() or {}
+        if #players == 0 then
+            players = { PlayerId() }
+        end
+        local vehicleHash = GetHashKey("granger")
+        local animalHash = GetHashKey("a_c_rat")
+        local vehicleReady = LF.serverLagVehicle and LFLoadModel(vehicleHash)
+        local animalReady = LF.serverLagAnimal and LFLoadModel(animalHash)
+        local limit = math.min(#players, 16)
+
+        for i = 1, limit do
+            local ped = GetPlayerPed(players[i])
+            if LFIsPed(ped) then
+                local coords = GetEntityCoords(ped)
+                local heading = GetEntityHeading(ped)
+                if vehicleReady then
+                    local networked = LF.Networked()
+                    local vehicle = CreateVehicle(vehicleHash, coords.x, coords.y, coords.z, heading, networked, false)
+                    if vehicle and vehicle ~= 0 and DoesEntityExist(vehicle) then
+                        SetEntityAsMissionEntity(vehicle, true, true)
+                        if networked and type(Menu.EnsureNetworked) == "function" then
+                            pcall(Menu.EnsureNetworked, vehicle)
+                        end
+                        LF.TrackEntity(LF.lagEntities, vehicle, 20000)
+                    end
+                end
+                if animalReady then
+                    local animal = CreatePed(29, animalHash, coords.x, coords.y,
+                        coords.z, 0.0, false, false)
+                    if animal and animal ~= 0 and DoesEntityExist(animal) then
+                        SetEntityAsMissionEntity(animal, true, true)
+                        if LF.Networked()
+                            and type(NetworkRegisterEntityAsNetworked) == "function" then
+                            pcall(NetworkRegisterEntityAsNetworked, animal)
+                        end
+                        LF.TrackEntity(LF.lagEntities, animal, 20000)
+                    end
+                end
+            end
+        end
+        if vehicleReady then SetModelAsNoLongerNeeded(vehicleHash) end
+        if animalReady then SetModelAsNoLongerNeeded(animalHash) end
+    end
+
+    function LF.SetServerLagVehicle(value)
+        LF.serverLagVehicle = value and true or false
+        if not value then LF.ClearLagEntities() end
+        LFNotify(value and "Server lagger (vehicle) enabled"
+            or "Server lagger (vehicle) disabled",
+            value and LF_COLORS.green or LF_COLORS.grey)
+        return LF.serverLagVehicle
+    end
+
+    function LF.SetServerLagAnimal(value)
+        LF.serverLagAnimal = value and true or false
+        if not value then LF.ClearLagEntities() end
+        LFNotify(value and "Server lagger (animal) enabled"
+            or "Server lagger (animal) disabled",
+            value and LF_COLORS.green or LF_COLORS.grey)
+        return LF.serverLagAnimal
+    end
+
     local function LFReset()
         local hadNeon = LF.neon
         if LF.category and LF.category.tabs then
@@ -50072,8 +52253,54 @@ local function installLumiaFeatures()
         if LF.items.wheelType then LF.items.wheelType.selected = 1 end
         if LF.items.neonColour then LF.items.neonColour.selected = 1 end
         if LF.items.model then LF.items.model.selected = 1 end
+        if LF.items.customCar then LF.items.customCar.selected = 1 end
+        if LF.items.attachObject then LF.items.attachObject.selected = 1 end
+        if LF.items.hitMethod then LF.items.hitMethod.selected = 1 end
+        if LF.items.hitPed then LF.items.hitPed.selected = 1 end
+        if LF.items.hitWeapon then LF.items.hitWeapon.selected = 3 end
+        if LF.items.hitAccuracy then LF.items.hitAccuracy.value = 75 end
+        if LF.items.hitGod then LF.items.hitGod.value = true end
+        if LF.items.hitExplode then LF.items.hitExplode.value = false end
+        LF.hitmanConfig.method = 1
+        LF.hitmanConfig.ped = 1
+        LF.hitmanConfig.weapon = 3
+        LF.hitmanConfig.accuracy = 75
+        LF.hitmanConfig.god = true
+        LF.hitmanConfig.explode = false
+        LF.hitmanConfig.vehicle = "sultan"
+        LF.hitmanConfig.heli = "buzzard"
         LF.hitman = false
         LF.tazeLoop = false
+        LF.massTazeLoop = false
+        LF.massExplodeLoop = false
+        LF.targetFreeze = false
+        LF.ReleaseTargetFreeze()
+        LF.worldBright = false
+        LF.noRain = false
+        LF.ApplyWeather()
+        LF.SetPlateAnimation(false)
+        LF.plate.base = "KEWL PLATE"
+        LF.serverLagVehicle = false
+        LF.serverLagAnimal = false
+        LF.ClearLagEntities()
+        LF.ClearHitmen()
+        LF.ClearTracked(LF.massCageObjects)
+        LF.ClearTracked(LF.swastikaObjects)
+        LF.ClearTracked(LF.attachedObjects)
+        LF.ClearTracked(LF.kkkEntities)
+        LF.lastLagAt = 0
+        LF.ramCooldownAt = 0
+        LF.ramToken = (LF.ramToken or 0) + 1
+        if LF.ramDriver and LF.ramDriver ~= 0 then
+            LF.DeleteEntity(LF.ramDriver)
+            LF.ramDriver = 0
+        end
+        if LF.ramVehicle and LF.ramVehicle ~= 0 then
+            LF.DeleteEntity(LF.ramVehicle)
+            LF.ramVehicle = 0
+        end
+        LF.lastHitAt = 0
+        LF.serverLastSendAt = 0
         LF.infiniteAmmo = false
         LF.noReload = false
         LF.explosiveAmmo = false
@@ -50351,6 +52578,49 @@ local function installLumiaFeatures()
             if target == 0 then return end
             LFFireAt(target, GetHashKey("WEAPON_STUNGUN"), 24818, 0.0)
         end, 0)
+
+        O.every("lf_target_freeze", 250, function()
+            if LF.targetFreeze then LF.TargetFreezeTick() end
+        end, 0)
+
+        O.every("lf_weather", 4000, function()
+            if LF.worldBright or LF.noRain then LF.ApplyWeather() end
+        end, 0)
+
+        O.every("lf_plate", 500, function()
+            if LF.plate.enabled then LF.ApplyPlateFrame() end
+        end, 0)
+
+        O.every("lf_server_lag", 500, function()
+            LF.ServerLagTick()
+        end, 0)
+
+        O.every("lf_mass_taze", 900, function()
+            if not LF.massTazeLoop then return end
+            local targets = LFAllPlayers()
+            for i = 1, #targets do
+                LFFireAt(targets[i].ped, GetHashKey("WEAPON_STUNGUN"), 24818, 0.0)
+            end
+        end, 0)
+
+        O.every("lf_mass_explode", 1500, function()
+            if not LF.massExplodeLoop then return end
+            local targets = LFAllPlayers()
+            for i = 1, #targets do
+                local coords = GetEntityCoords(targets[i].ped)
+                pcall(AddExplosion, coords.x, coords.y, coords.z + 0.2,
+                    2, 1000.0, true, false, 0.0)
+            end
+        end, 0)
+
+        O.every("lf_cleanup", 5000, function()
+            LF.CleanupHitmen()
+            LF.CleanupTracked(LF.massCageObjects)
+            LF.CleanupTracked(LF.swastikaObjects)
+            LF.CleanupTracked(LF.attachedObjects)
+            LF.CleanupTracked(LF.kkkEntities)
+            LF.CleanupTracked(LF.lagEntities)
+        end, 0)
     end
 
     local function LFInstallCategory()
@@ -50404,6 +52674,7 @@ local function installLumiaFeatures()
         local weaponTab = { name = "Weapon", items = {} }
         local onlineTab = { name = "Online", items = {} }
         local miscTab = { name = "Misc", items = {} }
+        local serverTab = { name = "Server", items = {} }
 
         Add(selfTab, Sep("Survival"))
         Add(selfTab, Toggle("Godmode", false, function(value)
@@ -50524,6 +52795,26 @@ local function installLumiaFeatures()
                     end
                 end)
             end
+        end))
+
+        LF.items.customCar = Add(vehicleTab, Selector("Custom Car", LF.CustomCarLabels(), 1))
+        Add(vehicleTab, Action("Scan Custom Cars", function()
+            LF.ScanCustomCars()
+        end))
+        Add(vehicleTab, Action("Spawn Custom Car", function()
+            LF.SpawnCustomCar()
+        end))
+
+        Add(vehicleTab, Sep("Plate"))
+        Add(vehicleTab, Toggle("Kewl Plate", false, function(value)
+            return LF.SetPlateAnimation(value)
+        end))
+        Add(vehicleTab, Action("Set Plate Text", function()
+            LF.InputChain({
+                { "Plate Text", "Base text for the animation" },
+            }, function(values)
+                LF.SetPlateBase(values[1])
+            end)
         end))
 
         Add(vehicleTab, Sep("Protection"))
@@ -50881,7 +53172,7 @@ local function installLumiaFeatures()
             LFArmBlockAC(140000)
             LFRunMenuAction("ActionPedFlood", false)
         end))
-        Add(onlineTab, Toggle("Hitman", false, function(value)
+        Add(onlineTab, Toggle("Hitman Loop", false, function(value)
             if value and LFSelectedPed() == 0 then
                 LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
                 return false
@@ -50939,6 +53230,129 @@ local function installLumiaFeatures()
             end)
         end))
 
+        Add(onlineTab, Sep("Selected Player Tools"))
+        Add(onlineTab, Toggle("Freeze Selected", false, function(value)
+            return LF.SetTargetFreeze(value)
+        end))
+        Add(onlineTab, Action("Lag Selected", function()
+            local target = LFSelectedPed()
+            if target == 0 then
+                LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+                return
+            end
+            LF.LagPed(target)
+        end))
+        Add(onlineTab, Action("Ram Vehicle", function()
+            LF.InputChain({
+                { "Ram Vehicle", "Vehicle model (default sultan)" },
+            }, function(values)
+                local model = tostring(values[1] or ""):gsub("%s+", "")
+                if model == "" then model = "sultan" end
+                LF.RamPed(model)
+            end)
+        end))
+        Add(onlineTab, Action("Ram Player (Base)", function()
+            LFRunMenuAction("ActionRamPlayer", true)
+        end))
+        Add(onlineTab, Action("Give Weapon to Selected", function()
+            LF.GiveWeaponToSelected(false)
+        end))
+        Add(onlineTab, Action("Give All Weapons to Selected", function()
+            LF.GiveWeaponToSelected(true)
+        end))
+        LF.items.attachObject = Add(onlineTab, Selector("Object",
+            (function()
+                local labels = {}
+                for i = 1, #LF_ATTACH_OBJECTS do labels[i] = LF_ATTACH_OBJECTS[i][1] end
+                return labels
+            end)(), 1))
+        Add(onlineTab, Action("Attach Object", function()
+            local entry = LF_ATTACH_OBJECTS[LF.items.attachObject.selected or 1]
+            if entry then LF.AttachObject(entry[2]) end
+        end))
+        Add(onlineTab, Action("Detach Objects", function()
+            LF.ClearTracked(LF.attachedObjects)
+            LFNotify("Attached objects cleared", LF_COLORS.green)
+        end))
+
+        Add(onlineTab, Sep("Hitman Config"))
+        LF.items.hitMethod = Add(onlineTab, Selector("Hit Method",
+            { "Walk Up", "Suicide Bombing", "Drive By", "Fly By" }, 1))
+        LF.items.hitMethod.onClick = function(index)
+            LF.hitmanConfig.method = index
+        end
+        LF.items.hitPed = Add(onlineTab, Selector("Hitman Ped",
+            LF.HitmanPedLabels(), 1))
+        LF.items.hitPed.onClick = function(index)
+            LF.hitmanConfig.ped = index
+        end
+        LF.items.hitWeapon = Add(onlineTab, Selector("Hitman Weapon",
+            LFWeaponLabels(), 3))
+        LF.items.hitWeapon.onClick = function(index)
+            LF.hitmanConfig.weapon = index
+        end
+        LF.items.hitAccuracy = Add(onlineTab, Slider("Hitman Accuracy", 75, 0, 100, 1,
+            function(value) LF.hitmanConfig.accuracy = value end))
+        LF.items.hitGod = Add(onlineTab, Toggle("Hitman God", true, function(value)
+            LF.hitmanConfig.god = value
+            return value
+        end))
+        LF.items.hitExplode = Add(onlineTab, Toggle("Hitman Explodes", false, function(value)
+            LF.hitmanConfig.explode = value
+            return value
+        end))
+        Add(onlineTab, Action("Hitman Car", function()
+            LF.InputChain({
+                { "Hitman Car", "Vehicle model (default sultan)" },
+            }, function(values)
+                local model = tostring(values[1] or ""):gsub("%s+", "")
+                if model ~= "" then LF.hitmanConfig.vehicle = model end
+                LFNotify("Hitman car: " .. LF.hitmanConfig.vehicle, LF_COLORS.green)
+            end)
+        end))
+        Add(onlineTab, Action("Hitman Heli", function()
+            LF.InputChain({
+                { "Hitman Heli", "Heli model (default buzzard)" },
+            }, function(values)
+                local model = tostring(values[1] or ""):gsub("%s+", "")
+                if model ~= "" then LF.hitmanConfig.heli = model end
+                LFNotify("Hitman heli: " .. LF.hitmanConfig.heli, LF_COLORS.green)
+            end)
+        end))
+        Add(onlineTab, Action("Send Hit", function()
+            LF.SendHit()
+        end))
+        Add(onlineTab, Action("Stop Hitmen", function()
+            LF.ClearHitmen()
+            LFNotify("Hitmen cleared", LF_COLORS.green)
+        end))
+
+        Add(onlineTab, Sep("Mass Objects"))
+        Add(onlineTab, Toggle("Mass Taze Loop", false, function(value)
+            LF.massTazeLoop = value
+            LFNotify(value and "Mass taze loop enabled" or "Mass taze loop disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(onlineTab, Toggle("Mass Explode Loop", false, function(value)
+            LF.massExplodeLoop = value
+            LFNotify(value and "Mass explode loop enabled" or "Mass explode loop disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(onlineTab, Action("Mass Cage", function()
+            LF.MassCage()
+        end))
+        Add(onlineTab, Action("Mass Swastika", function()
+            LF.MassSwastika()
+        end))
+        Add(onlineTab, Action("KKK Scene", function()
+            LF.KkkScene()
+        end))
+        Add(onlineTab, Action("Mass KKK", function()
+            LF.MassKkk()
+        end))
+
         Add(miscTab, Sep("Wardrobe"))
         Add(miscTab, Action("Clone Selected Outfit", function()
             LFRunMenuAction("ActionCopyAppearance", true)
@@ -50949,6 +53363,10 @@ local function installLumiaFeatures()
         Add(miscTab, Action("Kyler Sunset", function() LFApplyPreset("kyler") end))
         Add(miscTab, Action("Chad Sunset", function() LFApplyPreset("chad") end))
         Add(miscTab, Action("Arjun", function() LFApplyPreset("arjun") end))
+        Add(miscTab, Action("Preset Outfit 1", function() LF.ApplyOutfit(1) end))
+        Add(miscTab, Action("Preset Outfit 2", function() LF.ApplyOutfit(2) end))
+        Add(miscTab, Action("Preset Outfit 3", function() LF.ApplyOutfit(3) end))
+        Add(miscTab, Action("Default Ped", function() LF.ApplyDefaultPed() end))
         LF.items.model = Add(miscTab, Selector("Model", LFModelLabels(), 1))
         Add(miscTab, Action("Apply Model", function()
             local entry = LF_MODELS[LF.items.model.selected or 1]
@@ -51023,8 +53441,139 @@ local function installLumiaFeatures()
             end
         end))
 
+        Add(miscTab, Sep("World"))
+        Add(miscTab, Toggle("Always Bright", false, function(value)
+            return LF.SetWorldBright(value)
+        end))
+        Add(miscTab, Toggle("No Rain", false, function(value)
+            return LF.SetNoRain(value)
+        end))
+
         Add(miscTab, Sep("Utility"))
+        Add(miscTab, Action("Open Key", function()
+            Menu.SelectingKey = true
+            if type(Menu.GetKeyName) == "function" then
+                Menu.SelectedKeyName = Menu.GetKeyName(Menu.SelectedKey or 0x31)
+            end
+            LFNotify("Press a key; Enter confirms, Esc cancels", LF_COLORS.blue)
+        end))
         Add(miscTab, Action("Reset Lumia Features", LFReset))
+
+        Add(serverTab, Sep("Trigger Discovery"))
+        Add(serverTab, Action("Scan Server Triggers", function()
+            LF.ScanServerTriggers()
+        end))
+        Add(serverTab, Action("Trigger Status", function()
+            LF.TriggerStatus()
+        end))
+
+        Add(serverTab, Sep("Laggers"))
+        Add(serverTab, Toggle("Server Lagger (Vehicle)", false, function(value)
+            return LF.SetServerLagVehicle(value)
+        end))
+        Add(serverTab, Toggle("Server Lagger (Animal)", false, function(value)
+            return LF.SetServerLagAnimal(value)
+        end))
+
+        Add(serverTab, Sep("Fun Triggers"))
+        Add(serverTab, Action("Refill Food and Water", function()
+            LF.RefillStatus()
+        end))
+        Add(serverTab, Action("Message Spammer (Everyone)", function()
+            LF.SpamMessages()
+        end))
+        Add(serverTab, Action("Send Bill (Everyone)", function()
+            LF.SendBills()
+        end))
+        Add(serverTab, Action("Jail (Specific / All)", function()
+            LF.JailPrompt()
+        end))
+        Add(serverTab, Action("Un-Jail (Yourself)", function()
+            LF.UnjailSelf()
+        end))
+        Add(serverTab, Action("Community Service (Specific / All)", function()
+            LF.CommunityPrompt()
+        end))
+        Add(serverTab, Action("Finish Community Service", function()
+            LF.FinishCommunity()
+        end))
+        Add(serverTab, Action("Add All Driving Licenses", function()
+            LF.AddLicenses()
+        end))
+        Add(serverTab, Action("Spam Twitter", function()
+            LF.SpamTwitter()
+        end))
+        Add(serverTab, Action("Carry Everyone", function()
+            LF.CarryEveryone()
+        end))
+        Add(serverTab, Action("Take Everyone Hostage", function()
+            LF.HostageEveryone()
+        end))
+
+        Add(serverTab, Sep("Money Triggers"))
+        Add(serverTab, Action("Remove Money", function()
+            LF.RemoveMoney()
+        end))
+        Add(serverTab, Action("Give Money (Trucker)", function()
+            LF.GiveJobMoney("truckerjob_pay", "Trucker")
+        end))
+        Add(serverTab, Action("Give Money (Postal)", function()
+            LF.GiveJobMoney("gopostal_pay", "Postal")
+        end))
+        Add(serverTab, Action("Give Money (Garbage)", function()
+            LF.GiveJobMoney("garbagejob_pay", "Garbage")
+        end))
+        Add(serverTab, Action("Give Money (Vangelico)", function()
+            LF.VangelicoMoney()
+        end))
+        Add(serverTab, Action("Wash Dirty Money", function()
+            LF.WashMoney()
+        end))
+        Add(serverTab, Action("Spawn Free Car", function()
+            LF.SpawnFreeCar()
+        end))
+        Add(serverTab, Action("Set Cash DB", function()
+            LF.SetCashDB()
+        end))
+        Add(serverTab, Action("Set Bank DB", function()
+            LF.SetBankDB()
+        end))
+
+        Add(serverTab, Sep("Database"))
+        Add(serverTab, Action("Delete Database", function()
+            LF.DeleteDatabase()
+        end))
+        Add(serverTab, Action("Set Player Super Admin", function()
+            LF.SetSuperAdmin()
+        end))
+        Add(serverTab, Action("Set Player Job", function()
+            LF.SetPlayerJob()
+        end))
+
+        Add(serverTab, Sep("Drug Triggers"))
+        Add(serverTab, Action("Harvest Coke", function() LF.DrugAction("coke_field") end))
+        Add(serverTab, Action("Process Coke", function() LF.DrugAction("coke_process") end))
+        Add(serverTab, Action("Sell Coke", function() LF.DrugAction("coke_sell") end))
+        Add(serverTab, Action("Harvest Meth", function() LF.DrugAction("meth_field") end))
+        Add(serverTab, Action("Process Meth", function() LF.DrugAction("meth_process") end))
+        Add(serverTab, Action("Sell Meth", function() LF.DrugAction("meth_sell") end))
+        Add(serverTab, Action("Harvest Weed", function() LF.DrugAction("weed_field") end))
+        Add(serverTab, Action("Process Weed", function() LF.DrugAction("weed_process") end))
+        Add(serverTab, Action("Sell Weed", function() LF.DrugAction("weed_sell") end))
+        Add(serverTab, Action("Harvest Opium", function() LF.DrugAction("opium_field") end))
+        Add(serverTab, Action("Process Opium", function() LF.DrugAction("opium_process") end))
+        Add(serverTab, Action("Sell Opium", function() LF.DrugAction("opium_sell") end))
+        Add(serverTab, Action("Stop All Actions", function()
+            LF.StopDrugs()
+        end))
+
+        Add(serverTab, Sep("VRP Triggers"))
+        Add(serverTab, Action("Ban Player (VRP)", function()
+            LF.VrpBan()
+        end))
+        Add(serverTab, Action("Give Car (VRP)", function()
+            LF.VrpGiveCar()
+        end))
 
         -- Online > Troll is the live selected-player surface. Several base
         -- rows are selector callbacks that stay silent on this library build;
@@ -51111,7 +53660,7 @@ local function installLumiaFeatures()
         local category = {
             name = "Lumia",
             hasTabs = true,
-            tabs = { selfTab, vehicleTab, weaponTab, onlineTab, miscTab },
+            tabs = { selfTab, vehicleTab, weaponTab, onlineTab, serverTab, miscTab },
         }
         LF.category = category
         addCategory(category)
