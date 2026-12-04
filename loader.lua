@@ -536,37 +536,39 @@ do
         end]],
         [[        local _se = Menu.Colors.SelectedEdge or { r = 82, g = 82, b = 87 }
         local _sp = Menu.Colors.SelectedPlate or { r = 24, g = 24, b = 27 }
-        local _sg = Menu.Colors.SelectedGlow or { r = 247, g = 247, b = 250 }
         local _ne = Menu.Colors.Neon or _se
         local _neR, _neG, _neB = _ne.r / 255.0, _ne.g / 255.0, _ne.b / 255.0
-        local baseR = _sg.r / 255.0
-        local baseG = _sg.g / 255.0
-        local baseB = _sg.b / 255.0
 
-        -- Neon selection: three halo layers outside a 2 px neon rim,
-        -- the same black plate inside, and a 3.5 % satin sheen on the
-        -- top half. The halo is the only new light; the row geometry is
-        -- unchanged.
+        -- Neon selection: a 1 px rim around the dark plate and a bottom
+        -- underglow. The light gathers at the lower edge like the reference
+        -- row, instead of haloing the whole rectangle.
         local floatPad = 6
         local selX = x + floatPad
         local selW = width - (floatPad * 2)
         local selH = itemHeight - 8
         local selY = drawY + math.floor((itemHeight - selH) / 2)
         local selRadius = 5
+        local washH = math.max(4, math.floor(selH * 0.30))
         if Susano and Susano.DrawRectFilled then
-            Susano.DrawRectFilled(selX - 5, selY - 5, selW + 10, selH + 10, _neR, _neG, _neB, 0.06, selRadius + 5)
-            Susano.DrawRectFilled(selX - 3, selY - 3, selW + 6, selH + 6, _neR, _neG, _neB, 0.12, selRadius + 3)
-            Susano.DrawRectFilled(selX - 1, selY - 1, selW + 2, selH + 2, _neR, _neG, _neB, 0.22, selRadius + 1)
-            Susano.DrawRectFilled(selX, selY, selW, selH, _neR, _neG, _neB, 1.0, selRadius)
-            Susano.DrawRectFilled(selX + 2, selY + 2, selW - 4, selH - 4, _sp.r / 255.0, _sp.g / 255.0, _sp.b / 255.0, 1.0, math.max(1, selRadius - 2))
-            Susano.DrawRectFilled(selX + 2, selY + 2, selW - 4, math.floor((selH - 4) * 0.5), baseR, baseG, baseB, 0.035, math.max(1, selRadius - 2))
+            Susano.DrawRectFilled(selX - 2, selY - 2, selW + 4, selH + 4, _neR, _neG, _neB, 0.06, selRadius + 2)
+            Susano.DrawRectFilled(selX, selY, selW, selH, _neR, _neG, _neB, 0.90, selRadius)
+            Susano.DrawRectFilled(selX + 1, selY + 1, selW - 2, selH - 2, _sp.r / 255.0, _sp.g / 255.0, _sp.b / 255.0, 1.0, math.max(0, selRadius - 1))
+            Susano.DrawRectFilled(selX + 1, selY + selH - washH, selW - 2, washH, _neR, _neG, _neB, 0.10, math.max(0, selRadius - 1))
+            Susano.DrawRectFilled(selX + 1, selY + selH - math.floor(washH * 0.55), selW - 2, math.floor(washH * 0.55), _neR, _neG, _neB, 0.14, math.max(0, selRadius - 1))
+            Susano.DrawRectFilled(selX + 1, selY + selH - 2, selW - 2, 2, _neR, _neG, _neB, 0.85, 0)
+            Susano.DrawRectFilled(selX + 2, selY + selH, selW - 4, 2, _neR, _neG, _neB, 0.35, 0)
+            Susano.DrawRectFilled(selX + 4, selY + selH + 2, selW - 8, 3, _neR, _neG, _neB, 0.18, 0)
+            Susano.DrawRectFilled(selX + 6, selY + selH + 4, selW - 12, 4, _neR, _neG, _neB, 0.08, 0)
         else
-            Menu.DrawRoundedRect(selX - 5, selY - 5, selW + 10, selH + 10, _ne.r, _ne.g, _ne.b, 15, selRadius + 5)
-            Menu.DrawRoundedRect(selX - 3, selY - 3, selW + 6, selH + 6, _ne.r, _ne.g, _ne.b, 31, selRadius + 3)
-            Menu.DrawRoundedRect(selX - 1, selY - 1, selW + 2, selH + 2, _ne.r, _ne.g, _ne.b, 56, selRadius + 1)
-            Menu.DrawRoundedRect(selX, selY, selW, selH, _ne.r, _ne.g, _ne.b, 255, selRadius)
-            Menu.DrawRoundedRect(selX + 2, selY + 2, selW - 4, selH - 4, _sp.r, _sp.g, _sp.b, 255, math.max(1, selRadius - 2))
-            Menu.DrawRoundedRect(selX + 2, selY + 2, selW - 4, math.floor((selH - 4) * 0.5), _sg.r, _sg.g, _sg.b, 9, math.max(1, selRadius - 2))
+            Menu.DrawRoundedRect(selX - 2, selY - 2, selW + 4, selH + 4, _ne.r, _ne.g, _ne.b, 15, selRadius + 2)
+            Menu.DrawRoundedRect(selX, selY, selW, selH, _ne.r, _ne.g, _ne.b, 230, selRadius)
+            Menu.DrawRoundedRect(selX + 1, selY + 1, selW - 2, selH - 2, _sp.r, _sp.g, _sp.b, 255, math.max(0, selRadius - 1))
+            Menu.DrawRoundedRect(selX + 1, selY + selH - washH, selW - 2, washH, _ne.r, _ne.g, _ne.b, 26, math.max(0, selRadius - 1))
+            Menu.DrawRoundedRect(selX + 1, selY + selH - math.floor(washH * 0.55), selW - 2, math.floor(washH * 0.55), _ne.r, _ne.g, _ne.b, 36, math.max(0, selRadius - 1))
+            Menu.DrawRoundedRect(selX + 1, selY + selH - 2, selW - 2, 2, _ne.r, _ne.g, _ne.b, 217, 0)
+            Menu.DrawRoundedRect(selX + 2, selY + selH, selW - 4, 2, _ne.r, _ne.g, _ne.b, 89, 0)
+            Menu.DrawRoundedRect(selX + 4, selY + selH + 2, selW - 8, 3, _ne.r, _ne.g, _ne.b, 46, 0)
+            Menu.DrawRoundedRect(selX + 6, selY + selH + 4, selW - 12, 4, _ne.r, _ne.g, _ne.b, 20, 0)
         end]]
     )
 
@@ -619,37 +621,53 @@ do
                     Menu.DrawRoundedRect(selX + 1, selY + 1, selW - 2, selH - 2, math.floor(baseR * 255), math.floor(baseG * 255), math.floor(baseB * 255), 217, selRadius)
                 end]],
         [[                local _se = Menu.Colors.SelectedEdge or { r = 82, g = 82, b = 87 }
-                local _sp = Menu.Colors.SelectedPlate or { r = 24, g = 24, b = 27 }
-                local _sg = Menu.Colors.SelectedGlow or { r = 247, g = 247, b = 250 }
+                local _acc = Menu.Colors.SelectedBg or { r = 139, g = 14, b = 25 }
                 local _ne = Menu.Colors.Neon or _se
                 local _neR, _neG, _neB = _ne.r / 255.0, _ne.g / 255.0, _ne.b / 255.0
-                local baseR = _sg.r / 255.0
-                local baseG = _sg.g / 255.0
-                local baseB = _sg.b / 255.0
+                local _accR, _accG, _accB = _acc.r / 255.0, _acc.g / 255.0, _acc.b / 255.0
 
-                -- Same neon treatment as the sub-menu rows: halo first,
-                -- rim second, black plate third, satin sheen last.
+                -- The main-menu category is the solid accent plate from the
+                -- reference: a dark tint of the theme accent, a 1 px neon
+                -- outline and a soft outer glow. The sub-menu rows keep the
+                -- bottom underglow instead.
                 local floatPad = 6
                 local selX = x + floatPad
                 local selW = width - (floatPad * 2)
                 local selH = itemHeight - 8
                 local selY = drawY + math.floor((itemHeight - selH) / 2)
                 local selRadius = 5
+                local edge = 1
                 if Susano and Susano.DrawRectFilled then
-                    Susano.DrawRectFilled(selX - 5, selY - 5, selW + 10, selH + 10, _neR, _neG, _neB, 0.06, selRadius + 5)
-                    Susano.DrawRectFilled(selX - 3, selY - 3, selW + 6, selH + 6, _neR, _neG, _neB, 0.12, selRadius + 3)
-                    Susano.DrawRectFilled(selX - 1, selY - 1, selW + 2, selH + 2, _neR, _neG, _neB, 0.22, selRadius + 1)
-                    Susano.DrawRectFilled(selX, selY, selW, selH, _neR, _neG, _neB, 1.0, selRadius)
-                    Susano.DrawRectFilled(selX + 2, selY + 2, selW - 4, selH - 4, _sp.r / 255.0, _sp.g / 255.0, _sp.b / 255.0, 1.0, math.max(1, selRadius - 2))
-                    Susano.DrawRectFilled(selX + 2, selY + 2, selW - 4, math.floor((selH - 4) * 0.5), baseR, baseG, baseB, 0.035, math.max(1, selRadius - 2))
+                    Susano.DrawRectFilled(selX - 2, selY - 2, selW + 4, selH + 4, _neR, _neG, _neB, 0.06, selRadius + 2)
+                    Susano.DrawRectFilled(selX, selY, selW, selH, _neR, _neG, _neB, 0.95, selRadius)
+                    Susano.DrawRectFilled(selX + edge, selY + edge, selW - edge * 2, selH - edge * 2, _accR, _accG, _accB, 0.45, math.max(0, selRadius - edge))
                 else
-                    Menu.DrawRoundedRect(selX - 5, selY - 5, selW + 10, selH + 10, _ne.r, _ne.g, _ne.b, 15, selRadius + 5)
-                    Menu.DrawRoundedRect(selX - 3, selY - 3, selW + 6, selH + 6, _ne.r, _ne.g, _ne.b, 31, selRadius + 3)
-                    Menu.DrawRoundedRect(selX - 1, selY - 1, selW + 2, selH + 2, _ne.r, _ne.g, _ne.b, 56, selRadius + 1)
-                    Menu.DrawRoundedRect(selX, selY, selW, selH, _ne.r, _ne.g, _ne.b, 255, selRadius)
-                    Menu.DrawRoundedRect(selX + 2, selY + 2, selW - 4, selH - 4, _sp.r, _sp.g, _sp.b, 255, math.max(1, selRadius - 2))
-                    Menu.DrawRoundedRect(selX + 2, selY + 2, selW - 4, math.floor((selH - 4) * 0.5), _sg.r, _sg.g, _sg.b, 9, math.max(1, selRadius - 2))
+                    Menu.DrawRoundedRect(selX - 2, selY - 2, selW + 4, selH + 4, _ne.r, _ne.g, _ne.b, 15, selRadius + 2)
+                    Menu.DrawRoundedRect(selX, selY, selW, selH, _ne.r, _ne.g, _ne.b, 242, selRadius)
+                    Menu.DrawRoundedRect(selX + edge, selY + edge, selW - edge * 2, selH - edge * 2, _acc.r, _acc.g, _acc.b, 115, math.max(0, selRadius - edge))
                 end]]
+    )
+
+    -- Section separators: the stock 14 px label over a 1 px hairline
+    -- disappears on the black plate. Raise the label to 17 px and the rule
+    -- to 2 px so the section breaks carry the hierarchy.
+    LibraryCode = replacePlain(
+        LibraryCode,
+        [[            local textY = itemY + itemHeight / 2 - 7
+            local textSize = 14]],
+        [[            local textY = itemY + itemHeight / 2 - 9
+            local textSize = 17]]
+    )
+    LibraryCode = replacePlain(
+        LibraryCode,
+        [[            local barSpacing = 8
+            local barMaxLength = 80
+            local barHeight = 1
+            local barRadius = 0.5]],
+        [[            local barSpacing = 9
+            local barMaxLength = 80
+            local barHeight = 2
+            local barRadius = 1]]
     )
 
     LibraryCode = replaceAllPlain(LibraryCode, "0.2, 0.2, 0.2, 0.95", "0.17, 0.17, 0.18, 0.95")
@@ -2133,9 +2151,9 @@ end
 -- VANGUARD THEME PATCH
 -- ============================================
 -- The library is downloaded at runtime, so its palette is not guaranteed to
--- match this build. Noel is the default: black lacquer chrome, the banner's
--- crimson on the controls, and a neon core on the selection. White and Cyan
--- restore their reference accents; an unknown name falls back to White.
+-- match this build. White is the default: the wide white banner, black lacquer
+-- chrome, and a white neon selection. Noel is the banner-crimson theme; Cyan
+-- restores its sky accent. An unknown name falls back to White.
 --
 -- Each theme carries the accent used by its selection surfaces: the tab block,
 -- scrollbar thumb, toggle track and slider fill. Noel adds a Neon core for the
@@ -2149,6 +2167,9 @@ do
             -- was tuned for the 3:1 art and would stretch this one.
             image = "https://i.imgur.com/Cog4eIE.png",
             headerHeight = 82,
+            -- The selection core matches the left rail's thumb: the same
+            -- ice white as the accent, so the glow reads as this theme.
+            neon = { 245, 246, 250 },
         },
         Cyan = {
             r = 96, g = 198, b = 232,
@@ -2159,6 +2180,9 @@ do
             -- the card. The extra 7 px keeps the banner flush to the inset.
             headerHeight = 107,
             fit = true,
+            -- The selection core matches the left rail's thumb: the sky
+            -- accent itself, not a second colour.
+            neon = { 96, 198, 232 },
         },
         Noel = {
             -- The accent is the banner's crimson, not its gold. The art
@@ -2192,9 +2216,9 @@ do
             -- The sheen on the selected plate stays warm white; the halo
             -- and the rim use Neon.
             selectedGlow = { 245, 240, 232 },
-            -- Bright core sampled from the banner's lit edge. Three halo
-            -- layers of this colour sit outside the 2 px rim.
-            neon = { 255, 42, 51 },
+            -- The selection core is the banner crimson, the same colour as
+            -- the left rail's thumb. The selection reads as one material.
+            neon = { 139, 14, 25 },
             text = { 245, 240, 232 },
             header = { 10, 10, 12 },
             frameEdge = { 10, 10, 12 },
@@ -2367,7 +2391,7 @@ do
         tabText      = { 0.035, 0.035, 0.040, 1.0 },
     }
 
-    Menu.ApplyTheme("Noel")
+    Menu.ApplyTheme("White")
 end
 
 -- ============================================
@@ -4091,11 +4115,12 @@ function Menu.DrawTabs(category, x, startY, width, tabHeight)
         and type(neon.b) == "number" then
         neonR, neonG, neonB = neon.r / 255.0, neon.g / 255.0, neon.b / 255.0
     end
+    local activeText = (type(Menu.Colors) == "table" and Menu.Colors.TextWhite)
+        or { r = 245, g = 245, b = 245 }
 
-    -- A theme may carry an explicit block material (Noel: banner crimson
-    -- with a dark rim, a light sheen and a neon halo). Themes without one
-    -- derive the plate from SelectedBg, which keeps the moving thumb and
-    -- the active tab identical.
+    -- A theme may carry an explicit block material (Noel: banner crimson).
+    -- Themes without one derive the plate from SelectedBg, which keeps the
+    -- moving thumb and the active tab identical.
     local selectedBg = type(Menu.Colors) == "table" and Menu.Colors.SelectedBg or nil
     if type(selectedBg) == "table"
         and type(selectedBg.r) == "number"
@@ -4113,13 +4138,13 @@ function Menu.DrawTabs(category, x, startY, width, tabHeight)
     if selected < 1 then selected = 1 end
     if selected > count then selected = count end
 
-    -- Selected tab follows the reference geometry: an accent square block
-    -- that fills its cell with a small inset, not a tight capsule floating
-    -- inside the cell. The geometry is derived from the real cell width so
-    -- four-tab and five-tab categories keep the same visual weight.
+    -- Selected tab follows the reference geometry: the active cell itself is
+    -- the button, not a capsule floating inside the cell. The geometry is
+    -- derived from the real cell width so four-tab and five-tab categories
+    -- keep the same visual weight.
     local selectedCellX, selectedCellW = geom(selected)
-    local targetW = selectedCellW - math.floor(8 * scale)
-    local targetX = selectedCellX + math.floor(4 * scale)
+    local targetW = selectedCellW
+    local targetX = selectedCellX
     if targetW < 2 then
         targetW = selectedCellW
         targetX = selectedCellX
@@ -4138,40 +4163,45 @@ function Menu.DrawTabs(category, x, startY, width, tabHeight)
     if math.abs(Menu.TabSelectorX - targetX) < 0.5 then Menu.TabSelectorX = targetX end
     if math.abs(Menu.TabSelectorWidth - targetW) < 0.5 then Menu.TabSelectorWidth = targetW end
 
-    -- Square accent block with a neon halo behind it. The block itself
-    -- stays a flat rectangle; the halo is the only glow.
-    local insetY = math.floor(6 * scale)
+    -- The active tab is a full-cell neon button: the cell itself takes the
+    -- accent tint, a 1 px neon rim and a bottom underglow. No floating block,
+    -- no top gloss. The tween keeps the light on the selected cell.
+    local insetY = 0
     local ph = tabHeight - insetY * 2
     local pw = Menu.TabSelectorWidth
     local px = Menu.TabSelectorX
     local py = startY + insetY
-    -- Keep the square block inside the strip even during the width tween.
+    -- Keep the cell inside the strip even during the width tween.
     if px < x then px = x end
     if px + pw > x + stripW then pw = x + stripW - px end
     if pw > 2 and ph > 2 then
-        -- Square corners: a rounded capsule clipped on the last tab and
-        -- read as a floating pill. The tab is a rectangular block.
         local pr = 0
         local edge = math.max(1, math.floor(1 * scale))
-
+        local bottomLine = math.max(2, math.floor(2 * scale))
+        local lowStart = math.floor((ph - edge * 2) * 0.55)
+        local lowH = ph - edge * 2 - lowStart
         if neonR + neonG + neonB > 0.0 then
-            fill(px - 4 * scale, py - 4 * scale, pw + 8 * scale, ph + 8 * scale,
-                neonR, neonG, neonB, 0.06, pr)
             fill(px - 2 * scale, py - 2 * scale, pw + 4 * scale, ph + 4 * scale,
-                neonR, neonG, neonB, 0.12, pr)
+                neonR, neonG, neonB, 0.05, pr)
             fill(px - 1 * scale, py - 1 * scale, pw + 2 * scale, ph + 2 * scale,
-                neonR, neonG, neonB, 0.24, pr)
+                neonR, neonG, neonB, 0.10, pr)
         end
-        fill(px + 1 * scale, py + 2 * scale, pw, ph, 0.0, 0.0, 0.0, 0.16, pr)
-        fill(px, py, pw, ph,
-            pillEdge[1], pillEdge[2], pillEdge[3], 1.0, pr)
+        fill(px, py, pw, ph, neonR, neonG, neonB, 0.85, pr)
         fill(px + edge, py + edge, pw - edge * 2, ph - edge * 2,
-            tabPill[1], tabPill[2], tabPill[3], 1.0, 0)
-        if tabPillHi and pw > edge * 2 + 2 and ph > edge * 2 + 2 then
-            fill(px + edge + 1, py + edge, pw - edge * 2 - 2,
-                math.max(1, math.floor(1 * scale)),
-                tabPillHi[1], tabPillHi[2], tabPillHi[3], 0.70, 0)
-        end
+            tabPill[1], tabPill[2], tabPill[3], 0.34, pr)
+        fill(px + edge, py + edge + lowStart, pw - edge * 2, lowH,
+            tabPill[1], tabPill[2], tabPill[3], 0.20, pr)
+        fill(px + edge, py + ph - edge - bottomLine, pw - edge * 2, bottomLine,
+            neonR, neonG, neonB, 0.85, pr)
+        fill(px + edge + 2 * scale, py + ph - edge - bottomLine - 3 * scale,
+            pw - edge * 2 - 4 * scale, 3 * scale,
+            neonR, neonG, neonB, 0.12, pr)
+        fill(px + 2 * scale, py + ph, pw - 4 * scale, 2 * scale,
+            neonR, neonG, neonB, 0.30, pr)
+        fill(px + 4 * scale, py + ph + 2 * scale, pw - 8 * scale, 2 * scale,
+            neonR, neonG, neonB, 0.16, pr)
+        fill(px + 6 * scale, py + ph + 4 * scale, pw - 12 * scale, 3 * scale,
+            neonR, neonG, neonB, 0.08, pr)
     end
 
     for i, tab in ipairs(category.tabs) do
@@ -4179,7 +4209,7 @@ function Menu.DrawTabs(category, x, startY, width, tabHeight)
         local isSelected = (i == selected)
         local cr, cg, cb
         if isSelected then
-            cr, cg, cb = tabText[1], tabText[2], tabText[3]
+            cr, cg, cb = activeText.r / 255.0, activeText.g / 255.0, activeText.b / 255.0
         else
             cr, cg, cb = idleText[1], idleText[2], idleText[3]
         end
@@ -4224,6 +4254,7 @@ if type(originalDrawCategories) == "function" then
             local scaledPos = Menu.GetScaledPosition()
             local x = scaledPos.x
             local startY = scaledPos.y + scaledPos.headerHeight + (scaledPos.headerSpacing or 0)
+                + (scaledPos.mainMenuHeight or 0) + (scaledPos.mainMenuSpacing or 0)
             local width = scaledPos.width
             local itemHeight = scaledPos.itemHeight
             local scale = Menu.Scale or 1.0
@@ -4290,26 +4321,19 @@ if type(originalDrawCategories) == "function" then
                         local plateY = Menu.CategorySelectorY + math.floor((itemHeight - plateH) * 0.5)
                         local plateR = math.floor(5 * scale)
                         local _se = Menu.Colors.SelectedEdge or { r = 82, g = 82, b = 87 }
-                        local _sp = Menu.Colors.SelectedPlate or { r = 24, g = 24, b = 27 }
-                        local _sg = Menu.Colors.SelectedGlow or { r = 247, g = 247, b = 250 }
+                        local _acc = Menu.Colors.SelectedBg or { r = 139, g = 14, b = 25 }
                         local _ne = Menu.Colors.Neon or _se
                         local _neR, _neG, _neB = _ne.r / 255.0, _ne.g / 255.0, _ne.b / 255.0
-                        local halo = math.floor(5 * scale)
-                        local haloIn = math.floor(3 * scale)
-                        local haloCore = math.floor(1 * scale)
+                        local _accR, _accG, _accB = _acc.r / 255.0, _acc.g / 255.0, _acc.b / 255.0
+                        local glow = math.floor(2 * scale)
+                        local edge = math.max(1, math.floor(1 * scale))
                         if plateW > 4 and plateH > 4 then
-                            fill(plateX - halo, plateY - halo, plateW + halo * 2, plateH + halo * 2,
-                                _neR, _neG, _neB, 0.06, plateR + halo)
-                            fill(plateX - haloIn, plateY - haloIn, plateW + haloIn * 2, plateH + haloIn * 2,
-                                _neR, _neG, _neB, 0.12, plateR + haloIn)
-                            fill(plateX - haloCore, plateY - haloCore, plateW + haloCore * 2, plateH + haloCore * 2,
-                                _neR, _neG, _neB, 0.22, plateR + haloCore)
+                            fill(plateX - glow, plateY - glow, plateW + glow * 2, plateH + glow * 2,
+                                _neR, _neG, _neB, 0.06, plateR + glow)
                             fill(plateX, plateY, plateW, plateH,
-                                _neR, _neG, _neB, 1.0, plateR)
-                            fill(plateX + 2, plateY + 2, plateW - 4, plateH - 4,
-                                _sp.r / 255.0, _sp.g / 255.0, _sp.b / 255.0, 1.0, math.max(1, plateR - 2))
-                            fill(plateX + 2, plateY + 2, plateW - 4, math.floor((plateH - 4) * 0.5),
-                                _sg.r / 255.0, _sg.g / 255.0, _sg.b / 255.0, 0.035, math.max(1, plateR - 2))
+                                _neR, _neG, _neB, 0.95, plateR)
+                            fill(plateX + edge, plateY + edge, plateW - edge * 2, plateH - edge * 2,
+                                _accR, _accG, _accB, 0.45, math.max(0, plateR - edge))
                         end
                     end
 
@@ -4341,9 +4365,15 @@ if type(originalDrawCategories) == "function" then
                         local ring = math.max(2, math.floor(2 * scale))
                         local inner = math.max(3, iconSize - ring * 2)
                         local _pi = Menu.Colors.Plate or { r = 18, g = 18, b = 20 }
-                        local _sp = Menu.Colors.SelectedPlate or { r = 24, g = 24, b = 27 }
+                        local _acc = Menu.Colors.SelectedBg or { r = 139, g = 14, b = 25 }
                         local bgR, bgG, bgB = _pi.r / 255.0, _pi.g / 255.0, _pi.b / 255.0
-                        if isSelected then bgR, bgG, bgB = _sp.r / 255.0, _sp.g / 255.0, _sp.b / 255.0 end
+                        if isSelected then
+                            -- The lens sits on the solid category plate: the
+                            -- same 45 % accent tint over the row plate.
+                            bgR = (_acc.r / 255.0) * 0.45 + (_pi.r / 255.0) * 0.55
+                            bgG = (_acc.g / 255.0) * 0.45 + (_pi.g / 255.0) * 0.55
+                            bgB = (_acc.b / 255.0) * 0.45 + (_pi.b / 255.0) * 0.55
+                        end
                         fill(iconX, iconY, iconSize, iconSize, textR, textG, textB, 1.0, iconSize / 2)
                         fill(iconX + ring, iconY + ring, inner, inner, bgR, bgG, bgB, 1.0, inner / 2)
 
@@ -7894,7 +7924,12 @@ function Menu.DrawPlayerInfoPanel()
     else
         local totalCats = #Menu.Categories - 1
         local visCats = math.min(Menu.ItemsPerPage, totalCats)
-        menuTotalH = sp.headerHeight + (sp.headerSpacing or 0) + (visCats * sp.itemHeight) + sp.footerSpacing + sp.footerHeight
+        -- The main menu reserves the tab-strip band between the banner and
+        -- the category list. The band is empty here and filled by the tabs
+        -- as soon as a category opens.
+        menuTotalH = sp.headerHeight + (sp.headerSpacing or 0)
+            + sp.mainMenuHeight + sp.mainMenuSpacing
+            + (visCats * sp.itemHeight) + sp.footerSpacing + sp.footerHeight
     end
 
     -- Panel position: right of menu, same Y, same height
@@ -51471,8 +51506,8 @@ local function installLumiaFeatures()
     end
 
     function LF.SetTargetFreeze(value)
-        LF.targetFreeze = value and true or false
         if value then
+            LF.targetFreeze = true
             if LFSelectedPed() == 0 then
                 LF.targetFreeze = false
                 LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
@@ -51480,11 +51515,20 @@ local function installLumiaFeatures()
             end
             LF.TargetFreezeTick()
             LFNotify("Selected player frozen", LF_COLORS.green)
-        else
-            LF.ReleaseTargetFreeze()
+            return LF.targetFreeze
+        end
+        -- The target-reset pass runs on every selection change. Turning off
+        -- a freeze that never held an entity must be a silent no-op, or the
+        -- menu announces an unfreeze when nothing was frozen.
+        local held = LF.targetFreezePed ~= 0
+            or LF.targetFreezeVehicle ~= 0
+            or LF.targetFreezePlayer ~= 0
+        LF.targetFreeze = false
+        LF.ReleaseTargetFreeze()
+        if held then
             LFNotify("Selected player unfrozen", LF_COLORS.grey)
         end
-        return LF.targetFreeze
+        return false
     end
 
     function LF.LagPed(ped)
