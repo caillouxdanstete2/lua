@@ -222,23 +222,69 @@ do
     else
         Menu.DrawRoundedRect(x, footerY, footerWidth, footerHeight, 0, 0, 0, 255, footerRounding)
     end]],
-        [[    local _fr = Menu.Colors.FooterBlack or { r = 10, g = 10, b = 12 }
-    local _fe = Menu.Colors.FrameEdge or { r = 46, g = 46, b = 48 }
+        [[    -- The footer is a plain red band, not a second framed card.
+    -- One fill, no gold contour: the list frame above it is the only
+    -- chrome line at the bottom of the panel.
+    local _fr = Menu.Colors.FooterBlack or { r = 10, g = 10, b = 12 }
     if Susano and Susano.DrawRectFilled then
         Susano.DrawRectFilled(x, footerY, footerWidth, footerHeight,
-            _fe.r / 255.0, _fe.g / 255.0, _fe.b / 255.0, 0.99,
-            footerRounding)
-        Susano.DrawRectFilled(x + 1, footerY + 1, footerWidth - 2, footerHeight - 2,
-            _fr.r / 255.0, _fr.g / 255.0, _fr.b / 255.0, 0.99,
+            _fr.r / 255.0, _fr.g / 255.0, _fr.b / 255.0, 1.0,
             footerRounding)
     else
         Menu.DrawRoundedRect(x, footerY, footerWidth, footerHeight,
-            _fe.r, _fe.g, _fe.b, 252, footerRounding)
-        Menu.DrawRoundedRect(x + 1, footerY + 1, footerWidth - 2, footerHeight - 2,
-            _fr.r, _fr.g, _fr.b, 252, footerRounding)
+            _fr.r, _fr.g, _fr.b, 255, footerRounding)
     end]]
     )
     LibraryCode = footerCode
+end
+
+-- ============================================
+-- PATCH: input modal
+-- ============================================
+-- The search box is a full modal, so it cannot keep the stock grey dialog
+-- next to a red menu. Same two-layer chrome as the panel: gold rim, plate
+-- body, off-red input well, cream subtitle.
+do
+    LibraryCode = replacePlain(
+        LibraryCode,
+        [[    if Susano and Susano.DrawRectFilled then
+        Susano.DrawRectFilled(x, y, width, height, 0.08, 0.08, 0.08, 1.0, 6)
+    else
+        Menu.DrawRect(x, y, width, height, 20, 20, 20, 255)
+    end]],
+        [[    local _iwBg = Menu.Colors.BackgroundDark or { r = 20, g = 20, b = 20 }
+    local _iwEdge = Menu.Colors.FrameEdge or { r = 46, g = 46, b = 48 }
+    if Susano and Susano.DrawRectFilled then
+        Susano.DrawRectFilled(x, y, width, height, _iwEdge.r / 255.0, _iwEdge.g / 255.0, _iwEdge.b / 255.0, 1.0, 6)
+        Susano.DrawRectFilled(x + 1, y + 1, width - 2, height - 2, _iwBg.r / 255.0, _iwBg.g / 255.0, _iwBg.b / 255.0, 1.0, 5)
+    else
+        Menu.DrawRoundedRect(x, y, width, height, _iwEdge.r, _iwEdge.g, _iwEdge.b, 255, 6)
+        Menu.DrawRoundedRect(x + 1, y + 1, width - 2, height - 2, _iwBg.r, _iwBg.g, _iwBg.b, 255, 5)
+    end]]
+    )
+    LibraryCode = replacePlain(
+        LibraryCode,
+        "    Menu.DrawText(x + 20, y + 45, subText, 14, 0.7, 0.7, 0.7, 1.0)",
+        "    Menu.DrawText(x + 20, y + 45, subText, 14, Menu.Colors.TextWhite.r / 255.0, Menu.Colors.TextWhite.g / 255.0, Menu.Colors.TextWhite.b / 255.0, 0.72)"
+    )
+    LibraryCode = replacePlain(
+        LibraryCode,
+        [[    if Susano and Susano.DrawRectFilled then
+        Susano.DrawRectFilled(boxX - 1, boxY - 1, boxW + 2, boxH + 2, 1.0, 1.0, 1.0, 0.8, 4)
+        Susano.DrawRectFilled(boxX, boxY, boxW, boxH, 0.15, 0.15, 0.15, 1.0, 4)
+    else
+        Menu.DrawRect(boxX, boxY, boxW, boxH, 40, 40, 40, 255)
+    end]],
+        [[    local _iwFe = Menu.Colors.FrameEdge or { r = 46, g = 46, b = 48 }
+    local _iwTo = Menu.Colors.TrackOff or { r = 43, g = 43, b = 46 }
+    if Susano and Susano.DrawRectFilled then
+        Susano.DrawRectFilled(boxX - 1, boxY - 1, boxW + 2, boxH + 2, _iwFe.r / 255.0, _iwFe.g / 255.0, _iwFe.b / 255.0, 1.0, 4)
+        Susano.DrawRectFilled(boxX, boxY, boxW, boxH, _iwTo.r / 255.0, _iwTo.g / 255.0, _iwTo.b / 255.0, 1.0, 4)
+    else
+        Menu.DrawRoundedRect(boxX - 1, boxY - 1, boxW + 2, boxH + 2, _iwFe.r, _iwFe.g, _iwFe.b, 255, 4)
+        Menu.DrawRoundedRect(boxX, boxY, boxW, boxH, _iwTo.r, _iwTo.g, _iwTo.b, 255, 4)
+    end]]
+    )
 end
 
 -- ============================================
@@ -379,7 +425,7 @@ do
             .. "    local borderR, borderG, borderB = 0.216, 0.216, 0.216",
         "    local _bg = Menu.Colors.BackgroundDark or { r = 10, g = 10, b = 12 }\n"
             .. "    local bgR, bgG, bgB = _bg.r / 255.0, _bg.g / 255.0, _bg.b / 255.0\n"
-            .. "    local bgAlpha = 0.995\n"
+            .. "    local bgAlpha = 1.0\n"
             .. "    local menuRadius = 6\n"
             .. "    local _fe = Menu.Colors.FrameEdge or { r = 46, g = 46, b = 48 }\n"
             .. "    local borderR, borderG, borderB = _fe.r / 255.0, _fe.g / 255.0, _fe.b / 255.0"
@@ -399,8 +445,8 @@ do
             .. "        Susano.DrawRectFilled(scrollbarX + 1, barY + 1, scrollbarWidth - 2, barH - 2, 0.05, 0.05, 0.05, 0.92, barRadius)",
         "        local _se = Menu.Colors.ScrollEdge or { r = 46, g = 46, b = 48 }\n"
             .. "        local _st = Menu.Colors.ScrollTrack or { r = 11, g = 11, b = 12 }\n"
-            .. "        Susano.DrawRectFilled(scrollbarX, barY, scrollbarWidth, barH, _se.r / 255.0, _se.g / 255.0, _se.b / 255.0, 0.85, barRadius)\n"
-            .. "        Susano.DrawRectFilled(scrollbarX + 1, barY + 1, scrollbarWidth - 2, barH - 2, _st.r / 255.0, _st.g / 255.0, _st.b / 255.0, 0.92, barRadius)"
+            .. "        Susano.DrawRectFilled(scrollbarX, barY, scrollbarWidth, barH, _se.r / 255.0, _se.g / 255.0, _se.b / 255.0, 1.0, barRadius)\n"
+            .. "        Susano.DrawRectFilled(scrollbarX + 1, barY + 1, scrollbarWidth - 2, barH - 2, _st.r / 255.0, _st.g / 255.0, _st.b / 255.0, 1.0, barRadius)"
     )
     -- Same palette on the helper-only fallback (no Susano frame).
     LibraryCode = replacePlain(
@@ -409,17 +455,34 @@ do
             .. "        Menu.DrawRoundedRect(scrollbarX + 1, barY + 1, scrollbarWidth - 2, barH - 2, 13, 13, 13, 235, barRadius)",
         "        local _se = Menu.Colors.ScrollEdge or { r = 46, g = 46, b = 48 }\n"
             .. "        local _st = Menu.Colors.ScrollTrack or { r = 11, g = 11, b = 12 }\n"
-            .. "        Menu.DrawRoundedRect(scrollbarX, barY, scrollbarWidth, barH, _se.r, _se.g, _se.b, 217, barRadius)\n"
-            .. "        Menu.DrawRoundedRect(scrollbarX + 1, barY + 1, scrollbarWidth - 2, barH - 2, _st.r, _st.g, _st.b, 235, barRadius)"
+            .. "        Menu.DrawRoundedRect(scrollbarX, barY, scrollbarWidth, barH, _se.r, _se.g, _se.b, 255, barRadius)\n"
+            .. "        Menu.DrawRoundedRect(scrollbarX + 1, barY + 1, scrollbarWidth - 2, barH - 2, _st.r, _st.g, _st.b, 255, barRadius)"
     )
-    -- The arrow glyphs are white textures. Tint them with the scroll rim so
-    -- they read on a cream Noel track and stay neutral on the dark themes.
+    -- The thumb carries the gold; the halo around it is dropped to a whisper
+    -- so the rail reads as a quiet red capsule instead of a glowing pill.
+    LibraryCode = replacePlain(
+        LibraryCode,
+        "            bgR * 0.5, bgG * 0.5, bgB * 0.5, 0.20,\n            thumbRadius + 4)",
+        "            bgR * 0.5, bgG * 0.5, bgB * 0.5, 0.10,\n            thumbRadius + 4)"
+    )
+    LibraryCode = replacePlain(
+        LibraryCode,
+        "            bgR * 0.6, bgG * 0.6, bgB * 0.6, 0.35,\n            thumbRadius + 2)",
+        "            bgR * 0.6, bgG * 0.6, bgB * 0.6, 0.16,\n            thumbRadius + 2)"
+    )
+    -- The arrow glyphs are white textures. Tint them with the scroll arrow
+    -- colour so they read on the red Noel rail and stay neutral on the dark
+    -- themes.
     LibraryCode = replaceAllPlain(
         LibraryCode,
         "iconSz, iconSz, 1, 1, 1, 0.75, 0)",
-        "iconSz, iconSz, (Menu.Colors.ScrollEdge and Menu.Colors.ScrollEdge.r / 255.0) or 0.18, "
-            .. "(Menu.Colors.ScrollEdge and Menu.Colors.ScrollEdge.g / 255.0) or 0.18, "
-            .. "(Menu.Colors.ScrollEdge and Menu.Colors.ScrollEdge.b / 255.0) or 0.19, 0.9, 0)"
+        -- The arrow glyphs are white textures. On the red rail they take the
+        -- warm highlight, not the bronze rim, so they stay legible. Themes
+        -- without a dedicated arrow colour fall back to the rim, then to the
+        -- old neutral tint.
+        "iconSz, iconSz, (Menu.Colors.ScrollArrow and Menu.Colors.ScrollArrow.r / 255.0) or (Menu.Colors.ScrollEdge and Menu.Colors.ScrollEdge.r / 255.0) or 0.18, "
+            .. "(Menu.Colors.ScrollArrow and Menu.Colors.ScrollArrow.g / 255.0) or (Menu.Colors.ScrollEdge and Menu.Colors.ScrollEdge.g / 255.0) or 0.18, "
+            .. "(Menu.Colors.ScrollArrow and Menu.Colors.ScrollArrow.b / 255.0) or (Menu.Colors.ScrollEdge and Menu.Colors.ScrollEdge.b / 255.0) or 0.19, 0.9, 0)"
     )
 
     -- Row plate behind every actionable row. The selected plate is drawn on
@@ -477,7 +540,8 @@ do
         local baseG = _sg.g / 255.0
         local baseB = _sg.b / 255.0
 
-        -- Thin theme rim, deep plate inside, soft glow behind it.
+        -- A single gold hairline around the row, same red inside, and a
+        -- 3 % satin sheen on the top half. No bloom: the rim does the work.
         local floatPad = 6
         local selX = x + floatPad
         local selW = width - (floatPad * 2)
@@ -485,14 +549,12 @@ do
         local selY = drawY + math.floor((itemHeight - selH) / 2)
         local selRadius = 5
         if Susano and Susano.DrawRectFilled then
-            Susano.DrawRectFilled(selX - 8, selY - 5, selW + 16, selH + 10, baseR, baseG, baseB, 0.035 * (Menu.Glow or 1), selRadius + 7)
-            Susano.DrawRectFilled(selX - 4, selY - 2, selW + 8, selH + 4, baseR, baseG, baseB, 0.050 * (Menu.Glow or 1), selRadius + 3)
             Susano.DrawRectFilled(selX, selY, selW, selH, _se.r / 255.0, _se.g / 255.0, _se.b / 255.0, 1.0, selRadius)
-            Susano.DrawRectFilled(selX + 1, selY + 1, selW - 2, selH - 2, _sp.r / 255.0, _sp.g / 255.0, _sp.b / 255.0, 1.0, selRadius - 1)
-            Susano.DrawRectFilled(selX + 1, selY + 1, selW - 2, math.floor(selH * 0.5), baseR, baseG, baseB, 0.05, selRadius - 1)
+            Susano.DrawRectFilled(selX + 2, selY + 2, selW - 4, selH - 4, _sp.r / 255.0, _sp.g / 255.0, _sp.b / 255.0, 1.0, math.max(1, selRadius - 2))
+            Susano.DrawRectFilled(selX + 2, selY + 2, selW - 4, math.floor((selH - 4) * 0.5), baseR, baseG, baseB, 0.035, math.max(1, selRadius - 2))
         else
             Menu.DrawRoundedRect(selX, selY, selW, selH, _se.r, _se.g, _se.b, 255, selRadius)
-            Menu.DrawRoundedRect(selX + 1, selY + 1, selW - 2, selH - 2, _sp.r, _sp.g, _sp.b, 255, selRadius - 1)
+            Menu.DrawRoundedRect(selX + 2, selY + 2, selW - 4, selH - 4, _sp.r, _sp.g, _sp.b, 255, math.max(1, selRadius - 2))
         end]]
     )
 
@@ -558,14 +620,12 @@ do
                 local selY = drawY + math.floor((itemHeight - selH) / 2)
                 local selRadius = 5
                 if Susano and Susano.DrawRectFilled then
-                    Susano.DrawRectFilled(selX - 8, selY - 5, selW + 16, selH + 10, baseR, baseG, baseB, 0.035 * (Menu.Glow or 1), selRadius + 7)
-                    Susano.DrawRectFilled(selX - 4, selY - 2, selW + 8, selH + 4, baseR, baseG, baseB, 0.050 * (Menu.Glow or 1), selRadius + 3)
                     Susano.DrawRectFilled(selX, selY, selW, selH, _se.r / 255.0, _se.g / 255.0, _se.b / 255.0, 1.0, selRadius)
-                    Susano.DrawRectFilled(selX + 1, selY + 1, selW - 2, selH - 2, _sp.r / 255.0, _sp.g / 255.0, _sp.b / 255.0, 1.0, selRadius - 1)
-                    Susano.DrawRectFilled(selX + 1, selY + 1, selW - 2, math.floor(selH * 0.5), baseR, baseG, baseB, 0.05, selRadius - 1)
+                    Susano.DrawRectFilled(selX + 2, selY + 2, selW - 4, selH - 4, _sp.r / 255.0, _sp.g / 255.0, _sp.b / 255.0, 1.0, math.max(1, selRadius - 2))
+                    Susano.DrawRectFilled(selX + 2, selY + 2, selW - 4, math.floor((selH - 4) * 0.5), baseR, baseG, baseB, 0.035, math.max(1, selRadius - 2))
                 else
                     Menu.DrawRoundedRect(selX, selY, selW, selH, _se.r, _se.g, _se.b, 255, selRadius)
-                    Menu.DrawRoundedRect(selX + 1, selY + 1, selW - 2, selH - 2, _sp.r, _sp.g, _sp.b, 255, selRadius - 1)
+                    Menu.DrawRoundedRect(selX + 2, selY + 2, selW - 4, selH - 4, _sp.r, _sp.g, _sp.b, 255, math.max(1, selRadius - 2))
                 end]]
     )
 
@@ -862,6 +922,24 @@ do
         [[        local circleSize = toggleHeight - 4
         local circleY = toggleY + 2
         local circleX = toggleX + 2 + (toggleWidth - circleSize - 4) * _toggleP]]
+    )
+
+    -- 6b-2. Slider rails: the stock grey track is off-palette on the red
+    --       theme. Use the same off-red as the toggle track, at the same
+    --       weight, so every control reads as part of the panel.
+    LibraryCode = replaceAllPlain(
+        LibraryCode,
+        "0.12, 0.12, 0.12, 0.7, 3.0)",
+        "((Menu.Colors.TrackOff and Menu.Colors.TrackOff.r / 255.0) or 0.12), "
+            .. "((Menu.Colors.TrackOff and Menu.Colors.TrackOff.g / 255.0) or 0.12), "
+            .. "((Menu.Colors.TrackOff and Menu.Colors.TrackOff.b / 255.0) or 0.12), 0.9, 3.0)"
+    )
+    LibraryCode = replaceAllPlain(
+        LibraryCode,
+        "31, 31, 31, 180, 3.0)",
+        "((Menu.Colors.TrackOff and Menu.Colors.TrackOff.r) or 31), "
+            .. "((Menu.Colors.TrackOff and Menu.Colors.TrackOff.g) or 31), "
+            .. "((Menu.Colors.TrackOff and Menu.Colors.TrackOff.b) or 31), 230, 3.0)"
     )
 
     -- 6c. Slider readout: the stock 11 px right-edge number is too small on
@@ -1214,20 +1292,26 @@ do
 
     local function drawPlate(x, y, width, height, radius, alpha)
         local ar, ag, ab = accentColor()
+        -- The card body follows the menu plate so the toast reads as the
+        -- same lacquer as the panel. Black glass would break the red theme.
+        local body = type(Menu) == "table" and Menu.Colors and Menu.Colors.Plate or nil
+        local br = type(body) == "table" and tonumber(body.r) or 11
+        local bg = type(body) == "table" and tonumber(body.g) or 11
+        local bb = type(body) == "table" and tonumber(body.b) or 12
         if type(Susano) == "table" and type(Susano.DrawRectFilled) == "function" then
-            -- Fine white rim, black glass body and a one-pixel sheen.
+            -- Fine gold rim, plate body and a one-pixel sheen.
             Susano.DrawRectFilled(x - 1, y - 1, width + 2, height + 2,
                 ar, ag, ab, 0.28 * alpha, radius + 1)
             Susano.DrawRectFilled(x, y, width, height,
-                0.043, 0.044, 0.048, 0.985 * alpha, radius)
+                br / 255.0, bg / 255.0, bb / 255.0, 0.985 * alpha, radius)
             Susano.DrawRectFilled(x + math.floor(radius * 0.4), y, width - radius,
                 1, 1.0, 1.0, 1.0, 0.065 * alpha, 0)
         elseif type(Menu) == "table" and type(Menu.DrawRoundedRect) == "function" then
             Menu.DrawRoundedRect(x, y, width, height,
                 math.floor(ar * 255), math.floor(ag * 255), math.floor(ab * 255),
                 math.floor(71 * alpha), radius)
-            Menu.DrawRoundedRect(x + 1, y + 1, width - 2, height - 2, 11, 11, 12,
-                math.floor(251 * alpha), radius)
+            Menu.DrawRoundedRect(x + 1, y + 1, width - 2, height - 2,
+                br, bg, bb, math.floor(251 * alpha), radius)
         end
     end
 
@@ -2051,28 +2135,37 @@ do
             -- #E9CD9B highlight, #510107 shadow on the lettering).
             r = 200, g = 154, b = 70,
             image = "https://i.imgur.com/GMPrnmf.png",
-            -- 1573x390 is 4.03:1. The banner fills the entire header: the
-            -- draw path cover-crops the right edge through UVs instead of
-            -- letterboxing, so only the 1 px gold frame stays visible.
-            headerHeight = 97,
+            -- 1573x390 is 4.033:1. At the 360 px base width, 90 px is the
+            -- tallest header that still shows the full artwork: the draw
+            -- path cover-crops the vertical axis only, so the wordmark's
+            -- final E is never clipped. The old 97 px forced a horizontal
+            -- crop that ate the tail of the name.
+            headerHeight = 90,
             fill = true,
-            -- Deep banner red for the body, plates and footer. The row
-            -- plates sit one shade above the body; the selection one shade
-            -- above that, edged in gold.
-            bg = { 74, 6, 11 },
+            -- One flat oxblood for every surface: body, row plates, tab
+            -- strip, footer and the no-banner fallback. Gold is the only
+            -- accent (banner frame, selected rim, scroll thumb). No second
+            -- red, no gradient, no per-row glow.
+            bg = { 92, 8, 15 },
             plate = { 92, 8, 15 },
-            plateEdge = { 126, 83, 32 },
-            selectedPlate = { 126, 15, 24 },
+            -- Idle rows keep a deep bronze hairline so the list still reads
+            -- as rows; only the selected row takes the bright gold rim.
+            plateEdge = { 104, 66, 26 },
+            selectedPlate = { 92, 8, 15 },
             selectedEdge = { 200, 154, 70 },
             selectedGlow = { 235, 206, 154 },
             text = { 245, 240, 232 },
-            header = { 74, 6, 11 },
+            header = { 92, 8, 15 },
             frameEdge = { 200, 154, 70 },
-            trackOff = { 82, 9, 16 },
-            scrollTrack = { 237, 224, 204 },
+            trackOff = { 63, 4, 9 },
+            -- The left rail is the menu red with a bronze hairline; the
+            -- thumb and the arrow glyphs carry the gold so the bar reads
+            -- as part of the panel instead of a white stripe.
+            scrollTrack = { 92, 8, 15 },
             scrollEdge = { 126, 83, 32 },
-            tabBar = { 0.290, 0.024, 0.043, 1.0 },
-            tabBarBorder = { 0.494, 0.325, 0.125, 1.0 },
+            scrollArrow = { 235, 206, 154 },
+            tabBar = { 0.361, 0.031, 0.059, 1.0 },
+            tabBarBorder = { 0.361, 0.031, 0.059, 1.0 },
             tabPill = { 0.784, 0.604, 0.275, 1.0 },
             tabPillEdge = { 0.494, 0.325, 0.125, 1.0 },
             tabPillHighlight = { 0.922, 0.808, 0.606, 1.0 },
@@ -2186,6 +2279,7 @@ do
         local trackOff = theme.trackOff or { 43, 43, 46 }
         local scrollTrack = theme.scrollTrack or { 11, 11, 12 }
         local scrollEdge = theme.scrollEdge or { 46, 46, 48 }
+        local scrollArrow = theme.scrollArrow or scrollEdge
         Menu.Colors.HeaderPink = { r = header[1], g = header[2], b = header[3] }
         Menu.Colors.BackgroundDark = { r = bg[1], g = bg[2], b = bg[3] }
         Menu.Colors.FooterBlack = { r = bg[1], g = bg[2], b = bg[3] }
@@ -2200,6 +2294,7 @@ do
         Menu.Colors.TrackOff = { r = trackOff[1], g = trackOff[2], b = trackOff[3] }
         Menu.Colors.ScrollTrack = { r = scrollTrack[1], g = scrollTrack[2], b = scrollTrack[3] }
         Menu.Colors.ScrollEdge = { r = scrollEdge[1], g = scrollEdge[2], b = scrollEdge[3] }
+        Menu.Colors.ScrollArrow = { r = scrollArrow[1], g = scrollArrow[2], b = scrollArrow[3] }
         -- The right-hand dossier keeps its icons pure white on every theme.
         Menu.Colors.Icon = { r = 255, g = 255, b = 255 }
         -- Active controls are the banner gold; the plate around them is the
@@ -4134,16 +4229,13 @@ if type(originalDrawCategories) == "function" then
                         local _se = Menu.Colors.SelectedEdge or { r = 82, g = 82, b = 87 }
                         local _sp = Menu.Colors.SelectedPlate or { r = 24, g = 24, b = 27 }
                         local _sg = Menu.Colors.SelectedGlow or { r = 247, g = 247, b = 250 }
-                        if plateW > 2 and plateH > 2 then
-                            fill(plateX - math.floor(6 * scale), plateY - math.floor(3 * scale),
-                                plateW + math.floor(12 * scale), plateH + math.floor(6 * scale),
-                                _sg.r / 255.0, _sg.g / 255.0, _sg.b / 255.0, 0.035, plateR + math.floor(4 * scale))
+                        if plateW > 4 and plateH > 4 then
                             fill(plateX, plateY, plateW, plateH,
                                 _se.r / 255.0, _se.g / 255.0, _se.b / 255.0, 1.0, plateR)
-                            fill(plateX + 1, plateY + 1, plateW - 2, plateH - 2,
-                                _sp.r / 255.0, _sp.g / 255.0, _sp.b / 255.0, 1.0, math.max(1, plateR - 1))
-                            fill(plateX + 1, plateY + 1, plateW - 2, math.floor(plateH * 0.5),
-                                _sg.r / 255.0, _sg.g / 255.0, _sg.b / 255.0, 0.05, math.max(1, plateR - 1))
+                            fill(plateX + 2, plateY + 2, plateW - 4, plateH - 4,
+                                _sp.r / 255.0, _sp.g / 255.0, _sp.b / 255.0, 1.0, math.max(1, plateR - 2))
+                            fill(plateX + 2, plateY + 2, plateW - 4, math.floor((plateH - 4) * 0.5),
+                                _sg.r / 255.0, _sg.g / 255.0, _sg.b / 255.0, 0.035, math.max(1, plateR - 2))
                         end
                     end
 
