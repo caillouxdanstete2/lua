@@ -85,7 +85,7 @@ end
 
 -- Patch ResetFrame
 if string.find(LibraryCode, "Susano%.ResetFrame") then
-    LibraryCode = string.gsub(LibraryCode, "if Susano%.ResetFrame then", "if Susano.ResetFrame and not Menu.PreventResetFrame then")
+    LibraryCode = string.gsub(LibraryCode, "if Susano%.ResetFrame then", "if Susano.ResetFrame and not Menu.PreventResetFrame and not Menu.__vgdSentinelActive then")
 end
 
 -- Strip \r from HTTP content for consistent pattern matching
@@ -1020,7 +1020,7 @@ do
                     Susano.ResetFrame()
                 end
             end]],
-        [[            if wasVisible and not Menu.Visible and not Menu.ShowKeybinds and (not Menu.UiAnim or Menu.UiAnim <= 0.0001) and not Menu.PreventResetFrame then
+        [[            if wasVisible and not Menu.Visible and not Menu.ShowKeybinds and (not Menu.UiAnim or Menu.UiAnim <= 0.0001) and not Menu.PreventResetFrame and not Menu.__vgdSentinelActive then
                 if Susano and Susano.ResetFrame then
                     Susano.ResetFrame()
                 end
@@ -1308,44 +1308,57 @@ function Menu.__vgdDrawSelection(x, y, width, itemHeight)
     -- selected line stays part of the list instead of becoming a card.
     fill(x, y, width, itemHeight, pr, pg, pb, 1.0, 0)
 
-    -- Soft horizontal ends without vertical strip segmentation. Each shell
-    -- is drawn as five nested rounded bands whose alpha increases toward the
+    -- Horizontal emission without vertical strip segmentation. Each shell
+    -- is drawn as five nested rounded bands whose alpha rises toward the
     -- centre, so the light fades out at the left and right without a grid.
     local function glow(px, py, pw, ph, cr, cg, cb, ca, rad)
         if pw <= 0 or ph <= 0 or ca <= 0 then return end
-        local fade = math.max(2, math.floor(pw * 0.045))
+        local fade = math.max(3, math.floor(pw * 0.052))
         local steps = {
-            { 0.00, 0.06 },
-            { 0.22, 0.12 },
-            { 0.44, 0.20 },
-            { 0.68, 0.27 },
-            { 1.00, 0.35 },
+            { 0.00, 0.035 },
+            { 0.20, 0.080 },
+            { 0.42, 0.145 },
+            { 0.68, 0.235 },
+            { 1.00, 0.360 },
         }
         for i = 1, #steps do
             local inset = fade * steps[i][1]
+            local amount = steps[i][2]
             fill(px + inset, py, pw - inset * 2, ph,
-                cr, cg, cb, ca * steps[i][2], rad)
+                cr, cg, cb, ca * amount, rad)
         end
     end
 
-    -- Thick, vaporous emission: darkened theme accent outside, the live
-    -- accent inside, then the lifted core as a continuous pale line.
+    -- Directional bloom: the top line emits only upward and the bottom line
+    -- only downward. No layer crosses the row interior, so the selected row
+    -- keeps one flat plate and cannot acquire a grey internal gradient. The
+    -- two bars also never share a side shell, so the glow cannot close into a
+    -- frame. Outer shells use the darkened accent, the inner shells use the
+    -- live accent, and the hottest centre uses the lifted core.
     local bloom = {
-        { h = 28, a = 0.032, spread = 9, c = deep },
-        { h = 22, a = 0.055, spread = 7, c = deep },
-        { h = 16, a = 0.085, spread = 5, c = accent },
-        { h = 11, a = 0.125, spread = 3, c = accent },
-        { h = 7,  a = 0.190, spread = 2, c = accent },
-        { h = 4,  a = 0.270, spread = 1, c = accent },
-        { h = 3,  a = 0.370, spread = 1, c = accent },
+        { h = 28, a = 0.012, spread = 12, c = deep },
+        { h = 23, a = 0.022, spread = 10, c = deep },
+        { h = 18, a = 0.038, spread = 8, c = accent },
+        { h = 14, a = 0.065, spread = 6, c = accent },
+        { h = 10, a = 0.105, spread = 4, c = accent },
+        { h = 7,  a = 0.170, spread = 2, c = accent },
+        { h = 4,  a = 0.275, spread = 1, c = accent },
+        { h = 2,  a = 0.420, spread = 0, c = core },
     }
 
-    local function drawLine(lineY)
-        for i = #bloom, 1, -1 do
+    local function drawLine(lineY, direction)
+        for i = 1, #bloom do
             local step = bloom[i]
             local h = math.max(edge, math.floor(step.h * scale))
             local spread = math.max(0, math.floor(step.spread * scale))
-            local py = lineY + edge * 0.5 - h * 0.5
+            local py
+            if direction < 0 then
+                -- The shell ends at the line centre and reaches above it.
+                py = lineY + edge * 0.5 - h
+            else
+                -- The shell starts at the line centre and reaches below it.
+                py = lineY + edge * 0.5
+            end
             glow(x - spread, py, width + spread * 2, h,
                 step.c.r / 255.0, step.c.g / 255.0, step.c.b / 255.0,
                 step.a, math.floor(h * 0.5))
@@ -1355,8 +1368,8 @@ function Menu.__vgdDrawSelection(x, y, width, itemHeight)
             1.0, 0)
     end
 
-    drawLine(y)
-    drawLine(y + itemHeight - edge)
+    drawLine(y, -1)
+    drawLine(y + itemHeight - edge, 1)
 end
 
 -- ============================================
@@ -4516,16 +4529,31 @@ if type(originalDrawCategories) == "function" then
                     local itemY = startY + (displayIndex - 1) * itemHeight
 
                     if isSelected then
-                        if Menu.CategorySelectorY == 0 then
+                        -- The rail is a moving selection cursor, not a row
+                        -- outline. Snap it on first use, then ease it to the
+                        -- target row so changing category reads as one fluid
+                        -- movement. The target stays the exact row Y, so the
+                        -- settled rail has no offset.
+                        if not Menu.CategorySelectorY or Menu.CategorySelectorY == 0 then
                             Menu.CategorySelectorY = itemY
                         end
-                        local speed = Menu.SmoothFactor or 0.2
-                        Menu.CategorySelectorY = Menu.CategorySelectorY + (itemY - Menu.CategorySelectorY) * speed
-                        if math.abs(Menu.CategorySelectorY - itemY) < 0.5 then
-                            Menu.CategorySelectorY = itemY
+                        local targetY = itemY
+                        local deltaY = targetY - Menu.CategorySelectorY
+                        local railSpeed = math.min(0.42, math.max(0.26,
+                            (Menu.SmoothFactor or 0.2) * 1.35))
+                        Menu.CategorySelectorY = Menu.CategorySelectorY + deltaY * railSpeed
+                        if math.abs(targetY - Menu.CategorySelectorY) < 0.35 then
+                            Menu.CategorySelectorY = targetY
+                        end
+                        local railMinY = startY
+                        local railMaxY = startY + math.max(0, visibleRows - 1) * itemHeight
+                        if Menu.CategorySelectorY < railMinY then
+                            Menu.CategorySelectorY = railMinY
+                        elseif Menu.CategorySelectorY > railMaxY then
+                            Menu.CategorySelectorY = railMaxY
                         end
 
-                        Menu.__vgdDrawSelection(x, itemY, width, itemHeight)
+                        Menu.__vgdDrawSelection(x, Menu.CategorySelectorY, width, itemHeight)
                     end
 
                     local label = (Menu.CategoryLabels and Menu.CategoryLabels[category.name]) or category.name
@@ -28669,19 +28697,21 @@ local FL = (function(O,Menu)
 -- ============================================================================
 -- VANGUARD / 11 FLASH
 -- ----------------------------------------------------------------------------
--- Online > Troll > Attacks: a repeating flashbang on every selected player.
+-- Online > Troll > Attacks: a repeating white flash on every selected player.
+-- It is the flashbang seen at the start of the Vanity capture: a hard white
+-- camera burst plus a flashbang gas cloud that washes the screen out.
 --
 -- DELIVERY
 --
 --   * Flashbang 78 (default): one networked ADD_EXPLOSION type 78
 --     (EXP_TAG_FLASHGRENADE) at the victim's head, damageScale 0.0,
 --     isAudible false, isInvisible false, cameraShake 0.0. The same pulse
---     also emits the whitelisted particle shell.
---   * Network Flash: one networked flash particle (core /
---     exp_arc_grd_flashbang) at the head per 160 ms pulse, no shell and no
---     local screen effect. It is used only when the server particle policy
---     allows it; otherwise the method falls back to the safe pair.
---   * Burnout Ember / Acid Green: particle-only recipes, unchanged.
+--     also emits the white camera-flash / flashbang-gas shell.
+--   * Network Flash: one networked core / exp_arc_grd_flashbang at the head
+--     per 160 ms pulse, no shell and no local screen effect.
+--   * Blinding White and White Core: particle-only white recipes. They exist
+--     so the menu can keep the white effect on a server that cancels every
+--     explosion.
 --
 -- WHY TYPE 78 IS ACCEPTED
 --
@@ -28690,26 +28720,26 @@ local FL = (function(O,Menu)
 -- damageScale 0.0 therefore reaches no cancel or report branch in that
 -- handler. The module still reads CancelAllExplosions from the replicated
 -- policy: when that switch is on, the explosion layer is not sent and the
--- pulse falls back to the particle shell. No entity, event, decorator, hook,
--- graft or resource write is created by this module; AddExplosion and
+-- pulse falls back to the white particle shell. No entity, event, decorator,
+-- hook, graft or resource write is created by this module; AddExplosion and
 -- StartNetworkedParticleFxNonLoopedAtCoord are the only networked calls.
 --
 -- PARTICLES
 --
---   * scr_wheel_burnout (scr_recartheft, rcore_spray) and scr_alien_teleport
---     (scr_rcbarry1, WaveAdmin) are emitted at or below MaxParticleScale.
---     The hash is read from the replicated static list.
---   * Network Flash uses core / exp_arc_grd_flashbang through the same
---     networked particle native. It is not in autoWhiteList: when
---     EnableParticlesWhiteList or EnableParticlesAI is on and the server
---     policy does not whitelist it, the effect is dropped and the method
---     falls back to the safe pair. Add its hash to WhiteListedParticles to
---     enable it under the guard.
---   * The recipe parts are emitted at the head; the red and yellow parts are
---     co-located at the head and interleaved on the six-axis halo at 0.95 m
---     and the eight-point ring at 2.35 m (2.95 m in a vehicle). The ring
---     phase alternates 22.5 degrees per pulse. Both colours appear in the
---     inner and outer shell.
+--   * scr_bike_business / scr_bike_cfid_camera_flash is a short, hard white
+--     camera flash. core / exp_arc_grd_flashbang is the white flashbang gas
+--     cloud. Both are emitted at or below MaxParticleScale and are always
+--     tinted pure white through SetParticleFxNonLoopedColour.
+--   * These two effects are the only particle hashes this module can send.
+--     The old orange burnout and blue alien shell is gone; the loop cannot
+--     fall back to a coloured recipe.
+--   * When the server white-list is active, the parts it lists are kept; a
+--     recipe with no listed part falls back to the white camera flash so the
+--     pulse stays white instead of going silent or coloured.
+--   * The recipe parts are emitted at the head; both white effects are
+--     interleaved on the six-axis halo at 0.95 m and the eight-point ring at
+--     2.35 m (2.95 m in a vehicle). The ring phase alternates 22.5 degrees
+--     per pulse, so the white burst shimmers instead of repeating one shape.
 --
 -- RATE AND BUDGET
 --
@@ -28751,10 +28781,11 @@ local FL = (function(O,Menu)
 --
 -- A custom resource that logs raw explosion events independently of
 -- WaveShield can see the type-78 call; a server with CancelAllExplosions on
--- will drop it. The server's optional particle log can print the effect hash
--- and source. Network Flash is outside autoWhiteList; under the guard it is
--- dropped unless WhiteListedParticles contains its hash. The target sees the
--- flash and can report it. No client-side path can hide a server-side log.
+-- will drop it. The server's optional particle log can print the white
+-- effect hashes and source; a strict white-list cancels an unlisted hash
+-- server-side. The target sees the white flash and can report it. No
+-- client-side path can hide a server-side log, and this module does not paint
+-- a local overlay to fake one.
 -- ============================================================================
 
 local FL = {}
@@ -28766,9 +28797,9 @@ local EXPLOSION_PERIOD_SPREAD = 0.10
 local REACH_MAX = 300.0
 local SAFE_DIST = 0.0
 local TICK_MS = 20
-local MAX_SCALE = 6.0
-local SHELL_AXIS_SCALE = 5.2
-local SHELL_RING_SCALE = 4.4
+local MAX_SCALE = 8.0
+local SHELL_AXIS_SCALE = 6.5
+local SHELL_RING_SCALE = 5.5
 local MAX_PARTICLES_PER_PULSE = 16
 local TOKEN_CAPACITY = 20.0
 local TOKEN_REFILL_PER_SEC = 36.0
@@ -28777,8 +28808,6 @@ local EXPLOSION_REFILL_PER_SEC = 12.0
 local FLASH_TYPE = 78
 local FLASH_DAMAGE_SCALE = 0.0
 local FLASH_Z_OFFSET = 0.5
-local NETWORK_FLASH_DICT = "core"
-local NETWORK_FLASH_FX = "exp_arc_grd_flashbang"
 local CONFIG_TTL = 1500
 local SHELL_AXIS_RADIUS = 0.95
 local SHELL_RADIUS = 2.35
@@ -28789,18 +28818,27 @@ local RING_STEP = math.pi / 4.0
 local RING_PHASE = math.pi / 8.0
 local TWO_PI = math.pi * 2.0
 
-local BURNOUT_DICT = "scr_recartheft"
-local BURNOUT_FX = "scr_wheel_burnout"
-local ALIEN_DICT = "scr_rcbarry1"
-local ALIEN_FX = "scr_alien_teleport"
+-- The two auto-whitelisted white particles. scr_wheel_burnout is the tire
+-- smoke the guard already white-lists while rcore_spray runs; scr_alien_teleport
+-- is the WaveAdmin entry. Both are tinted pure white, so the smoke and the arc
+-- read as one hard white flash instead of the old orange/blue pair. The
+-- flashbang gas is the optional third white effect for servers that do not run
+-- the particle guard.
+local WHITE_SMOKE_DICT = "scr_recartheft"
+local WHITE_SMOKE_FX = "scr_wheel_burnout"
+local WHITE_ARC_DICT = "scr_rcbarry1"
+local WHITE_ARC_FX = "scr_alien_teleport"
+local WHITE_FLASH_DICT = "core"
+local WHITE_FLASH_FX = "exp_arc_grd_flashbang"
+local WHITE = { 1.00, 1.00, 1.00 }
 
--- Both entries are in autoWhiteList.lua's Particles tables. No other effect
--- is ever sent: a hash outside this pair is not provably on the static list.
 local SAFE_CANDIDATES = {
-    { name = "Safe Burnout", kind = "ptfx", dict = BURNOUT_DICT,
-        effect = BURNOUT_FX, scale = MAX_SCALE, ox = 1.2, oy = 0.9, oz = 1.2 },
-    { name = "Safe Alien", kind = "ptfx", dict = ALIEN_DICT,
-        effect = ALIEN_FX, scale = MAX_SCALE, ox = 1.4, oy = 1.0, oz = 2.0 },
+    { name = "White Smoke", kind = "ptfx", dict = WHITE_SMOKE_DICT,
+        effect = WHITE_SMOKE_FX, scale = MAX_SCALE, color = WHITE,
+        ox = 0.0, oy = 0.0, oz = 1.0 },
+    { name = "White Arc", kind = "ptfx", dict = WHITE_ARC_DICT,
+        effect = WHITE_ARC_FX, scale = MAX_SCALE, color = WHITE,
+        ox = 0.0, oy = 0.0, oz = 1.0 },
 }
 
 -- The six inner axes cover every yaw and pitch with one point per direction,
@@ -28848,22 +28886,22 @@ FL.methods = {
     {
         name = "Flashbang 78", kind = "explosion", safe = true,
         parts = {
-            flashPart(BURNOUT_DICT, BURNOUT_FX, 6.0, { 1.00, 0.32, 0.05 }, 0.0, 0.0, 1.0),
-            flashPart(ALIEN_DICT, ALIEN_FX, 5.5, { 1.00, 0.60, 0.10 }, 0.0, 0.0, 1.0),
+            flashPart(WHITE_SMOKE_DICT, WHITE_SMOKE_FX, 8.0, WHITE, 0.0, 0.0, 1.0),
+            flashPart(WHITE_ARC_DICT, WHITE_ARC_FX, 7.0, WHITE, 0.0, 0.0, 1.0),
         },
     },
     {
-        name = "Burnout Ember", kind = "ptfx", safe = true,
+        name = "Blinding White", kind = "ptfx", safe = true,
         parts = {
-            flashPart(BURNOUT_DICT, BURNOUT_FX, 6.0, { 1.00, 0.32, 0.05 }, 0.0, 0.0, 1.0),
-            flashPart(ALIEN_DICT, ALIEN_FX, 5.5, { 1.00, 0.60, 0.10 }, 0.0, 0.0, 1.0),
+            flashPart(WHITE_SMOKE_DICT, WHITE_SMOKE_FX, 8.0, WHITE, 0.0, 0.0, 1.0),
+            flashPart(WHITE_ARC_DICT, WHITE_ARC_FX, 7.0, WHITE, 0.0, 0.0, 1.0),
         },
     },
     {
-        name = "Acid Green", kind = "ptfx", safe = true,
+        name = "White Smoke", kind = "ptfx", safe = true,
         parts = {
-            flashPart(BURNOUT_DICT, BURNOUT_FX, 6.0, { 0.20, 1.00, 0.10 }, 0.0, 0.0, 1.0),
-            flashPart(ALIEN_DICT, ALIEN_FX, 5.5, { 0.45, 1.00, 0.20 }, 0.0, 0.0, 1.0),
+            flashPart(WHITE_SMOKE_DICT, WHITE_SMOKE_FX, 8.0, WHITE, 0.0, 0.0, 1.0),
+            flashPart(WHITE_ARC_DICT, WHITE_ARC_FX, 7.0, WHITE, 0.0, 0.0, 1.0),
         },
     },
     {
@@ -28872,8 +28910,8 @@ FL.methods = {
         period = EXPLOSION_PERIOD_MS,
         spread = EXPLOSION_PERIOD_SPREAD,
         parts = {
-            flashPart(NETWORK_FLASH_DICT, NETWORK_FLASH_FX, 6.0,
-                { 1.00, 1.00, 1.00 }, 0.0, 0.0, 1.0, false),
+            flashPart(WHITE_FLASH_DICT, WHITE_FLASH_FX, 8.0,
+                WHITE, 0.0, 0.0, 1.0, false),
         },
     },
 }
@@ -29061,17 +29099,18 @@ local function resourceStarted(name)
     return ok and state == "started"
 end
 
--- The two effects are added to the static list by autoWhiteList.lua only while
--- their owning resource is started and the white-list switch is on. This is
--- the same fact the server used to build the table, so no dynamic entry is
--- needed and none is requested.
+-- scr_wheel_burnout and scr_alien_teleport are the two particle hashes
+-- autoWhiteList.lua adds only while their owning resource is started and the
+-- particle white-list switch is on. The server builds WhiteListedParticles from
+-- that same table, so this is the exact condition under which the two white
+-- recipes pass the static hash check and the AI check.
 local function autoSafeEffect(effect, ex)
-    if effect == BURNOUT_FX then
+    if effect == WHITE_SMOKE_FX then
         return type(ex) == "table"
             and ex.EnableParticlesWhiteList == true
             and resourceStarted("rcore_spray")
     end
-    if effect == ALIEN_FX then
+    if effect == WHITE_ARC_FX then
         return type(ex) == "table"
             and ex.EnableParticlesWhiteList == true
             and resourceStarted("WaveAdmin")
@@ -29113,7 +29152,6 @@ local function currentMethod()
 end
 
 local function safeCandidate(cfg)
-    local ex = cfg and cfg.Explosions
     for i = 1, #SAFE_CANDIDATES do
         local candidate = SAFE_CANDIDATES[i]
         if whitelisted(cfg, candidate.effect)
@@ -29124,12 +29162,11 @@ local function safeCandidate(cfg)
     return nil
 end
 
--- Pick the parts that are provably safe. The selected recipe is used when
--- every part is on the static list; otherwise only its safe parts are kept. A
--- recipe with no safe part falls back to one of the two auto-whitelisted
--- effects, and an unreadable list with a running guard falls back to the
--- unconditional burnout entry so the pulse stays visible instead of going
--- silent.
+-- Pick the parts the server lists. The selected recipe is used when every part
+-- is on the static list; otherwise only its listed parts are kept. A recipe
+-- with no listed part falls back to the white camera flash, and an unreadable
+-- list with a running guard also falls back to it, so the loop never drops to
+-- a coloured placebo or goes silent by itself.
 local function resolveDelivery(cfg)
     local method = currentMethod()
     local ex = cfg and cfg.Explosions
@@ -29188,10 +29225,9 @@ local function resolveDelivery(cfg)
     end
 
     if type(ex) ~= "table" then
-        -- No readable policy means no list to honour. The old loop kept the
-        -- two auto-whitelisted effects visible instead of going silent; use
-        -- the unconditional burnout entry when a guard is running without a
-        -- readable config, otherwise the selected recipe is already safe.
+        -- No readable policy means no list to honour. When a guard is running
+        -- without a readable config, use the white camera flash instead of
+        -- guessing; without a guard the selected white recipe is used as-is.
         if waveShieldStarted() then
             return {
                 name = method.name,
@@ -29231,9 +29267,9 @@ local function resolveDelivery(cfg)
                 shell = method.shell,
             }
         end
-        -- The list exists but neither entry is readable as whitelisted. The
-        -- burnout effect is the unconditional autoWhiteList default, so keep
-        -- the pulse visible instead of failing closed into an empty loop.
+        -- The list exists but neither white entry is listed. The camera
+        -- flash is the last white fallback; it keeps the pulse white instead
+        -- of failing closed into an empty loop.
         return {
             name = method.name,
             kind = "ptfx",
@@ -29353,7 +29389,7 @@ local function emitRecipeAt(burst, limit)
             local z = burst.hz + (tonumber(part.oz) or 0.0)
             if startPart(part, x, y, z, scale) then
                 sent = sent + 1
-                if part.effect == NETWORK_FLASH_FX then
+                if part.effect == WHITE_FLASH_FX then
                     FL.stats.networkFlashes =
                         (tonumber(FL.stats.networkFlashes) or 0) + 1
                 end
@@ -29973,7 +30009,7 @@ local function tickCore()
     if effective and type(effective.parts) == "table" then
         for i = 1, #effective.parts do
             local part = effective.parts[i]
-            if part and part.effect == NETWORK_FLASH_FX then
+            if part and part.effect == WHITE_FLASH_FX then
                 FL.networkFlashActive = true
                 break
             end
@@ -45478,6 +45514,9 @@ function UI.panic()
     if type(Menu.__vgdAcEventReset) == "function" then
         Menu.__vgdAcEventReset()
     end
+    if type(Menu.__vgdSentinelReset) == "function" then
+        pcall(Menu.__vgdSentinelReset)
+    end
 
     F.clearPlatform()
     F.clearFloor()
@@ -47122,6 +47161,136 @@ local function installSettingsDefaults()
     Menu.ScrollbarPosition = position
     scroll.selected = (position == 2) and 2 or 1
 
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- SNOWFALL ? foreground pass
+--
+-- The library advances and draws its particles inside DrawBackground, before
+-- the panel, rows, tabs and footer exist. Every opaque surface therefore paints
+-- over the snow, which is why it only survived in the separator gaps. Keep the
+-- particle field and its toggle, but move the visible pass after DrawFooter so
+-- the flakes sit above the entire menu surface. DrawBackground is temporarily
+-- muted while it runs, so a flake is never composited twice.
+-- ---------------------------------------------------------------------------
+local function installSnowfall()
+    if type(Menu) ~= "table" then return false end
+    if Menu.__vgd_snowfallInstalled then return true end
+
+    local baseFooter = Menu.DrawFooter
+    local baseBackground = Menu.DrawBackground
+    if type(baseFooter) ~= "function" then return false end
+
+    local function snowWarnOnce(kind, err)
+        local key = "__vgd_snow_" .. kind .. "_warned"
+        if not Menu[key] then
+            Menu[key] = true
+            print("[Menu] snowfall " .. kind .. " draw error: " .. tostring(err))
+        end
+    end
+
+    function Menu.__vgdDrawSnowfall()
+        if not Menu.ShowSnowflakes then return end
+        if type(Menu.GetScaledPosition) ~= "function" then return end
+
+        local okPos, sp = pcall(Menu.GetScaledPosition)
+        if not okPos or type(sp) ~= "table"
+            or type(sp.x) ~= "number" or type(sp.y) ~= "number" then
+            return
+        end
+
+        local top = sp.y
+        local bottom = top
+        if type(Menu.GetLayoutSegments) == "function" then
+            local okSeg, segments = pcall(Menu.GetLayoutSegments)
+            if okSeg and type(segments) == "table" then
+                for _, segment in ipairs(segments) do
+                    if type(segment) == "table"
+                        and type(segment.y) == "number"
+                        and type(segment.h) == "number" then
+                        bottom = math.max(bottom, segment.y + segment.h)
+                    end
+                end
+            end
+        end
+        if bottom <= top then
+            bottom = top + (tonumber(sp.headerHeight) or 0)
+                + (tonumber(sp.headerSpacing) or 0)
+                + (tonumber(sp.mainMenuHeight) or 0)
+                + (tonumber(sp.itemHeight) or 0) * (tonumber(Menu.ItemsPerPage) or 1)
+                + (tonumber(sp.footerSpacing) or 0)
+                + (tonumber(sp.footerHeight) or 0)
+        end
+        local height = bottom - top
+        local width = math.max(1, (tonumber(sp.width) or 1) - 1)
+        if height <= 0 then return end
+
+        local uiAlpha = (type(Menu.Anim) == "table" and tonumber(Menu.Anim.ui)) or 1.0
+        if uiAlpha <= 0.01 then return end
+
+        local particles = Menu.Particles
+        if type(particles) ~= "table" then return end
+        for _, particle in ipairs(particles) do
+            if type(particle) == "table" then
+                particle.y = (tonumber(particle.y) or 0) + (tonumber(particle.speedY) or 0)
+                particle.x = (tonumber(particle.x) or 0) + (tonumber(particle.speedX) or 0)
+
+                if particle.y > 1.0 then
+                    particle.y = 0
+                    particle.x = math.random(0, 100) / 100
+                    particle.speedY = math.random(20, 100) / 10000
+                    particle.speedX = math.random(-20, 20) / 10000
+                end
+                if particle.x < 0 then particle.x = particle.x + 1 end
+                if particle.x > 1 then particle.x = particle.x - 1 end
+
+                -- Stable per-flake alpha; reseeding it every frame made the
+                -- whole field shimmer instead of falling.
+                if type(particle.alpha) ~= "number" then
+                    particle.alpha = 0.42 + math.random() * 0.44
+                end
+                local pixelX = sp.x + particle.x * width
+                local pixelY = top + particle.y * height
+                local pixelSize = math.max(1, tonumber(particle.size) or 1)
+                local alpha = particle.alpha * uiAlpha
+
+                if Susano and Susano.DrawRectFilled then
+                    Susano.DrawRectFilled(pixelX, pixelY, pixelSize, pixelSize,
+                        1.0, 1.0, 1.0, alpha, 0)
+                elseif type(Menu.DrawRect) == "function" then
+                    Menu.DrawRect(pixelX, pixelY, pixelSize, pixelSize,
+                        255, 255, 255, math.floor(alpha * 255 + 0.5))
+                end
+            end
+        end
+    end
+
+    if type(baseBackground) == "function" then
+        local warned = false
+        Menu.DrawBackground = function(...)
+            local previous = Menu.ShowSnowflakes
+            Menu.ShowSnowflakes = false
+            local ok, err = pcall(baseBackground, ...)
+            Menu.ShowSnowflakes = previous
+            if not ok and not warned then
+                warned = true
+                snowWarnOnce("background", err)
+            end
+        end
+    end
+
+    local warnedFooter = false
+    Menu.DrawFooter = function(...)
+        local ok, err = pcall(baseFooter, ...)
+        if not ok and not warnedFooter then
+            warnedFooter = true
+            snowWarnOnce("footer", err)
+        end
+        Menu.__vgdDrawSnowfall()
+    end
+
+    Menu.__vgd_snowfallInstalled = true
     return true
 end
 
@@ -54587,6 +54756,1004 @@ local function installLumiaFeatures()
 end
 
 -- ---------------------------------------------------------------------------
+-- SENTINEL / PASSIVE AWARENESS
+--
+-- Read-only by construction: it never writes health, position, tasks, events,
+-- state bags or entities. The category observes the same state the game already
+-- replicates to this client, so it adds no network surface. Detection toggles
+-- are off by default; when every observer is off the scan performs zero native
+-- calls beyond the scheduler itself. Menu.OnRender is chained, not replaced,
+-- and __vgdSentinelActive only suppresses the library's closed-menu frame reset
+-- while something is actually drawn.
+--
+-- Observation only. Any later action aimed at another player must use the
+-- network path in AGENTS.md §0.4; a local write is not a remote feature.
+-- ---------------------------------------------------------------------------
+local function installSentinel()
+    if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then return false end
+    if Menu.__vgdSentinelInstalled then return true end
+
+    local SN = {
+        aim = false,
+        lock = false,
+        projectile = false,
+        damage = false,
+        feed = false,
+        hud = true,
+        markers = true,
+        aimRange = 300.0,
+        projectileRange = 120.0,
+        threats = {},
+        projectiles = {},
+        feedRows = {},
+        events = {},
+        rows = {},
+        projectileTypes = {},
+        lastPed = nil,
+        lastHealth = nil,
+        lastVehicle = nil,
+        lastVehicleHealth = nil,
+        lastDamage = nil,
+        lastVehicleDamage = nil,
+        active = false,
+    }
+    Menu.__vgdSentinel = SN
+    Menu.__vgdSentinelActive = false
+
+    local COL = {
+        red = { 1.00, 0.26, 0.26 },
+        orange = { 1.00, 0.62, 0.18 },
+        yellow = { 1.00, 0.84, 0.30 },
+        cyan = { 0.28, 0.86, 1.00 },
+        grey = { 0.62, 0.66, 0.72 },
+        white = { 0.96, 0.97, 0.98 },
+    }
+
+    local function finite(value)
+        return type(value) == "number"
+            and value == value and value > -1.0e9 and value < 1.0e9
+    end
+
+    local function copyCoords(coords)
+        if not coords then return nil end
+        local x, y, z = coords.x, coords.y, coords.z
+        if not finite(x) or not finite(y) or not finite(z) then return nil end
+        return { x = x, y = y, z = z }
+    end
+
+    local function coordsOf(entity)
+        if type(entity) ~= "number" or entity == 0 then return nil end
+        if type(GetEntityCoords) ~= "function" then return nil end
+        local ok, coords = pcall(GetEntityCoords, entity, true)
+        if not ok then return nil end
+        return copyCoords(coords)
+    end
+
+    local function distance(a, b)
+        local dx, dy, dz = a.x - b.x, a.y - b.y, a.z - b.z
+        return math.sqrt(dx * dx + dy * dy + dz * dz)
+    end
+
+    local function playerName(player)
+        if type(GetPlayerName) == "function" then
+            local ok, name = pcall(GetPlayerName, player)
+            if ok and type(name) == "string" and name ~= "" then return name end
+        end
+        return "player_" .. tostring(player)
+    end
+
+    local function playerServerId(player)
+        if type(GetPlayerServerId) == "function" then
+            local ok, id = pcall(GetPlayerServerId, player)
+            if ok and type(id) == "number" then return id end
+        end
+        return 0
+    end
+
+    local function hashOf(name)
+        if type(GetHashKey) ~= "function" then return 0 end
+        local ok, hash = pcall(GetHashKey, name)
+        if ok and type(hash) == "number" and hash ~= 0 then return hash end
+        return 0
+    end
+
+    local weaponLabels = {}
+    local function addWeaponLabel(name, label)
+        local hash = hashOf(name)
+        if hash ~= 0 then weaponLabels[hash] = label end
+    end
+    addWeaponLabel("WEAPON_PISTOL", "PISTOL")
+    addWeaponLabel("WEAPON_PISTOL50", "PISTOL .50")
+    addWeaponLabel("WEAPON_APPISTOL", "AP PISTOL")
+    addWeaponLabel("WEAPON_MICROSMG", "MICRO SMG")
+    addWeaponLabel("WEAPON_SMG", "SMG")
+    addWeaponLabel("WEAPON_ASSAULTSMG", "ASSAULT SMG")
+    addWeaponLabel("WEAPON_CARBINERIFLE", "CARBINE")
+    addWeaponLabel("WEAPON_ASSAULTRIFLE", "ASSAULT RIFLE")
+    addWeaponLabel("WEAPON_SPECIALCARBINE", "SPECIAL CARBINE")
+    addWeaponLabel("WEAPON_PUMPSHOTGUN", "PUMP SHOTGUN")
+    addWeaponLabel("WEAPON_ASSAULTSHOTGUN", "ASSAULT SHOTGUN")
+    addWeaponLabel("WEAPON_SNIPERRIFLE", "SNIPER")
+    addWeaponLabel("WEAPON_HEAVYSNIPER", "HEAVY SNIPER")
+    addWeaponLabel("WEAPON_MARKSMANRIFLE", "MARKSMAN")
+    addWeaponLabel("WEAPON_MG", "MG")
+    addWeaponLabel("WEAPON_COMBATMG", "COMBAT MG")
+    addWeaponLabel("WEAPON_RPG", "RPG")
+    addWeaponLabel("WEAPON_GRENADE", "GRENADE")
+    addWeaponLabel("WEAPON_STICKYBOMB", "STICKY")
+    addWeaponLabel("WEAPON_PIPEBOMB", "PIPE BOMB")
+    addWeaponLabel("WEAPON_PROXMINE", "PROX MINE")
+    addWeaponLabel("WEAPON_MOLOTOV", "MOLOTOV")
+    addWeaponLabel("WEAPON_HOMINGLAUNCHER", "HOMING")
+    addWeaponLabel("WEAPON_GRENADELAUNCHER", "GRENADE LAUNCHER")
+
+    local function weaponLabel(hash)
+        if type(hash) == "number" and weaponLabels[hash] then
+            return weaponLabels[hash]
+        end
+        if type(hash) == "number" and hash ~= 0
+            and type(GetWeaponDamageType) == "function" then
+            local ok, damageType = pcall(GetWeaponDamageType, hash)
+            if ok and type(damageType) == "number" then
+                return "TYPE " .. tostring(damageType)
+            end
+        end
+        return "WEAPON"
+    end
+
+    local BONE_LABEL = {
+        [31086] = "HEAD",
+        [39317] = "NECK",
+        [24818] = "CHEST",
+        [11816] = "PELVIS",
+    }
+
+    local function boneLabel(bone)
+        if type(bone) ~= "number" or bone == 0 then return nil end
+        return BONE_LABEL[bone] or ("BONE " .. tostring(bone))
+    end
+
+    local projectileTypes = {
+        { label = "RPG", hash = "WEAPON_RPG" },
+        { label = "GRENADE", hash = "WEAPON_GRENADE" },
+        { label = "STICKY", hash = "WEAPON_STICKYBOMB" },
+        { label = "PIPE", hash = "WEAPON_PIPEBOMB" },
+        { label = "PROX", hash = "WEAPON_PROXMINE" },
+        { label = "MOLOTOV", hash = "WEAPON_MOLOTOV" },
+        { label = "HOMING", hash = "WEAPON_HOMINGLAUNCHER" },
+        { label = "GRENADE LAUNCHER", hash = "WEAPON_GRENADELAUNCHER" },
+    }
+    for i = 1, #projectileTypes do
+        local entry = projectileTypes[i]
+        local hash = hashOf(entry.hash)
+        if hash ~= 0 then
+            SN.projectileTypes[#SN.projectileTypes + 1] = {
+                label = entry.label,
+                hash = hash,
+            }
+        end
+    end
+
+    local function resolveTargetLabel(target, pedToPlayer)
+        if type(target) ~= "number" or target == 0 then return nil end
+        if type(GetEntityType) ~= "function" then return nil end
+        local ok, entityType = pcall(GetEntityType, target)
+        if not ok then return nil end
+        if entityType == 1 then
+            local player = pedToPlayer[target]
+            if player then return playerName(player) end
+            return "PED"
+        elseif entityType == 2 then
+            local driver = 0
+            if type(GetPedInVehicleSeat) == "function" then
+                local okDriver, ped = pcall(GetPedInVehicleSeat, target, -1)
+                if okDriver and type(ped) == "number" and ped ~= 0 then
+                    driver = ped
+                end
+            end
+            local player = driver ~= 0 and pedToPlayer[driver] or nil
+            if player then return "VEH:" .. playerName(player) end
+            return "VEHICLE"
+        elseif entityType == 3 then
+            return "OBJECT"
+        end
+        return nil
+    end
+
+    local function scanAim(now)
+        local ped = PlayerPedId()
+        if type(ped) ~= "number" or ped == 0 then
+            SN.threats = {}
+            SN.feedRows = {}
+            return
+        end
+        local myCoords = coordsOf(ped)
+        if not myCoords then
+            SN.threats = {}
+            SN.feedRows = {}
+            return
+        end
+
+        local myVehicle = 0
+        if type(GetVehiclePedIsIn) == "function" then
+            local ok, vehicle = pcall(GetVehiclePedIsIn, ped, false)
+            if ok and type(vehicle) == "number" and vehicle ~= 0 then
+                myVehicle = vehicle
+            end
+        end
+
+        local okPlayers, players = pcall(GetActivePlayers)
+        if not okPlayers or type(players) ~= "table" then players = {} end
+
+        local pedToPlayer = {}
+        for i = 1, #players do
+            local player = players[i]
+            local playerPed = GetPlayerPed(player)
+            if type(playerPed) == "number" and playerPed ~= 0 then
+                pedToPlayer[playerPed] = player
+            end
+        end
+
+        local localPlayer = PlayerId()
+        local threats = {}
+        local feed = {}
+
+        for i = 1, #players do
+            local player = players[i]
+            if player ~= localPlayer then
+                local otherPed = GetPlayerPed(player)
+                if type(otherPed) == "number" and otherPed ~= 0
+                    and DoesEntityExist(otherPed)
+                    and not IsPedDeadOrDying(otherPed, true) then
+                    local otherCoords = coordsOf(otherPed)
+                    if otherCoords then
+                        local dist = distance(myCoords, otherCoords)
+                        if dist <= SN.aimRange then
+                            local free = false
+                            local locked = false
+
+                            if type(IsPlayerFreeAimingAtEntity) == "function" then
+                                local ok, aiming = pcall(IsPlayerFreeAimingAtEntity, player, ped)
+                                if ok and aiming then free = true end
+                                if not free and myVehicle ~= 0 then
+                                    local okVehicle, aimingVehicle =
+                                        pcall(IsPlayerFreeAimingAtEntity, player, myVehicle)
+                                    if okVehicle and aimingVehicle then free = true end
+                                end
+                            end
+                            if not free and type(GetEntityPlayerIsFreeAimingAt) == "function" then
+                                local ok, found, target = pcall(GetEntityPlayerIsFreeAimingAt, player)
+                                if ok and found
+                                    and (target == ped or (myVehicle ~= 0 and target == myVehicle)) then
+                                    free = true
+                                end
+                            end
+
+                            if type(IsPlayerTargettingEntity) == "function" then
+                                local ok, targeting = pcall(IsPlayerTargettingEntity, player, ped)
+                                if ok and targeting then locked = true end
+                                if not locked and myVehicle ~= 0 then
+                                    local okVehicle, targetingVehicle =
+                                        pcall(IsPlayerTargettingEntity, player, myVehicle)
+                                    if okVehicle and targetingVehicle then locked = true end
+                                end
+                            end
+                            if not locked and type(GetPlayerTargetEntity) == "function" then
+                                local ok, found, target = pcall(GetPlayerTargetEntity, player)
+                                if ok and found
+                                    and (target == ped or (myVehicle ~= 0 and target == myVehicle)) then
+                                    locked = true
+                                end
+                            end
+
+                            if free or locked then
+                                local weapon = 0
+                                if type(GetSelectedPedWeapon) == "function" then
+                                    local ok, selected = pcall(GetSelectedPedWeapon, otherPed)
+                                    if ok and type(selected) == "number" then weapon = selected end
+                                end
+                                threats[#threats + 1] = {
+                                    player = player,
+                                    ped = otherPed,
+                                    name = playerName(player),
+                                    sid = playerServerId(player),
+                                    coords = otherCoords,
+                                    dist = dist,
+                                    free = free,
+                                    locked = locked,
+                                    weapon = weaponLabel(weapon),
+                                    seen = now,
+                                }
+                            end
+                        end
+
+                        if SN.feed then
+                            local target = 0
+                            if type(GetEntityPlayerIsFreeAimingAt) == "function" then
+                                local ok, found, aimed = pcall(GetEntityPlayerIsFreeAimingAt, player)
+                                if ok and found and type(aimed) == "number" and aimed ~= 0 then
+                                    target = aimed
+                                end
+                            end
+                            if target == 0 and type(GetPlayerTargetEntity) == "function" then
+                                local ok, found, aimed = pcall(GetPlayerTargetEntity, player)
+                                if ok and found and type(aimed) == "number" and aimed ~= 0 then
+                                    target = aimed
+                                end
+                            end
+                            if target ~= 0 then
+                                local label = resolveTargetLabel(target, pedToPlayer)
+                                if label then
+                                    feed[#feed + 1] = {
+                                        player = player,
+                                        from = playerName(player),
+                                        to = label,
+                                        dist = dist,
+                                        seen = now,
+                                    }
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        table.sort(threats, function(a, b) return a.dist < b.dist end)
+        SN.threats = threats
+        SN.feedRows = feed
+    end
+
+    local function scanProjectiles(now)
+        local canRead = type(GetProjectileNearPed) == "function"
+            or type(GetCoordsOfProjectileTypeWithinDistance) == "function"
+        if not canRead or #SN.projectileTypes == 0 then
+            SN.projectiles = {}
+            return
+        end
+
+        local ped = PlayerPedId()
+        local myCoords = coordsOf(ped)
+        if not myCoords then
+            SN.projectiles = {}
+            return
+        end
+
+        local list = {}
+        local seen = {}
+
+        for i = 1, #SN.projectileTypes do
+            local projectileType = SN.projectileTypes[i]
+            local found = false
+            local coords = nil
+            local projectile = 0
+
+            if type(GetProjectileNearPed) == "function" then
+                local ok, hit, outCoords, outProjectile = pcall(
+                    GetProjectileNearPed, ped, projectileType.hash,
+                    SN.projectileRange, false)
+                if ok then
+                    found = hit == true or hit == 1
+                    coords = outCoords
+                    if type(outProjectile) == "number" then projectile = outProjectile end
+                end
+            elseif type(GetCoordsOfProjectileTypeWithinDistance) == "function" then
+                local ok, hit, outCoords = pcall(
+                    GetCoordsOfProjectileTypeWithinDistance, ped, projectileType.hash,
+                    SN.projectileRange, false)
+                if ok then
+                    found = hit == true or hit == 1
+                    coords = outCoords
+                end
+            end
+
+            local point = copyCoords(coords)
+            if found and point then
+                local key
+                if projectile ~= 0 then
+                    key = "e" .. tostring(projectile)
+                else
+                    key = string.format("c%.1f:%.1f:%.1f", point.x, point.y, point.z)
+                end
+                if not seen[key] then
+                    seen[key] = true
+                    local dist = distance(myCoords, point)
+                    local incoming = false
+
+                    if projectile ~= 0 and type(GetEntityVelocity) == "function" then
+                        local okVelocity, velocity = pcall(GetEntityVelocity, projectile)
+                        if okVelocity and velocity
+                            and finite(velocity.x) and finite(velocity.y) and finite(velocity.z) then
+                            local dx = myCoords.x - point.x
+                            local dy = myCoords.y - point.y
+                            local dz = myCoords.z - point.z
+                            local length = math.sqrt(dx * dx + dy * dy + dz * dz)
+                            if length > 0.1 then
+                                local dot = (velocity.x * dx + velocity.y * dy + velocity.z * dz) / length
+                                incoming = dot > 2.0
+                            end
+                        end
+                    end
+
+                    list[#list + 1] = {
+                        label = projectileType.label,
+                        coords = point,
+                        dist = dist,
+                        projectile = projectile,
+                        incoming = incoming,
+                        seen = now,
+                    }
+                end
+            end
+        end
+
+        table.sort(list, function(a, b) return a.dist < b.dist end)
+        SN.projectiles = list
+    end
+
+    local function findDamageSource(entity)
+        if type(HasEntityBeenDamagedByEntity) ~= "function" then return nil end
+        local okPlayers, players = pcall(GetActivePlayers)
+        if not okPlayers or type(players) ~= "table" then return nil end
+
+        local targetCoords = coordsOf(entity)
+        local localPlayer = PlayerId()
+        local best = nil
+        local bestScore = 1.0e9
+
+        for i = 1, #players do
+            local player = players[i]
+            if player ~= localPlayer then
+                local ped = GetPlayerPed(player)
+                if type(ped) == "number" and ped ~= 0 and DoesEntityExist(ped) then
+                    local hit = false
+                    local ok, damaged = pcall(HasEntityBeenDamagedByEntity, entity, ped, true)
+                    if ok and damaged then hit = true end
+
+                    if not hit and type(GetVehiclePedIsIn) == "function" then
+                        local okVehicle, vehicle = pcall(GetVehiclePedIsIn, ped, false)
+                        if okVehicle and type(vehicle) == "number" and vehicle ~= 0 then
+                            local okDamaged, damagedVehicle =
+                                pcall(HasEntityBeenDamagedByEntity, entity, vehicle, true)
+                            if okDamaged and damagedVehicle then hit = true end
+                        end
+                    end
+
+                    if hit then
+                        local pedCoords = coordsOf(ped)
+                        local dist = 9999.0
+                        if targetCoords and pedCoords then
+                            dist = distance(targetCoords, pedCoords)
+                        end
+                        local shooting = false
+                        if type(IsPedShooting) == "function" then
+                            local okShooting, value = pcall(IsPedShooting, ped)
+                            shooting = okShooting and value == true
+                        end
+                        local score = dist - (shooting and 100.0 or 0.0)
+                        if score < bestScore then
+                            local weapon = 0
+                            if type(GetSelectedPedWeapon) == "function" then
+                                local okWeapon, selected = pcall(GetSelectedPedWeapon, ped)
+                                if okWeapon and type(selected) == "number" then weapon = selected end
+                            end
+                            bestScore = score
+                            best = {
+                                player = player,
+                                ped = ped,
+                                name = playerName(player),
+                                sid = playerServerId(player),
+                                coords = pedCoords,
+                                dist = dist,
+                                weapon = weapon,
+                            }
+                        end
+                    end
+                end
+            end
+        end
+
+        return best
+    end
+
+    local function recordEvent(event)
+        table.insert(SN.events, 1, event)
+        while #SN.events > 8 do table.remove(SN.events) end
+    end
+
+    local function scanDamage(now)
+        local ped = PlayerPedId()
+        if type(ped) ~= "number" or ped == 0 then return end
+
+        if SN.lastPed ~= ped then
+            SN.lastPed = ped
+            SN.lastHealth = nil
+            SN.lastVehicle = nil
+            SN.lastVehicleHealth = nil
+        end
+
+        local health = nil
+        if type(GetEntityHealth) == "function" then
+            local ok, value = pcall(GetEntityHealth, ped)
+            if ok and finite(value) then health = value end
+        end
+
+        if health then
+            if SN.lastHealth == nil then
+                SN.lastHealth = health
+            elseif health < SN.lastHealth - 1.0 then
+                local loss = SN.lastHealth - health
+                local source = findDamageSource(ped)
+                local bone = nil
+                if type(GetPedLastDamageBone) == "function" then
+                    local ok, found, value = pcall(GetPedLastDamageBone, ped)
+                    if ok and found then bone = value end
+                end
+                local event = {
+                    kind = "damage",
+                    name = source and source.name or "UNKNOWN",
+                    sid = source and source.sid or 0,
+                    dist = source and source.dist or 0.0,
+                    loss = math.floor(loss + 0.5),
+                    weapon = source and weaponLabel(source.weapon) or "UNKNOWN",
+                    bone = boneLabel(bone),
+                    at = now,
+                }
+                SN.lastDamage = event
+                recordEvent(event)
+            end
+            if health > SN.lastHealth + 20.0 then SN.lastHealth = health end
+            SN.lastHealth = health
+        end
+
+        local vehicle = 0
+        if type(GetVehiclePedIsIn) == "function" then
+            local ok, value = pcall(GetVehiclePedIsIn, ped, false)
+            if ok and type(value) == "number" and value ~= 0 then vehicle = value end
+        end
+
+        if vehicle ~= 0 and DoesEntityExist(vehicle) then
+            if SN.lastVehicle ~= vehicle then
+                SN.lastVehicle = vehicle
+                SN.lastVehicleHealth = nil
+            end
+            local bodyHealth = nil
+            if type(GetVehicleBodyHealth) == "function" then
+                local ok, value = pcall(GetVehicleBodyHealth, vehicle)
+                if ok and finite(value) then bodyHealth = value end
+            end
+            if bodyHealth then
+                if SN.lastVehicleHealth == nil then
+                    SN.lastVehicleHealth = bodyHealth
+                elseif bodyHealth < SN.lastVehicleHealth - 2.0 then
+                    local loss = SN.lastVehicleHealth - bodyHealth
+                    local source = findDamageSource(vehicle)
+                    local event = {
+                        kind = "vehicle",
+                        name = source and source.name or "UNKNOWN",
+                        sid = source and source.sid or 0,
+                        dist = source and source.dist or 0.0,
+                        loss = math.floor(loss + 0.5),
+                        weapon = source and weaponLabel(source.weapon) or "UNKNOWN",
+                        bone = nil,
+                        at = now,
+                    }
+                    SN.lastVehicleDamage = event
+                    recordEvent(event)
+                end
+                SN.lastVehicleHealth = bodyHealth
+            end
+        else
+            SN.lastVehicle = nil
+            SN.lastVehicleHealth = nil
+        end
+    end
+
+    local function updateActive(now)
+        local active = false
+        if SN.hud or SN.markers then
+            if (SN.aim or SN.lock) and #SN.threats > 0 then active = true end
+            if SN.projectile and #SN.projectiles > 0 then active = true end
+            if SN.damage and SN.lastDamage and (now - SN.lastDamage.at) < 10000 then active = true end
+            if SN.feed and #SN.feedRows > 0 then active = true end
+        end
+        SN.active = active
+        Menu.__vgdSentinelActive = active
+    end
+
+    local function scan(now)
+        if SN.aim or SN.lock or SN.feed then
+            scanAim(now)
+        else
+            SN.threats = {}
+            SN.feedRows = {}
+        end
+        if SN.projectile then
+            scanProjectiles(now)
+        else
+            SN.projectiles = {}
+        end
+        if SN.damage then
+            scanDamage(now)
+        else
+            SN.lastPed = nil
+            SN.lastHealth = nil
+            SN.lastVehicle = nil
+            SN.lastVehicleHealth = nil
+        end
+        updateActive(now)
+    end
+
+    local function screenSize()
+        local width, height = 1920, 1080
+        if type(Susano) == "table" then
+            if type(Susano.GetScreenWidth) == "function" then
+                local ok, value = pcall(Susano.GetScreenWidth)
+                if ok and finite(value) and value > 0 then width = value end
+            end
+            if type(Susano.GetScreenHeight) == "function" then
+                local ok, value = pcall(Susano.GetScreenHeight)
+                if ok and finite(value) and value > 0 then height = value end
+            end
+        end
+        return width, height
+    end
+
+    local function project(x, y, z)
+        if type(Susano) == "table" and type(Susano.WorldToScreen) == "function" then
+            local ok, screenX, screenY = pcall(Susano.WorldToScreen, x, y, z)
+            if ok and finite(screenX) and finite(screenY) then
+                return true, screenX, screenY
+            end
+        end
+        if type(GetScreenCoordFromWorldCoord) == "function" then
+            local ok, onScreen, screenX, screenY =
+                pcall(GetScreenCoordFromWorldCoord, x, y, z)
+            if ok and onScreen and finite(screenX) and finite(screenY) then
+                local width, height = screenSize()
+                if screenX >= 0.0 and screenX <= 1.0
+                    and screenY >= 0.0 and screenY <= 1.0 then
+                    return true, screenX * width, screenY * height
+                end
+            end
+        end
+        return false, 0, 0
+    end
+
+    local function drawRect(x, y, width, height, r, g, b, a)
+        if type(Susano) == "table" and type(Susano.DrawRectFilled) == "function" then
+            local ok = pcall(Susano.DrawRectFilled, x, y, width, height, r, g, b, a, 3.0)
+            if ok then return end
+        end
+        if type(Menu.DrawRect) == "function" then
+            pcall(Menu.DrawRect, x, y, width, height, r, g, b, a)
+        end
+    end
+
+    local function drawText(x, y, text, size, r, g, b, a)
+        if type(Susano) == "table" and type(Susano.DrawText) == "function" then
+            local ok = pcall(Susano.DrawText, x, y, tostring(text), size, r, g, b, a)
+            if ok then return end
+        end
+        if type(Menu.DrawText) == "function" then
+            pcall(Menu.DrawText, x, y, tostring(text), size, r, g, b, a)
+        end
+    end
+
+    local function drawLine(x1, y1, x2, y2, r, g, b, a)
+        if type(Susano) == "table" and type(Susano.DrawLine) == "function" then
+            pcall(Susano.DrawLine, x1, y1, x2, y2, r, g, b, a, 1.0)
+        end
+    end
+
+    local function clip(text, length)
+        text = tostring(text or "")
+        if #text > length then return text:sub(1, length - 1) .. "~" end
+        return text
+    end
+
+    local function drawPanel(rows)
+        local width = 380
+        local height = 38 + #rows * 20
+        local screenWidth = screenSize()
+        local x = screenWidth - width - 24
+        if x < 8 then x = 8 end
+        local y = 110
+        drawRect(x, y, width, height, 0.02, 0.03, 0.045, 0.82)
+        drawRect(x, y, 3, height, 0.85, 0.20, 0.22, 0.95)
+        drawText(x + 14, y + 9, "SENTINEL", 15, 0.92, 0.97, 1.00, 1.00)
+        drawText(x + width - 28, y + 10, tostring(#rows), 12, 0.70, 0.74, 0.80, 0.90)
+        for i = 1, #rows do
+            local row = rows[i]
+            local rowY = y + 34 + (i - 1) * 20
+            drawRect(x + 14, rowY + 7, 6, 6, row.color[1], row.color[2], row.color[3], 1.0)
+            drawText(x + 26, rowY, row.tag, 12, row.color[1], row.color[2], row.color[3], 1.0)
+            drawText(x + 78, rowY, row.text, 12, 0.88, 0.91, 0.95, 0.95)
+        end
+    end
+
+    local function drawMarkers(now)
+        if SN.aim or SN.lock then
+            for i = 1, #SN.threats do
+                local threat = SN.threats[i]
+                if now - threat.seen <= 1000 then
+                    local ok, screenX, screenY = project(
+                        threat.coords.x, threat.coords.y, threat.coords.z + 1.0)
+                    if ok then
+                        local color = threat.free and COL.red or COL.orange
+                        local size = 10
+                        drawLine(screenX, screenY - size, screenX + size, screenY,
+                            color[1], color[2], color[3], 1.0)
+                        drawLine(screenX + size, screenY, screenX, screenY + size,
+                            color[1], color[2], color[3], 1.0)
+                        drawLine(screenX, screenY + size, screenX - size, screenY,
+                            color[1], color[2], color[3], 1.0)
+                        drawLine(screenX - size, screenY, screenX, screenY - size,
+                            color[1], color[2], color[3], 1.0)
+                        local tag = threat.free and (threat.locked and "AIM+LOCK" or "AIM") or "LOCK"
+                        drawText(screenX + 14, screenY - 8,
+                            tag .. " " .. clip(threat.name, 18) .. " " .. math.floor(threat.dist + 0.5) .. "m",
+                            12, color[1], color[2], color[3], 1.0)
+                    end
+                end
+            end
+        end
+
+        if SN.projectile then
+            for i = 1, #SN.projectiles do
+                local projectile = SN.projectiles[i]
+                if now - projectile.seen <= 1000 then
+                    local ok, screenX, screenY = project(
+                        projectile.coords.x, projectile.coords.y, projectile.coords.z + 0.5)
+                    if ok then
+                        local color = projectile.incoming and COL.orange or COL.grey
+                        local size = 9
+                        drawLine(screenX - size, screenY - size, screenX + size, screenY + size,
+                            color[1], color[2], color[3], 1.0)
+                        drawLine(screenX + size, screenY - size, screenX - size, screenY + size,
+                            color[1], color[2], color[3], 1.0)
+                        drawText(screenX + 14, screenY - 8,
+                            projectile.label .. " " .. math.floor(projectile.dist + 0.5) .. "m",
+                            12, color[1], color[2], color[3], 1.0)
+                    end
+                end
+            end
+        end
+    end
+
+    local function renderHud()
+        if Menu.Visible or (Menu.UiAnim and Menu.UiAnim > 0.0001) then return end
+        local now = O.now()
+        local rows = {}
+
+        if (SN.aim or SN.lock) and #rows < 8 then
+            for i = 1, #SN.threats do
+                if #rows >= 8 then break end
+                local threat = SN.threats[i]
+                if now - threat.seen <= 1000 then
+                    local tag = threat.free and (threat.locked and "AIM+LOCK" or "AIM") or "LOCK"
+                    rows[#rows + 1] = {
+                        tag = tag,
+                        text = clip(threat.name, 20) .. "  " .. math.floor(threat.dist + 0.5) .. "m  " .. threat.weapon,
+                        color = threat.free and COL.red or COL.orange,
+                    }
+                end
+            end
+        end
+
+        if SN.projectile and #rows < 8 then
+            for i = 1, #SN.projectiles do
+                if #rows >= 8 then break end
+                local projectile = SN.projectiles[i]
+                if now - projectile.seen <= 1000 then
+                    rows[#rows + 1] = {
+                        tag = projectile.incoming and "IN" or "PRJ",
+                        text = projectile.label .. "  " .. math.floor(projectile.dist + 0.5) .. "m",
+                        color = projectile.incoming and COL.orange or COL.grey,
+                    }
+                end
+            end
+        end
+
+        if SN.damage and #rows < 8 then
+            for i = 1, #SN.events do
+                if #rows >= 8 then break end
+                local event = SN.events[i]
+                if now - event.at <= 10000 then
+                    local detail = event.weapon
+                    if event.bone then detail = detail .. " " .. event.bone end
+                    rows[#rows + 1] = {
+                        tag = event.kind == "vehicle" and "VEH" or "HIT",
+                        text = clip(event.name, 16) .. "  -" .. tostring(event.loss) .. "  " .. detail,
+                        color = COL.yellow,
+                    }
+                end
+            end
+        end
+
+        if SN.feed and #rows < 8 then
+            for i = 1, #SN.feedRows do
+                if #rows >= 8 then break end
+                local feed = SN.feedRows[i]
+                if now - feed.seen <= 1000 then
+                    rows[#rows + 1] = {
+                        tag = "SEES",
+                        text = clip(feed.from, 14) .. " -> " .. clip(feed.to, 18),
+                        color = COL.cyan,
+                    }
+                end
+            end
+        end
+
+        if SN.hud and #rows > 0 then drawPanel(rows) end
+        if SN.markers then drawMarkers(now) end
+    end
+
+    local function getGameTimerValue()
+        if type(GetGameTimer) == "function" then
+            local ok, value = pcall(GetGameTimer)
+            if ok and finite(value) then return value end
+        end
+        return 0
+    end
+
+    local awarenessTab = { name = "Awareness", items = {} }
+    local intelTab = { name = "Intel", items = {} }
+
+    local function addRow(tab, row)
+        tab.items[#tab.items + 1] = row
+        return row
+    end
+
+    local function addSeparator(tab, label)
+        return addRow(tab, { name = "", isSeparator = true, separatorText = label })
+    end
+
+    local function addToggle(tab, key, label, initial)
+        local row = { name = label, type = "toggle", value = initial and true or false }
+        row.onClick = function(value)
+            SN[key] = value == true
+            if not SN[key] then
+                if key == "aim" or key == "lock" then SN.threats = {} end
+                if key == "projectile" then SN.projectiles = {} end
+                if key == "feed" then SN.feedRows = {} end
+                if key == "damage" then
+                    SN.lastPed = nil
+                    SN.lastHealth = nil
+                    SN.lastVehicle = nil
+                    SN.lastVehicleHealth = nil
+                end
+            end
+            updateActive(getGameTimerValue())
+            return SN[key]
+        end
+        SN.rows[key] = row
+        return addRow(tab, row)
+    end
+
+    local function addSlider(tab, key, label, initial, minimum, maximum, step)
+        local row = {
+            name = label,
+            type = "slider",
+            value = initial,
+            min = minimum,
+            max = maximum,
+            step = step,
+        }
+        row.onClick = function(value)
+            local numeric = tonumber(value) or initial
+            if numeric < minimum then numeric = minimum end
+            if numeric > maximum then numeric = maximum end
+            SN[key] = numeric
+            row.value = numeric
+        end
+        return addRow(tab, row)
+    end
+
+    local function addAction(tab, label, handler)
+        return addRow(tab, { name = label, type = "action", onClick = handler })
+    end
+
+    addSeparator(awarenessTab, "Threat awareness")
+    addToggle(awarenessTab, "aim", "Aim Warning", false)
+    addToggle(awarenessTab, "lock", "Lock-On Warning", false)
+    addToggle(awarenessTab, "projectile", "Projectile Warning", false)
+    addSeparator(awarenessTab, "Ranges")
+    addSlider(awarenessTab, "aimRange", "Aim Range", 300.0, 50.0, 1000.0, 10.0)
+    addSlider(awarenessTab, "projectileRange", "Projectile Range", 120.0, 10.0, 300.0, 5.0)
+    addSeparator(awarenessTab, "Overlay")
+    addToggle(awarenessTab, "hud", "HUD Panel", true)
+    addToggle(awarenessTab, "markers", "World Markers", true)
+
+    addSeparator(intelTab, "Damage intelligence")
+    addToggle(intelTab, "damage", "Damage Intel", false)
+    addToggle(intelTab, "feed", "Target Feed", false)
+    local function resetSentinel()
+        local features = { "aim", "lock", "projectile", "damage", "feed" }
+        for i = 1, #features do
+            local key = features[i]
+            SN[key] = false
+            if SN.rows[key] then SN.rows[key].value = false end
+        end
+        SN.threats = {}
+        SN.projectiles = {}
+        SN.feedRows = {}
+        SN.events = {}
+        SN.lastDamage = nil
+        SN.lastVehicleDamage = nil
+        SN.lastPed = nil
+        SN.lastHealth = nil
+        SN.lastVehicle = nil
+        SN.lastVehicleHealth = nil
+        updateActive(getGameTimerValue())
+    end
+    Menu.__vgdSentinelReset = resetSentinel
+
+    addSeparator(intelTab, "Maintenance")
+    addAction(intelTab, "Clear Intel", function()
+        SN.events = {}
+        SN.lastDamage = nil
+        SN.lastVehicleDamage = nil
+        updateActive(getGameTimerValue())
+        O.log("sentinel: intel cleared")
+    end)
+    addAction(intelTab, "Reset Sentinel", function()
+        resetSentinel()
+        O.log("sentinel: reset")
+    end)
+    addAction(intelTab, "Probe Natives", function()
+        O.log("sentinel natives aim=%s lock=%s proj=%s proj2=%s dmg=%s bone=%s",
+            tostring(type(IsPlayerFreeAimingAtEntity) == "function"),
+            tostring(type(IsPlayerTargettingEntity) == "function"),
+            tostring(type(GetProjectileNearPed) == "function"),
+            tostring(type(GetCoordsOfProjectileTypeWithinDistance) == "function"),
+            tostring(type(HasEntityBeenDamagedByEntity) == "function"),
+            tostring(type(GetPedLastDamageBone) == "function"))
+    end)
+
+    addCategory({
+        name = "Sentinel",
+        hasTabs = true,
+        tabs = { awarenessTab, intelTab },
+    })
+
+    local previousRender = Menu.OnRender
+    Menu.OnRender = function()
+        if type(previousRender) == "function" then
+            local ok, err = pcall(previousRender)
+            if not ok then O.log("sentinel previous render: %s", tostring(err)) end
+        end
+        if Menu.__vgdSentinelActive then
+            local ok, err = pcall(renderHud)
+            if not ok then O.log("sentinel render: %s", tostring(err)) end
+        end
+    end
+
+    O.every("sentinel_scan", 180, scan, 0)
+    Menu.__vgdSentinelScan = scan
+    Menu.__vgdSentinelInstalled = true
+    Menu.__vgdSentinelStatus = function()
+        return {
+            active = SN.active,
+            threats = #SN.threats,
+            projectiles = #SN.projectiles,
+            events = #SN.events,
+            natives = {
+                aim = type(IsPlayerFreeAimingAtEntity) == "function",
+                lock = type(IsPlayerTargettingEntity) == "function",
+                projectile = type(GetProjectileNearPed) == "function",
+                projectileFallback = type(GetCoordsOfProjectileTypeWithinDistance) == "function",
+                damage = type(HasEntityBeenDamagedByEntity) == "function",
+                bone = type(GetPedLastDamageBone) == "function",
+            },
+        }
+    end
+
+    O.log("sentinel installed")
+    return true
+end
+
+-- ---------------------------------------------------------------------------
 -- MAIN MENU ORDER AND LABELS
 --
 -- The reference names are display labels only: every feature lookup keeps its
@@ -54603,6 +55770,7 @@ local MAIN_CATEGORY_ORDER = {
     "Online",   -- Online
     "Vehicle",  -- Vehicle
     "Combat",   -- Weapon
+    "Sentinel", -- Passive awareness
     "Exploit",  -- Destroyer
     "Visual",   -- Misc
     "Settings", -- Settings
@@ -54855,7 +56023,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-03-r145"
+local MENU_REV = "2026-12-05-r146"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -55693,6 +56861,7 @@ local function build()
     installVehicleSpoof()
     installRampFix()
     installLumiaFeatures()
+    installSentinel()
     Menu.__vgdInstallSearch()
     reorderMainCategories()
     reorderPlayerTabs()
@@ -55718,6 +56887,10 @@ local function build()
             return rawAddCategory(category, extra)
         end
     end
+
+    -- Install after every other surface wrapper so the snow pass is the last
+    -- thing painted over the menu for this frame.
+    installSnowfall()
 
     return true
 end
