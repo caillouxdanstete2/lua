@@ -1273,9 +1273,23 @@ function Menu.__vgdDrawSelection(x, y, width, itemHeight)
     if width <= 0 or itemHeight <= 0 then return end
 
     local plate = (Menu.Colors and Menu.Colors.Plate) or { r = 18, g = 18, b = 20 }
-    local neon = (Menu.Colors and Menu.Colors.SelectionNeon) or { r = 20, g = 145, b = 255 }
-    local deep = (Menu.Colors and Menu.Colors.SelectionDeep) or { r = 0, g = 55, b = 145 }
-    local core = (Menu.Colors and Menu.Colors.SelectionCore) or { r = 190, g = 235, b = 255 }
+    local accent = (Menu.Colors and
+        (Menu.Colors.Neon or Menu.Colors.SelectionRim or Menu.Colors.SelectedBg))
+        or { r = 245, g = 246, b = 250 }
+    local ar, ag, ab = accent.r / 255.0, accent.g / 255.0, accent.b / 255.0
+    -- The core is the theme accent lifted toward white; the outer shells are
+    -- that same accent darkened, so every theme owns both ends of its glow.
+    local coreMix = 0.58
+    local core = {
+        r = math.min(255, math.floor((ar + (1 - ar) * coreMix) * 255 + 0.5)),
+        g = math.min(255, math.floor((ag + (1 - ag) * coreMix) * 255 + 0.5)),
+        b = math.min(255, math.floor((ab + (1 - ab) * coreMix) * 255 + 0.5)),
+    }
+    local deep = {
+        r = math.floor(ar * 0.82 * 255 + 0.5),
+        g = math.floor(ag * 0.82 * 255 + 0.5),
+        b = math.floor(ab * 0.82 * 255 + 0.5),
+    }
     local pr, pg, pb = plate.r / 255.0, plate.g / 255.0, plate.b / 255.0
     local edge = math.max(1, math.floor(1 * scale))
 
@@ -1314,16 +1328,16 @@ function Menu.__vgdDrawSelection(x, y, width, itemHeight)
         end
     end
 
-    -- Thick, vaporous emission: deep-blue outer shells, saturated blue
-    -- inner shells, then a pale continuous core.
+    -- Thick, vaporous emission: darkened theme accent outside, the live
+    -- accent inside, then the lifted core as a continuous pale line.
     local bloom = {
         { h = 28, a = 0.032, spread = 9, c = deep },
         { h = 22, a = 0.055, spread = 7, c = deep },
-        { h = 16, a = 0.085, spread = 5, c = neon },
-        { h = 11, a = 0.125, spread = 3, c = neon },
-        { h = 7,  a = 0.190, spread = 2, c = neon },
-        { h = 4,  a = 0.270, spread = 1, c = neon },
-        { h = 3,  a = 0.370, spread = 1, c = neon },
+        { h = 16, a = 0.085, spread = 5, c = accent },
+        { h = 11, a = 0.125, spread = 3, c = accent },
+        { h = 7,  a = 0.190, spread = 2, c = accent },
+        { h = 4,  a = 0.270, spread = 1, c = accent },
+        { h = 3,  a = 0.370, spread = 1, c = accent },
     }
 
     local function drawLine(lineY)
@@ -2387,6 +2401,9 @@ end
 -- scrollbar thumb, toggle track and slider fill. Noel adds a Neon core for the
 -- selected row and the active tab; White and Cyan keep their own selected rim.
 do
+    -- The selected-row rails read Menu.Colors.Neon at draw time. Every theme
+    -- below owns that accent: the core is lifted toward white, while the
+    -- outer bloom is the same accent darkened. No row colour is hard-coded.
     local themes = {
         White = {
             r = 245, g = 246, b = 250,
