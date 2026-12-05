@@ -403,8 +403,8 @@ do
             .. "    local borderR, borderG, borderB = 0.216, 0.216, 0.216",
         "    local _bg = Menu.Colors.BackgroundDark or { r = 10, g = 10, b = 12 }\n"
             .. "    local bgR, bgG, bgB = _bg.r / 255.0, _bg.g / 255.0, _bg.b / 255.0\n"
-            .. "    local bgAlpha = 1.0\n"
-            .. "    local menuRadius = 6\n"
+            .. "    local bgAlpha = tonumber(Menu.BackgroundOpacity) or 1.0\n"
+            .. "    local menuRadius = tonumber(Menu.CornerRadius) or 6\n"
             .. "    local _fe = Menu.Colors.FrameEdge or { r = 46, g = 46, b = 48 }\n"
             .. "    local borderR, borderG, borderB = _fe.r / 255.0, _fe.g / 255.0, _fe.b / 255.0"
     )
@@ -825,7 +825,9 @@ do
         local _toggleWant = item.value and 1.0 or 0.0
         local _toggleP = item._toggleAnim
         if _toggleP == nil then _toggleP = _toggleWant end
-        local _toggleStep = 1.0 - math.exp(-20.0 * (Menu.AnimDelta or 0.016))
+        local _toggleRate = 1.0 + ((tonumber(Menu.CheckboxResponse) or 50) * 0.38)
+        local _toggleStep = (Menu.Animations == false) and 1.0
+            or (1.0 - math.exp(-_toggleRate * (Menu.AnimDelta or 0.016)))
         _toggleP = _toggleP + (_toggleWant - _toggleP) * _toggleStep
         if math.abs(_toggleP - _toggleWant) < 0.002 then _toggleP = _toggleWant end
         item._toggleAnim = _toggleP]]
@@ -899,7 +901,9 @@ do
         local _toggleWant = item.value and 1.0 or 0.0
         local _toggleP = item._toggleAnim
         if _toggleP == nil then _toggleP = _toggleWant end
-        local _toggleStep = 1.0 - math.exp(-20.0 * (Menu.AnimDelta or 0.016))
+        local _toggleRate = 1.0 + ((tonumber(Menu.CheckboxResponse) or 50) * 0.38)
+        local _toggleStep = (Menu.Animations == false) and 1.0
+            or (1.0 - math.exp(-_toggleRate * (Menu.AnimDelta or 0.016)))
         _toggleP = _toggleP + (_toggleWant - _toggleP) * _toggleStep
         if math.abs(_toggleP - _toggleWant) < 0.002 then _toggleP = _toggleWant end
         item._toggleAnim = _toggleP]]
@@ -998,6 +1002,79 @@ do
         local valueX = valueRight - valueWidth
         local valueY = itemY + (itemHeight / 2) - (valueSize * valueScale / 2)
         Menu.DrawText(valueX, valueY, valueText, valueSize, Menu.Colors.TextWhite.r / 255.0, Menu.Colors.TextWhite.g / 255.0, Menu.Colors.TextWhite.b / 255.0, 1.0)]]
+    )
+
+    -- 6d. Action press feedback: the stock row does not acknowledge a click.
+    --     The click paths stamp `_vPress` on the row; the render path paints a
+    --     short accent bar whose life is owned by the Button Response slider.
+    --     No timers, no events, no allocation outside the row itself.
+    LibraryCode = replacePlain(
+        LibraryCode,
+        [[    Menu.DrawText(textX, textY, item.name, 19, Menu.Colors.TextWhite.r / 255.0, Menu.Colors.TextWhite.g / 255.0, Menu.Colors.TextWhite.b / 255.0, 1.0)]],
+        [[    Menu.DrawText(textX, textY, item.name, 19, Menu.Colors.TextWhite.r / 255.0, Menu.Colors.TextWhite.g / 255.0, Menu.Colors.TextWhite.b / 255.0, 1.0)
+
+    if item._vPress and item.type == "action" and Menu.Animations ~= false then
+        local _vElapsed = GetGameTimer() - item._vPress
+        local _vDuration = 80 + ((tonumber(Menu.ButtonResponse) or 50) * 2.4)
+        local _vPulse = 1.0 - (_vElapsed / _vDuration)
+        if _vPulse > 0 then
+            local _vR = (Menu.Colors.SelectedBg and Menu.Colors.SelectedBg.r) or 255
+            local _vG = (Menu.Colors.SelectedBg and Menu.Colors.SelectedBg.g) or 0
+            local _vB = (Menu.Colors.SelectedBg and Menu.Colors.SelectedBg.b) or 255
+            if Susano and Susano.DrawRectFilled then
+                Susano.DrawRectFilled(x + 2, itemY + 3, 3, itemHeight - 6,
+                    _vR / 255.0, _vG / 255.0, _vB / 255.0, 0.75 * _vPulse, 1.5)
+            else
+                Menu.DrawRoundedRect(x + 2, itemY + 3, 3, itemHeight - 6,
+                    _vR, _vG, _vB, math.floor(191 * _vPulse), 1.5)
+            end
+        else
+            item._vPress = nil
+        end
+    end]]
+    )
+
+    -- Stamp the two action execution sites. Keybind and Enter both route here;
+    -- the selector/slider paths keep their own feedback.
+    LibraryCode = replacePlain(
+        LibraryCode,
+        [[                                            if item.onClick then
+                                                item.onClick()
+                                            end
+                                            print("Executed action: " .. (item.name or "option"))]],
+        [[                                            if item.onClick then
+                                                item._vPress = GetGameTimer()
+                                                item.onClick()
+                                            end
+                                            print("Executed action: " .. (item.name or "option"))]]
+    )
+    LibraryCode = replacePlain(
+        LibraryCode,
+        [[                        if item.onClick then item.onClick() end]],
+        [[                        if item.onClick then
+                            item._vPress = GetGameTimer()
+                            item.onClick()
+                        end]]
+    )
+
+    -- 6e. The keybind selector and the keybind list are separate draw paths
+    --     with their own hard-coded surface. Tie both to the same Appearance
+    --     controls as the main panel so Corner Radius and Background Opacity
+    --     are not main-menu-only settings.
+    LibraryCode = replaceAllPlain(
+        LibraryCode,
+        "local cornerRadius = 8",
+        "local cornerRadius = Menu.CornerRadius or 8"
+    )
+    LibraryCode = replacePlain(
+        LibraryCode,
+        "local bgAlpha = 0.65 * alpha",
+        "local bgAlpha = 0.65 * (Menu.BackgroundOpacity or 1.0) * alpha"
+    )
+    LibraryCode = replacePlain(
+        LibraryCode,
+        "local bgAlpha = 0.6 * alpha",
+        "local bgAlpha = 0.6 * (Menu.BackgroundOpacity or 1.0) * alpha"
     )
 
     -- 7. The "Smooth Menu" slider still owns Menu.SmoothFactor. The runtime
@@ -1303,6 +1380,10 @@ Menu.__vgdDrawSelection = (function()
         { 0.68, 0.235 },
         { 1.00, 0.360 },
     }
+    -- The fallback keeps the same near-line density as the baked texture.
+    -- Without the gain it reads noticeably thinner on an executor that cannot
+    -- upload the TGA, even though the geometry is identical.
+    local fallbackGain = 2.2
 
     local function fill(px, py, pw, ph, cr, cg, cb, ca, rad)
         if pw <= 0 or ph <= 0 or ca <= 0 then return end
@@ -1474,21 +1555,21 @@ Menu.__vgdDrawSelection = (function()
                         if direction < 0 then
                             -- High alpha at the line, transparent away from it.
                             gradientHalf(x - spread, py, halfW, h, cr, cg, cb,
-                                0, 0, step.a, 0)
+                                0, 0, step.a * fallbackGain, 0)
                             gradientHalf(x - spread + halfW, py, halfW, h, cr, cg, cb,
-                                0, 0, 0, step.a)
+                                0, 0, 0, step.a * fallbackGain)
                         else
                             -- High alpha at the top centre of each half: the two
                             -- peaks meet on the line and fall toward both ends.
                             gradientHalf(x - spread, py, halfW, h, cr, cg, cb,
-                                0, step.a, 0, 0)
+                                0, step.a * fallbackGain, 0, 0)
                             gradientHalf(x - spread + halfW, py, halfW, h, cr, cg, cb,
-                                step.a, 0, 0, 0)
+                                step.a * fallbackGain, 0, 0, 0)
                         end
                     else
                         local steps = (step.bands == 3) and steps3 or steps5
                         glow(x - spread, py, totalW, h,
-                            cr, cg, cb, step.a, math.floor(h * 0.5), steps)
+                            cr, cg, cb, step.a * fallbackGain, math.floor(h * 0.5), steps)
                     end
                 end
             end
@@ -2308,7 +2389,11 @@ do
                 -- starts one frame in the past. The first frame then shows
                 -- motion instead of a fully transparent dead frame.
                 Menu.Anim.start = clock - dt
-                Menu.Anim.dur = Menu.Visible and 0.22 or 0.14
+                local animSpeed = tonumber(Menu.AnimSpeed) or 1.0
+                if Menu.Animations == false then animSpeed = 1000.0 end
+                if animSpeed < 0.1 then animSpeed = 0.1 end
+                if animSpeed > 10.0 then animSpeed = 10.0 end
+                Menu.Anim.dur = (Menu.Visible and 0.22 or 0.14) / animSpeed
             end
             local progress = 1.0
             if Menu.Anim.dur > 0 then
@@ -24568,9 +24653,10 @@ local FAMILIES = {
     -- V4's clearPedTasksEvent handler sees sender == owner and cannot flag it.
     -- The token caps a re-apply loop that could look like a task flood.
     uncuff    = { strikes = 4, window = 8000,  cost = 1 },
-    -- Freecam Audio arms one declared script camera, one focus point and one
-    -- body hold. The token caps how often a camera session can appear and
-    -- disappear, which is the only visible shape an unknown guard could count.
+    -- Freecam arms one native camera, with a declared script camera as the
+    -- fallback, one focus point and one body hold. The token caps how often a
+    -- camera session can appear and disappear, which is the only visible shape
+    -- an unknown guard could count.
     freecam   = { strikes = 3, window = 10000, cost = 1 },
     -- Combat Unlock installs four scoped native hooks. The token caps how often
     -- the operator can re-install them, not the hook traffic itself.
@@ -38808,198 +38894,295 @@ return UC
 end)(O,S,B)
 
 -- ---------------------------------------------------------------------------
+-- ---------------------------------------------------------------------------
+-- ---------------------------------------------------------------------------
+-- ---------------------------------------------------------------------------
+-- ---------------------------------------------------------------------------
 -- PART: 24_freecam_audio.lua
 -- ---------------------------------------------------------------------------
 local FA = (function(O,S,B)
 -- ============================================================================
 -- VANGUARD / 24 FREECAM
 -- ----------------------------------------------------------------------------
--- Exploit > Voice > "Freecam Audio" is the entry point, but the row now drives
--- a full free camera, not only the voice listen radius.
+-- Exploit > Voice > "Freecam" drives a full free camera, the South action set
+-- and the voice-listen radius in one session.
 --
 -- Camera primitive
---   A script camera created inactive, declared to WaveShield through its own
---   createCam export, and only then activated. There is no native
---   LockCameraPos/SetCameraPos path and therefore no range ceiling: the camera
---   moves at the camera coordinate, not at the gameplay camera offset.
+--   Native path: Susano.LockCameraPos(true) + Susano.SetCameraPos(x,y,z).
+--   That path creates no camera entity, submits no script camera and does not
+--   depend on a render whitelist. It is the least observable camera available.
 --
--- Declaration
---   Susano.InjectResource runs a tiny chunk in another resource's VM. That VM
---   is a real resource, so GetInvokingResource() is non-nil and WaveShield's
---   export guard (V4 include and v15.1 [75]) sees a legitimate inter-resource
---   call. The chunk calls exports[wave]:createCam(cam) and then raises one
---   local ack event. The camera is activated only after that ack. A missing
---   export, a missing host, a blocked export or a blocked ack leaves the
---   camera inactive and the module refunds its budget.
---   No remote event is used: TriggerEvent is client-local and the name is a
---   per-session nonce.
+-- Why the native path needs a bypass
+--   WaveShield freecam.lua strike 4 samples every 3000 ms. It fires when
+--   GetRenderingCam() == -1, the active view context is <= 2, FOV is 50..52
+--   and the camera has moved away from the body. LockCameraPos leaves
+--   GetRenderingCam() at -1, so the FOV window is the cheapest condition to
+--   close. GET_GAMEPLAY_CAM_FOV is spoofed to 55.0 while the native camera is
+--   live. The Phaze branch reads IsEntityOnScreen and IsEntityOccluded for the
+--   local ped; both are scoped to the local ped and only while live.
 --
--- Body
---   On foot the ped is frozen for the whole session (the loader's own
---   StartFreecam froze too, and V4 freecam.lua only takes its frozen-body
---   branch when the ped is NOT frozen). In a vehicle the ped is never frozen:
---   freezing a networked vehicle occupant is a desync shape, and the session
---   stops on an exit anyway when Electron is present.
---   No invincibility, no task clear, no alpha write and no entity creation.
+--   Susano.HookNative is scalar-only. Vector returns such as GetCamCoord,
+--   GetGameplayCamCoord and GetFinalRenderedCamCoord cannot be spoofed this
+--   way. The native path therefore changes the real gameplay camera position;
+--   it does not fake a camera read.
 --
--- Remote control
---   The vehicle under the crosshair is picked from the streamed CVehicle pool
---   by screen projection, not by a shape test: FiveM limits vehicle probes on
---   mission entities to roughly 30 m, which is useless from a free camera.
---   RC waits for network control, refuses an occupied driver seat, warps the
---   operator into the seat and attaches a chase camera. Every action is a
---   native on the live vehicle: tyres, glass, doors. X returns to the free
---   camera at the saved transform and leaves the operator in the car.
---   Residual server risk: a seat transition from a distant camera is a
---   teleport as far as a server-side validator is concerned. That validator is
---   not client-side; if the server rejects it, RC is the feature to drop.
---   Residual client risk: V4's Phaze branch is the only freecam branch that
---   does not read createdCams. It samples the head projection every 3 s and
---   fires only for an exact 0,0 projection with the head on screen and
---   occluded. A camera crossing the head plane at that sample is the remaining
---   V4 window; no state this module writes changes it. v15.1 has no rendered
---   camera check at all; its 14532 handler only pins the ped inside
---   DISABLE_MOVEMENT zones (freeze, snap, controls off), which blocks RC
---   driving there but never reports.
+-- Fallback
+--   If LockCameraPos/SetCameraPos are absent, or the FOV hook cannot be
+--   installed on a strict guard, the module falls back to the declared
+--   script-camera path. That path creates a real cam, declares it through the
+--   guard's createCam export from a real resource, and refuses to render
+--   undeclared on a strict target.
 --
--- Guard policy
---   WaveShield -> declared script camera, foot or vehicle; without an
---                 injectable host the session refuses rather than rendering
---                 an undeclared camera.
---   Electron   -> vehicle only (its freecam module returns early in a vehicle,
---                 and no client-side property closes its on-foot branch).
---   Seed, Dynasty, Raven, FiveGuard and Reason are detected resources, not
---                 camera readers: the corpus has no GetRenderingCam check in
---                 any of them. They run the local script camera without a
---                 declaration. Residual risk: an unmodelled camera check on a
---                 different build; the operator sees the guard list in the
---                 boot log and can stop using the row if a build diverges.
+-- Actions
+--   Thirty-five actions from the South freecam. Damage actions use
+--   Susano.SendNetworkDamage or RequestRagdoll first, so no projectile and no
+--   entity are created. Explosive actions use the game's projectile path
+--   because the visible effect is the feature; the explosion rate limit on a
+--   commercial guard is a named residual. Spawn actions create networked
+--   vehicles/props by definition.
 --
--- Overlay
---   Drawn from Menu.OnRender, inside the library's BeginFrame/SubmitFrame pair.
---   The retired base freecam submitted an empty pair every tick, so its frame
---   pump was removed; this module never opens a frame of its own.
+-- Cleanup
+--   Stop order is fixed: abort jobs, unlock and unhook, destroy any script
+--   camera, release the body hold, clear listeners and tow, clear focus. The
+--   body hold is only released if this module froze it.
+--
+-- Residual risk
+--   * Server authority over distance, vehicle ownership and damage is not
+--     bypassed by a client camera. Carjack, tow and vehicle teleports can be
+--     rejected or resynced by the server.
+--   * Explosion-heavy actions can trip an explosion-rate sensor.
+--   * Spawn actions add networked entities and are visible to nearby clients.
+--   * An unmodelled camera reader on a guard absent from the corpus can still
+--     sample the native path.
 -- ============================================================================
 
 local FA = {}
+local C = {}
+local D = {}
+local H = {}
 
-local CAM_NAME        = "DEFAULT_SCRIPTED_CAMERA"
-local CAM_FOV         = 55.0
-local CAM_FAR         = 3000.0
-local SPEED_NORMAL    = 10.0
-local SPEED_FAST      = 40.0
-local SPEED_SLOW      = 3.0
-local LOOK_SPEED      = 108.0
-local FOCUS_MS        = 250
-local COLLISION_MS    = 600
-local TARGETS_MS      = 500
-local PICK_MS         = 150
-local MAX_LISTENERS   = 64
-local LISTEN_MIN      = 10.0
-local LISTEN_MAX      = 500.0
-local DECLARE_MS      = 250
-local RC_CONTROL_MS   = 1200
-local RC_REQUEST_MS   = 250
-local RC_PICK_RADIUS  = 0.055
-local RC_TARGET_MAX   = 450.0
-local HOLD_REFRESH_MS = 1000
+C.VK_LBUTTON = 0x01
+C.VK_F6      = 0x75
+C.VK_X       = 0x58
+C.VK_W       = 0x57
+C.VK_Z       = 0x5A
+C.VK_S       = 0x53
+C.VK_A       = 0x41
+C.VK_Q       = 0x51
+C.VK_D       = 0x44
+C.VK_E       = 0x45
+C.VK_SPACE   = 0x20
+C.VK_CONTROL = 0x11
+C.VK_SHIFT   = 0x10
+C.VK_ALT     = 0x12
+C.VK_UP      = 0x26
+C.VK_DOWN    = 0x28
 
-local VK_LBUTTON = 0x01
-local VK_F6      = 0x75
-local VK_X       = 0x58
-local VK_W       = 0x57
-local VK_Z       = 0x5A
-local VK_S       = 0x53
-local VK_A       = 0x41
-local VK_Q       = 0x51
-local VK_D       = 0x44
-local VK_SPACE   = 0x20
-local VK_CONTROL = 0x11
-local VK_SHIFT   = 0x10
-local VK_ALT     = 0x12
+C.HASH_FOV       = 0x65019750A0324133
+C.HASH_ON_SCREEN = 0xE659E47AF827484B
+C.HASH_OCCLUDED  = 0xE31C2C72B8692B64
 
-local ACTIONS = {
-    { id = "rc",      label = "RC Car" },
-    { id = "tyres",   label = "Break Tyres" },
-    { id = "windows", label = "Break Windows" },
-    { id = "doors",   label = "Open Doors" },
+C.CAM_NAME      = "DEFAULT_SCRIPTED_CAMERA"
+C.CAM_FOV       = 55.0
+C.CAM_FAR       = 3000.0
+C.SPOOF_FOV     = 55.0
+C.SPEED_NORMAL  = 10.0
+C.SPEED_FAST    = 40.0
+C.SPEED_SLOW    = 3.0
+C.LOOK_SPEED    = 108.0
+C.FOCUS_MS      = 250
+C.COLLISION_MS  = 600
+C.LISTEN_MS     = 500
+C.TARGET_MS     = 150
+C.MAX_LISTENERS = 64
+C.LISTEN_MIN    = 10.0
+C.LISTEN_MAX    = 500.0
+C.DECLARE_MS    = 250
+C.HOLD_MS       = 1000
+C.CONTROL_MS    = 1200
+C.PICK_RADIUS   = 0.06
+C.PICK_RANGE    = 450.0
+C.NEAR_RANGE    = 7.0
+C.SPEED_MIN     = 0.1
+C.SPEED_MAX     = 3.0
+C.SPEED_STEP    = 0.1
+
+C.ACK_EVENT = "__vgd_fa_" .. tostring(O.int(100000, 999999))
+
+C.BLOCKED_HOST_MARKERS = {
+    "wave", "shield", "electron", "raven", "reaper", "safire",
+    "infinitum", "reason", "fiveguard", "eagle", "anticheat", "guard",
+}
+C.PREFERRED_HOSTS = {
+    "es_extended", "qb-core", "qbx_core", "ox_lib", "chat",
+    "pma-voice", "mumble-voip",
+}
+C.VEHICLE_ONLY_VENDORS = { electron = true }
+
+C.KEY_CONTROL = {
+    [C.VK_W] = 32, [C.VK_Z] = 32, [C.VK_S] = 33,
+    [C.VK_A] = 34, [C.VK_Q] = 34, [C.VK_D] = 35,
+    [C.VK_SPACE] = 44, [C.VK_CONTROL] = 38,
+    [C.VK_SHIFT] = 21, [C.VK_LBUTTON] = 24,
 }
 
-FA.active        = false
-FA.pending       = false
-FA.pendingUntil  = 0
-FA.declared      = false
-FA.needDeclare   = false
-FA.mode          = nil
-FA.rendered      = false
-FA.cam           = 0
-FA.x             = 0.0
-FA.y             = 0.0
-FA.z             = 0.0
-FA.pitch         = 0.0
-FA.yaw           = 0.0
-FA.range         = LISTEN_MAX
-FA.speedLabel    = "NORMAL"
-FA.listeners     = {}
-FA.nextFocus     = 0
+C.SCRIPT_CONTROLS = {
+    1, 2, 14, 15, 21, 22, 24, 25,
+    30, 31, 32, 33, 34, 35, 36, 37, 44, 45,
+}
+C.NATIVE_CONTROLS = {
+    14, 15, 21, 22, 24, 25,
+    30, 31, 32, 33, 34, 35, 36, 37, 44, 45,
+}
+
+D.planes = {
+    "alphaz1", "avenger", "avenger2", "avenger3", "avenger4",
+    "luxor", "besra", "blimp", "blimp2", "blimp3",
+    "bombushka", "cuban800", "duster", "mammatus", "hydra",
+    "lazer", "luxor", "luxor2", "miljet", "cargoplane",
+    "vestra", "velum", "velum2", "mallard", "alkonost", "titan",
+}
+D.tanks = {
+    "chernobog", "halftrack", "apc", "insurgent", "rhino",
+    "minitank", "khanjali", "insurgent2", "insurgent3", "menacer",
+    "scarab", "scarab2", "scarab3", "rcv", "toreador",
+}
+D.boats = {
+    "dinghy", "dinghy2", "dinghy3", "dinghy4", "dinghy5",
+    "jetmax", "marquis", "predator", "seashark", "seashark2",
+    "seashark3", "speeder", "speeder2", "squalo", "submersible",
+    "submersible2", "suntrap", "tropic", "tropic2", "toro",
+    "toro2", "avisa", "kosatka",
+}
+D.props = {
+    "prop_mp_barrier_02b", "prop_mp_cone_02", "prop_car_engine_01",
+    "p_ld_stinger_s", "prop_air_trailer_3b", "prop_roadcone02a",
+    "prop_pipe_stack_01", "prop_container_01a", "prop_dumpster_02a",
+    "prop_bench_03", "prop_gate_prison_01", "prop_aircon_l_03",
+    "prop_generator_01a",
+}
+D.destroyProps = {
+    { label = "Sprunk Crate Stack", model = "ar_prop_ig_sprunk_cp_b" },
+    { label = "Sprunk Crate Stack 2", model = "ar_prop_gate_cp_90d_01b" },
+    { label = "Industrial Crane Tower A", model = "prop_towercrane_02a" },
+    { label = "Industrial Crane Tower B", model = "prop_towercrane_02c" },
+    { label = "Big Concrete Slab", model = "prop_ld_ferris_wheel" },
+    { label = "Tube", model = "sr_prop_stunt_tube_crn_5d_04a" },
+    { label = "Mega Platform", model = "stt_prop_stunt_track_start" },
+    { label = "Npc arena", model = "xs_propintarena_structure_c_02a" },
+    { label = "Mega Ramp", model = "stt_prop_ramp_adj_flip_m" },
+    { label = "Super Flat Track", model = "stt_prop_track_straight_lm" },
+}
+D.explosionTypes = {
+    { label = "Stinger", weapon = "WEAPON_STINGER" },
+    { label = "Passenger Rocket", weapon = "WEAPON_PASSENGER_ROCKET" },
+    { label = "Homing Launcher", weapon = "WEAPON_HOMINGLAUNCHER" },
+    { label = "Firework", weapon = "WEAPON_FIREWORK" },
+    { label = "RPG", weapon = "WEAPON_RPG" },
+    { label = "Airstrike Rocket", weapon = "WEAPON_AIRSTRIKE_ROCKET" },
+}
+D.lists = {
+    plane = D.planes,
+    tank = D.tanks,
+    boat = D.boats,
+    prop = D.props,
+    destroy = D.destroyProps,
+    explode = D.explosionTypes,
+}
+
+FA.active = false
+FA.pending = false
+FA.pendingUntil = 0
+FA.mode = nil
+FA.cam = 0
+FA.declared = false
+FA.rendered = false
+FA.didWork = false
+FA.spent = false
+FA.vehicleOnly = false
+FA.guardNames = {}
+FA.x = 0.0
+FA.y = 0.0
+FA.z = 0.0
+FA.pitch = 0.0
+FA.yaw = 0.0
+FA.speed = 1.0
+FA.speedLabel = "NORMAL"
+FA.range = C.LISTEN_MAX
+FA.action = 1
+FA.scroll = 0
+FA.models = { plane = 1, tank = 1, boat = 1, prop = 1, destroy = 1, explode = 1 }
+FA.hoverPed = 0
+FA.hoverVeh = 0
+FA.aimX = 0.0
+FA.aimY = 0.0
+FA.aimZ = 0.0
+FA.aimEntity = 0
+FA.aimHit = false
+FA.toastText = nil
+FA.toastUntil = 0
+FA.noticeText = nil
+FA.noticeAt = 0
+FA.noticeUntil = 0
+FA.keyF6 = false
+FA.keyX = false
+FA.keyMouse = false
+FA.keyUp = false
+FA.keyDown = false
+FA.keyE = false
+FA.lastScroll = 0
+FA.nextFocus = 0
 FA.nextCollision = 0
-FA.nextTargets   = 0
-FA.nextPick      = 0
-FA.vehicleOnly   = false
-FA.spent         = false
-FA.didWork       = false
-FA.heldPed       = 0
-FA.heldOwn       = false
-FA.heldAt        = 0
-FA.guardNames    = {}
-FA.onChange      = nil
-FA.hoverVehicle  = 0
-FA.action        = 1
-FA.toastText     = nil
-FA.toastUntil    = 0
-FA.noticeText    = nil
-FA.noticeAt      = 0
-FA.noticeUntil   = 0
-FA.keyF6         = false
-FA.keyX          = false
-FA.keyMouse      = false
-FA.lastScroll    = 0
-FA.rcActive      = false
-FA.rcPending     = false
-FA.rcPendingUntil = 0
-FA.rcVehicle     = 0
-FA.rcStartedAt   = 0
-FA.rcSavedX      = 0.0
-FA.rcSavedY      = 0.0
-FA.rcSavedZ      = 0.0
-FA.rcSavedPitch  = 0.0
-FA.rcSavedYaw    = 0.0
-FA.lastControlReq = 0
+FA.nextListen = 0
+FA.nextPick = 0
+FA.nextCamGrace = 0
+FA.camGrace = false
+FA.listeners = {}
+FA.hearPlayers = true
+FA.blockControls = true
+FA.actionsDisabled = false
+FA.tow = 0
+FA.towReq = 0
+FA.alphaPed = 0
+FA.alphaOwn = false
+FA.alphaAt = 0
+FA.heldPed = 0
+FA.heldOwn = false
+FA.heldAt = 0
+FA.bodyX = 0.0
+FA.bodyY = 0.0
+FA.bodyZ = 0.0
+FA.bodyHeading = 0.0
+FA.bodyVeh = 0
+FA.bodySeat = -2
+FA.job = 0
+FA.hooks = {}
+FA.hookFov = false
+FA.onChange = nil
 
-local ACK_EVENT = "__vgd_fa_" .. tostring(O.int(100000, 999999))
+H.susano = function()
+    local api = rawget(_G, "Susano")
+    if type(api) ~= "table" then return nil end
+    return api
+end
 
-local function emit(fmt, ...)
+H.emit = function(fmt, ...)
     O.log("freecam: " .. tostring(fmt), ...)
 end
 
-local function notify(active)
+H.notify = function(active)
     if type(FA.onChange) == "function" then
         pcall(FA.onChange, active)
     end
 end
 
--- Read by Settings > Protection anti-freeze. It must cover the whole session,
--- including the declaration wait and the RC transition, or anti-freeze can
--- release the intentional on-foot hold between two refreshes.
-local function setFreecamIntent(state)
+H.setIntent = function(state)
     if type(Menu) == "table" then
         Menu.__vgd_freecamAudioActive = state and true or false
     end
 end
 
-setFreecamIntent(false)
-
-local function menuOpen()
+H.menuOpen = function()
     if type(Menu) ~= "table" then return false end
     return Menu.Visible == true
         or Menu.InputOpen == true
@@ -39007,36 +39190,24 @@ local function menuOpen()
         or Menu.SelectingBind == true
 end
 
-local function toast(text, ms)
+H.toast = function(text, ms)
     FA.toastText = text
     FA.toastUntil = O.now() + (ms or 1600)
 end
 
--- State card, separate from the in-HUD action toast. It carries only the
--- result, not the technical reason (which stays in the console log).
-local function notice(text, ms)
+H.notice = function(text, ms)
     FA.noticeText = text
     FA.noticeAt = O.now()
     FA.noticeUntil = FA.noticeAt + (ms or 3000)
 end
 
-local function susanoApi()
-    local api = rawget(_G, "Susano")
-    if type(api) ~= "table" then return nil end
-    return api
-end
-
--- VK -> GTA control, used when the executor's raw key state is absent or
--- returns false. The same controls are disabled by the freecam, so
--- IsDisabledControlPressed is the value that still reports physical input.
-local KEY_CONTROL = {
-    [VK_W] = 32, [VK_Z] = 32, [VK_S] = 33,
-    [VK_A] = 34, [VK_Q] = 34, [VK_D] = 35,
-    [VK_SPACE] = 44, [VK_CONTROL] = 38,
-    [VK_SHIFT] = 21, [VK_LBUTTON] = 24,
-}
-
-local function controlPressed(control)
+H.keyDown = function(api, code)
+    if type(api) == "table" and type(api.GetAsyncKeyState) == "function" then
+        local ok, down = pcall(api.GetAsyncKeyState, code)
+        if ok and (down == true or down == 1) then return true end
+    end
+    local control = C.KEY_CONTROL[code]
+    if control == nil then return false end
     local ok, down = pcall(IsControlPressed, 0, control)
     if ok and (down == true or down == 1) then return true end
     if type(IsDisabledControlPressed) ~= "function" then return false end
@@ -39044,16 +39215,7 @@ local function controlPressed(control)
     return okDisabled and (disabled == true or disabled == 1)
 end
 
-local function keyDown(api, code)
-    if type(api) == "table" and type(api.GetAsyncKeyState) == "function" then
-        local ok, down = pcall(api.GetAsyncKeyState, code)
-        if ok and (down == true or down == 1) then return true end
-    end
-    local control = KEY_CONTROL[code]
-    return control ~= nil and controlPressed(control)
-end
-
-local function controlAxis(pad, control)
+H.controlAxis = function(pad, control)
     if type(GetDisabledControlNormal) ~= "function" then return 0.0 end
     local ok, value = pcall(GetDisabledControlNormal, pad, control)
     if not ok or type(value) ~= "number" then return 0.0 end
@@ -39061,32 +39223,245 @@ local function controlAxis(pad, control)
     return value
 end
 
-local function disableControls(list)
+H.disableControls = function(list)
     if type(DisableControlAction) ~= "function" then return end
     for i = 1, #list do
         pcall(DisableControlAction, 0, list[i], true)
     end
 end
 
--- Look and attack are only frozen while the overlay is closed. The overlay
--- reads control 14/15 for selection itself, so both are disabled here too.
-local FREECAM_CONTROLS = {
-    1, 2, 14, 15, 21, 22, 24, 25,
-    30, 31, 32, 33, 34, 35, 36, 37, 44, 45,
-}
+H.disableScriptControls = function()
+    if FA.blockControls == false then return end
+    H.disableControls(C.SCRIPT_CONTROLS)
+end
 
--- While linked to a remote vehicle the ped must still drive, so only the
--- inputs the overlay itself consumes (selection, attack, aim) are blocked.
-local RC_CONTROLS = { 14, 15, 24, 25 }
+H.disableNativeControls = function()
+    if FA.blockControls == false then return end
+    H.disableControls(C.NATIVE_CONTROLS)
+end
+
+H.screenSize = function()
+    local w, h = 1920, 1080
+    if type(GetActiveScreenResolution) == "function" then
+        local ok, a, b = pcall(GetActiveScreenResolution)
+        if ok and type(a) == "number" and type(b) == "number"
+            and a > 32 and b > 32 then
+            w, h = a, b
+        end
+    end
+    return w, h
+end
+
+H.theme = function()
+    if type(Menu) == "table" and type(Menu.Colors) == "table"
+        and type(Menu.Colors.HeaderPink) == "table" then
+        local c = Menu.Colors.HeaderPink
+        local r = tonumber(c.r) or 76
+        local g = tonumber(c.g) or 143
+        local b = tonumber(c.b) or 88
+        if r > 1.0 or g > 1.0 or b > 1.0 then
+            return r / 255.0, g / 255.0, b / 255.0
+        end
+        return r, g, b
+    end
+    return 76.0 / 255.0, 143.0 / 255.0, 88.0 / 255.0
+end
+
+H.fill = function(x, y, w, h, r, g, b, a, radius)
+    if type(Susano) == "table" and type(Susano.DrawRectFilled) == "function" then
+        pcall(Susano.DrawRectFilled, x, y, w, h, r, g, b, a, radius or 0.0)
+    elseif type(Menu) == "table" and type(Menu.DrawRect) == "function" then
+        pcall(Menu.DrawRect, x, y, w, h, r * 255.0, g * 255.0, b * 255.0, a * 255.0)
+    end
+end
+
+H.text = function(x, y, str, size, r, g, b, a)
+    if type(Susano) == "table" and type(Susano.DrawText) == "function" then
+        pcall(Susano.DrawText, x, y, tostring(str), size, r, g, b, a)
+    elseif type(Menu) == "table" and type(Menu.DrawText) == "function" then
+        pcall(Menu.DrawText, x, y, tostring(str), size, r, g, b, a)
+    end
+end
+
+H.measure = function(str, size)
+    if type(Susano) == "table" and type(Susano.GetTextWidth) == "function" then
+        local ok, value = pcall(Susano.GetTextWidth, tostring(str), size)
+        if ok and type(value) == "number" and value > 0 then return value end
+    end
+    return #tostring(str) * size * 0.52
+end
+
+H.inVehicle = function(ped)
+    if type(GetVehiclePedIsIn) ~= "function" then return false end
+    local ok, veh = pcall(GetVehiclePedIsIn, ped or PlayerPedId(), false)
+    return ok and type(veh) == "number" and veh ~= 0
+end
+
+H.camPos = function(ped)
+    local pos
+    local exact = false
+    if type(GetGameplayCamCoord) == "function" then
+        local ok, value = pcall(GetGameplayCamCoord)
+        if ok and value and type(value.x) == "number" then
+            pos = value
+            exact = true
+        end
+    end
+    if not pos and type(GetEntityCoords) == "function" then
+        local ok, value = pcall(GetEntityCoords, ped, true)
+        if ok then pos = value end
+    end
+    if not pos or type(pos.x) ~= "number" or type(pos.y) ~= "number"
+        or type(pos.z) ~= "number" then
+        return nil
+    end
+    return { x = pos.x, y = pos.y, z = pos.z + (exact and 0.0 or 0.6) }
+end
+
+H.camRot = function()
+    if type(GetGameplayCamRot) == "function" then
+        local ok, rot = pcall(GetGameplayCamRot, 2)
+        if ok and rot and type(rot.x) == "number" then
+            return { x = rot.x, y = rot.y or 0.0, z = rot.z or 0.0 }
+        end
+    end
+    local api = H.susano()
+    if api and type(api.GetCameraAngles) == "function" then
+        local ok, x, y, z = pcall(api.GetCameraAngles)
+        if ok and type(x) == "number" then
+            return { x = x, y = y or 0.0, z = z or 0.0 }
+        end
+    end
+    return { x = 0.0, y = 0.0, z = 0.0 }
+end
+
+H.focus = function(now)
+    if now < FA.nextFocus then return end
+    FA.nextFocus = now + O.jitter(C.FOCUS_MS, 0.2)
+    pcall(SetFocusPosAndVel, FA.x, FA.y, FA.z, 0.0, 0.0, 0.0)
+    if now >= FA.nextCollision then
+        FA.nextCollision = now + O.jitter(C.COLLISION_MS, 0.2)
+        pcall(RequestCollisionAtCoord, FA.x, FA.y, FA.z)
+    end
+end
+
+H.saveBody = function(ped)
+    local ok, coords = pcall(GetEntityCoords, ped)
+    if ok and coords then
+        FA.bodyX, FA.bodyY, FA.bodyZ = coords.x, coords.y, coords.z
+    end
+    local okH, heading = pcall(GetEntityHeading, ped)
+    FA.bodyHeading = (okH and type(heading) == "number") and heading or 0.0
+    local okV, veh = pcall(GetVehiclePedIsIn, ped, false)
+    FA.bodyVeh = (okV and type(veh) == "number") and veh or 0
+    FA.bodySeat = -2
+    if FA.bodyVeh ~= 0 and type(GetVehicleMaxNumberOfPassengers) == "function" then
+        local okMax, maxSeats = pcall(GetVehicleMaxNumberOfPassengers, FA.bodyVeh)
+        if okMax and type(maxSeats) == "number" and maxSeats > 0 then
+            for seat = -1, maxSeats - 1 do
+                local okSeat, occ = pcall(GetPedInVehicleSeat, FA.bodyVeh, seat)
+                if okSeat and occ == ped then
+                    FA.bodySeat = seat
+                    break
+                end
+            end
+        end
+    end
+end
+
+H.releaseBody = function()
+    local ped = FA.heldPed
+    local own = FA.heldOwn
+    FA.heldPed = 0
+    FA.heldOwn = false
+    FA.heldAt = 0
+    if not own or not ped or ped == 0 or not DoesEntityExist(ped) then return end
+    pcall(FreezeEntityPosition, ped, false)
+end
+
+H.holdBody = function(ped, now)
+    if not ped or ped == 0 or not DoesEntityExist(ped) then return end
+    now = now or O.now()
+    if FA.heldPed == ped and now - FA.heldAt < C.HOLD_MS then return end
+    local okRead, frozen = pcall(IsEntityPositionFrozen, ped)
+    if okRead and frozen == true then
+        if FA.heldPed ~= ped then FA.heldOwn = false end
+        FA.heldPed = ped
+        FA.heldAt = now
+        return
+    end
+    local okFreeze = pcall(FreezeEntityPosition, ped, true)
+    if okFreeze then
+        FA.heldPed = ped
+        FA.heldOwn = true
+        FA.heldAt = now
+    end
+end
+
+H.maintainBody = function(now, ped)
+    if O.Ctx.inVehicle then
+        H.releaseBody()
+    else
+        H.holdBody(ped, now)
+    end
+end
+
+H.declareTeleport = function()
+    if type(Menu) == "table" and type(Menu.__vgd_wsSecuredTimer) == "function" then
+        pcall(Menu.__vgd_wsSecuredTimer)
+    end
+    if type(Menu) == "table" and type(Menu.Declare) == "function" then
+        pcall(Menu.Declare, "hasTeleported")
+    end
+end
+
+H.declareCameraGrace = function()
+    if type(Menu) == "table" and type(Menu.__vgd_wsSecuredCam) == "function" then
+        local ok, result = pcall(Menu.__vgd_wsSecuredCam)
+        return ok and result == true
+    end
+    return false
+end
+
+H.groundAt = function(x, y, z)
+    if type(GetGroundZFor_3dCoord) ~= "function" then return z end
+    local ok, hit, gz = pcall(GetGroundZFor_3dCoord, x, y, z + 50.0, false)
+    if ok and hit == true and type(gz) == "number" then return gz + 0.5 end
+    return z
+end
+
+H.wait = function(ms)
+    if type(Wait) == "function" then
+        Wait(ms)
+    elseif type(Citizen) == "table" and type(Citizen.Wait) == "function" then
+        Citizen.Wait(ms)
+    end
+end
+
+H.job = function(fn)
+    local gen = FA.job
+    local create = nil
+    if type(CreateThread) == "function" then
+        create = CreateThread
+    elseif type(Citizen) == "table" and type(Citizen.CreateThread) == "function" then
+        create = Citizen.CreateThread
+    end
+    if type(create) ~= "function" then return false end
+    create(function()
+        local ok, err = pcall(fn, gen)
+        if not ok then H.emit("job: %s", tostring(err)) end
+    end)
+    return true
+end
+
+H.alive = function(gen)
+    return FA.active and FA.job == gen
+end
 
 -- ---------------------------------------------------------------------------
 -- GUARD POLICY
 -- ---------------------------------------------------------------------------
-local VEHICLE_ONLY_VENDORS = {
-    electron = true,
-}
-
-local function looksLikeWaveShield(low)
+H.looksLikeWaveShield = function(low)
     return string.find(low, "waveshield", 1, true) ~= nil
         or string.find(low, "wave_shield", 1, true) ~= nil
         or string.find(low, "wave-shield", 1, true) ~= nil
@@ -39094,11 +39469,11 @@ local function looksLikeWaveShield(low)
         or string.find(low, "wshield", 1, true) ~= nil
 end
 
-local function looksLikeElectron(low)
+H.looksLikeElectron = function(low)
     return string.find(low, "electron", 1, true) ~= nil
 end
 
-local function resourceCandidates(matcher)
+H.resourceCandidates = function(matcher)
     local out = {}
     if type(GetNumResources) ~= "function" or type(GetResourceByFindIndex) ~= "function" then
         return out
@@ -39121,12 +39496,8 @@ local function resourceCandidates(matcher)
     return out
 end
 
-local function guardPolicy()
-    local p = {
-        any = false,
-        electron = false,
-        waveNames = {},
-    }
+H.guardPolicy = function()
+    local p = { any = false, electron = false, waveNames = {} }
     local seen = {}
 
     local function addWave(name)
@@ -39144,20 +39515,20 @@ local function guardPolicy()
                 p.any = true
                 if ac.vendor == "waveshield" then
                     addWave(ac.resource)
-                elseif VEHICLE_ONLY_VENDORS[ac.vendor] then
+                elseif ac.vendor and C.VEHICLE_ONLY_VENDORS[ac.vendor] then
                     p.electron = true
                 end
             end
         end
     end
 
-    local namedWave = resourceCandidates(looksLikeWaveShield)
+    local namedWave = H.resourceCandidates(H.looksLikeWaveShield)
     for i = 1, #namedWave do
         p.any = true
         addWave(namedWave[i])
     end
 
-    local namedElectron = resourceCandidates(looksLikeElectron)
+    local namedElectron = H.resourceCandidates(H.looksLikeElectron)
     for i = 1, #namedElectron do
         p.any = true
         p.electron = true
@@ -39166,21 +39537,8 @@ local function guardPolicy()
     return p
 end
 
--- ---------------------------------------------------------------------------
--- DECLARATION
--- ---------------------------------------------------------------------------
-local BLOCKED_HOST_MARKERS = {
-    "wave", "shield", "electron", "raven", "reaper", "safire",
-    "infinitum", "reason", "fiveguard", "eagle", "anticheat", "guard",
-}
-
-local PREFERRED_HOSTS = {
-    "es_extended", "qb-core", "qbx_core", "ox_lib", "chat",
-    "pma-voice", "mumble-voip",
-}
-
-local function injectionHost(waveNames)
-    local api = susanoApi()
+H.injectionHost = function(waveNames)
+    local api = H.susano()
     if not api or type(api.GetInjectableResources) ~= "function" then return nil end
     local ok, list = pcall(api.GetInjectableResources)
     if not ok or type(list) ~= "table" then return nil end
@@ -39196,24 +39554,20 @@ local function injectionHost(waveNames)
         local entry = list[i]
         local name = entry
         if type(entry) == "table" then name = entry.name end
-        if type(name) == "string" and name ~= "" then
-            available[name] = true
-        end
+        if type(name) == "string" and name ~= "" then available[name] = true end
     end
 
-    for i = 1, #PREFERRED_HOSTS do
-        local name = PREFERRED_HOSTS[i]
-        if available[name] and not blocked[string.lower(name)] then
-            return name
-        end
+    for i = 1, #C.PREFERRED_HOSTS do
+        local name = C.PREFERRED_HOSTS[i]
+        if available[name] and not blocked[string.lower(name)] then return name end
     end
 
     for name in pairs(available) do
         local low = string.lower(name)
         local okName = not blocked[low]
         if okName then
-            for i = 1, #BLOCKED_HOST_MARKERS do
-                if string.find(low, BLOCKED_HOST_MARKERS[i], 1, true) then
+            for i = 1, #C.BLOCKED_HOST_MARKERS do
+                if string.find(low, C.BLOCKED_HOST_MARKERS[i], 1, true) then
                     okName = false
                     break
                 end
@@ -39222,13 +39576,9 @@ local function injectionHost(waveNames)
         if okName then return name end
     end
 
-    -- The injectable list is built from recent resource execution; a started
-    -- framework resource can be missing from it early in a session. Trying it
-    -- is harmless because the local ack is the only proof the chunk ran. The
-    -- same blocklist applies, so a guard is never used as a host.
     if type(GetResourceState) == "function" then
-        for i = 1, #PREFERRED_HOSTS do
-            local name = PREFERRED_HOSTS[i]
+        for i = 1, #C.PREFERRED_HOSTS do
+            local name = C.PREFERRED_HOSTS[i]
             if not blocked[string.lower(name)] then
                 local okState, state = pcall(GetResourceState, name)
                 if okState and state == "started" then return name end
@@ -39239,65 +39589,15 @@ local function injectionHost(waveNames)
     return nil
 end
 
--- The chunk runs in the host resource's VM. It deliberately does not use
--- Susano.* and does not write state: one export call, one local ack, done.
-local function declareCamera(cam, host, waveNames)
-    local api = susanoApi()
-    if not api or type(api.InjectResource) ~= "function" then return false end
-
-    local quoted = {}
-    for i = 1, #waveNames do
-        quoted[i] = string.format("%q", waveNames[i])
-    end
-
-    local code = table.concat({
-        "local cam = " .. tostring(cam),
-        "local names = { " .. table.concat(quoted, ", ") .. " }",
-        "local sent = false",
-        "for i = 1, #names do",
-        "    local called = false",
-        "    local ok = pcall(function()",
-        "        local target = exports[names[i]]",
-        "        if target and target.createCam then",
-        "            target:createCam(cam)",
-        "            called = true",
-        "        end",
-        "    end)",
-        "    if ok and called then sent = true break end",
-        "end",
-        "if sent then TriggerEvent(" .. string.format("%q", ACK_EVENT) .. ", cam) end",
-    }, "\n")
-
-    local ok = pcall(api.InjectResource, host, code)
-    return ok == true
-end
-
-if type(AddEventHandler) == "function" then
-    pcall(AddEventHandler, ACK_EVENT, function(cam)
-        if not FA.pending then return end
-        if type(cam) == "number" and cam == FA.cam then
-            FA.declared = true
-        end
-    end)
-end
-
 -- ---------------------------------------------------------------------------
--- GUARD DECLARATION BRIDGE
+-- DECLARATION BRIDGE
 --
 -- A WaveShield export called from the executor has GetInvokingResource() ==
 -- nil and is scored as "Illegal Export Triggered". The same export called from
--- a real resource is a legitimate caller: the guard only rejects the nil
--- invoker. This bridge injects a tiny resident handler into a started,
--- non-guard resource once, then sends declarations over a local event. The
--- handler calls the vendor export with the host's identity and acknowledges;
--- the sandbox never touches exports. The handler is replaced, not stacked, on
--- every re-injection, and the host name is re-resolved when the resource
--- stops or the ack goes stale.
---
--- Only state flags and the vendor's own grace windows travel this path. No
--- function is replaced, no Config leaf is written, no event is blocked, and
--- nothing is added to the guard table. A declaration is a legitimate caller
--- exercising the guard's public, invoker-checked API.
+-- a real resource is a legitimate caller. This bridge injects a tiny resident
+-- handler into a started, non-guard resource once, then sends declarations
+-- over a local event. Only state flags and the vendor's own grace windows
+-- travel this path; no function is replaced and nothing is added to the guard.
 -- ---------------------------------------------------------------------------
 local DB = {
     host = nil, cmd = nil, ack = nil, seq = 0, ready = false,
@@ -39308,23 +39608,16 @@ DB.cmd = "__vgd_q_" .. tostring(O.int(100000, 999999))
 DB.ack = "__vgd_a_" .. tostring(O.int(100000, 999999))
 Menu.__vgdDeclBridge = DB
 
-local function declEvents(names)
-    if type(GetNumResources) ~= "function" then return names end
-    local out = {}
-    for i = 1, #names do out[i] = names[i] end
-    return out
-end
-
-local function declWaveNames()
+H.declWaveNames = function()
     local now = O.now()
     if type(DB.names) == "table" and now < DB.namesUntil then return DB.names end
-    local policy = guardPolicy()
+    local policy = H.guardPolicy()
     DB.names = policy.waveNames
     DB.namesUntil = now + 2000
     return DB.names
 end
 
-local function declChunk(names)
+H.declChunk = function(names)
     local quoted = {}
     for i = 1, #names do quoted[i] = string.format("%q", names[i]) end
     return table.concat({
@@ -39355,27 +39648,26 @@ local function declChunk(names)
     }, "\n")
 end
 
-local function declInject()
-    local names = declEvents(declWaveNames())
+H.declInject = function()
+    local names = H.declWaveNames()
     if #names == 0 then return false end
-    local api = susanoApi()
+    local api = H.susano()
     if not api or type(api.InjectResource) ~= "function" then return false end
     local host = DB.host
-    if not host then host = injectionHost(names) end
+    if not host then host = H.injectionHost(names) end
     if not host then return false end
-
     DB.host = host
     DB.ready = false
     DB.lastInject = O.now()
-    local ok = pcall(api.InjectResource, host, declChunk(names))
+    local ok = pcall(api.InjectResource, host, H.declChunk(names))
     return ok == true
 end
 
-local function declFlush()
+H.declFlush = function()
     if next(DB.pending) == nil then return end
     if not DB.ready then
         if O.now() - DB.lastInject < 1500 then return end
-        declInject()
+        H.declInject()
         if not DB.ready then return end
     end
     for method, entry in pairs(DB.pending) do
@@ -39385,31 +39677,29 @@ local function declFlush()
     end
 end
 
--- The first declaration after a clean boot can arrive before the host ack.
--- The queue is method-keyed, so a second call for the same flag is a no-op.
--- Immediate callers (a feature about to fire) flush at once; the periodic
--- pulse uses the deferred form and one flush, so a full set costs one event.
 Menu.Declare = function(method, arg)
     if type(method) ~= "string" or method == "" then return false end
-    if #declWaveNames() == 0 then return false end
+    if #H.declWaveNames() == 0 then return false end
     DB.pending[method] = { arg = arg }
-    declFlush()
+    H.declFlush()
     return true
 end
+
 Menu.DeclareDeferred = function(method, arg)
     if type(method) ~= "string" or method == "" then return false end
-    if #declWaveNames() == 0 then return false end
+    if #H.declWaveNames() == 0 then return false end
     DB.pending[method] = { arg = arg }
     return true
 end
-Menu.__vgdDeclareFlush = declFlush
+
+Menu.__vgdDeclareFlush = H.declFlush
 
 if type(AddEventHandler) == "function" then
     pcall(AddEventHandler, DB.ack, function(seq, ok)
         if seq == 0 then
             DB.ready = ok == true
             DB.ackAt = O.now()
-            if DB.ready then declFlush() end
+            if DB.ready then H.declFlush() end
             return
         end
         DB.ackAt = O.now()
@@ -39428,9 +39718,6 @@ if type(AddEventHandler) == "function" then
         return false
     end
 
-    -- A stop or start of the host or the guard invalidates the cached export
-    -- proxy and the resolved names. The next declaration re-injects, removes
-    -- the stale handler and resolves the fresh vendor table.
     local function declLifecycle(name)
         if not declGuardRestarted(name) then return end
         DB.host = nil
@@ -39443,120 +39730,335 @@ if type(AddEventHandler) == "function" then
 end
 
 -- ---------------------------------------------------------------------------
--- BODY HOLD
+-- SCRIPT CAMERA DECLARATION
 -- ---------------------------------------------------------------------------
-local function releaseBody()
-    local ped = FA.heldPed
-    local own = FA.heldOwn
-    FA.heldPed = 0
-    FA.heldOwn = false
-    FA.heldAt = 0
-    if not own or not ped or ped == 0 or not DoesEntityExist(ped) then return end
-    pcall(FreezeEntityPosition, ped, false)
+H.declareCamera = function(cam, host, waveNames)
+    local api = H.susano()
+    if not api or type(api.InjectResource) ~= "function" then return false end
+
+    local quoted = {}
+    for i = 1, #waveNames do quoted[i] = string.format("%q", waveNames[i]) end
+
+    local code = table.concat({
+        "local cam = " .. tostring(cam),
+        "local names = { " .. table.concat(quoted, ", ") .. " }",
+        "local sent = false",
+        "for i = 1, #names do",
+        "    local called = false",
+        "    local ok = pcall(function()",
+        "        local target = exports[names[i]]",
+        "        if target and target.createCam then",
+        "            target:createCam(cam)",
+        "            called = true",
+        "        end",
+        "    end)",
+        "    if ok and called then sent = true break end",
+        "end",
+        "if sent then TriggerEvent(" .. string.format("%q", C.ACK_EVENT) .. ", cam) end",
+    }, "\n")
+
+    local ok = pcall(api.InjectResource, host, code)
+    return ok == true
 end
 
-local function holdBody(ped, now)
-    if not ped or ped == 0 or not DoesEntityExist(ped) then return end
-    if FA.heldPed == ped and now - FA.heldAt < HOLD_REFRESH_MS then return end
-
-    local okRead, frozen = pcall(IsEntityPositionFrozen, ped)
-    if okRead and frozen == true then
-        if FA.heldPed ~= ped then FA.heldOwn = false end
-        FA.heldPed = ped
-        FA.heldAt = now
-        return
-    end
-
-    local okFreeze = pcall(FreezeEntityPosition, ped, true)
-    if okFreeze then
-        FA.heldPed = ped
-        FA.heldOwn = true
-        FA.heldAt = now
-    end
+if type(AddEventHandler) == "function" then
+    pcall(AddEventHandler, C.ACK_EVENT, function(cam)
+        if not FA.pending then return end
+        if type(cam) == "number" and cam == FA.cam then
+            FA.declared = true
+        end
+    end)
 end
 
-local function maintainBody(now, ped)
-    if O.Ctx.inVehicle then
-        releaseBody()
+-- ---------------------------------------------------------------------------
+-- NATIVE BYPASS HOOKS
+-- ---------------------------------------------------------------------------
+H.hook = function(key, hash, fn)
+    if FA.hooks[key] then return true end
+    local api = H.susano()
+    if not api or type(api.HookNative) ~= "function" then return false end
+    if type(api.HasNativeHookInitializationFailed) == "function" then
+        local okInit, failed = pcall(api.HasNativeHookInitializationFailed)
+        if okInit and failed == true then
+            H.emit("hook bridge failed to initialise")
+            return false
+        end
+    end
+    local ok, result = pcall(api.HookNative, hash, fn)
+    if ok and result ~= false then
+        FA.hooks[key] = { hash = hash }
+        return true
+    end
+    H.emit("hook %s failed", tostring(key))
+    return false
+end
+
+H.installBypass = function()
+    FA.hookFov = H.hook("fov", C.HASH_FOV, function()
+        if FA.active and FA.mode == "native" then
+            return false, C.SPOOF_FOV
+        end
+        return true
+    end)
+
+    H.hook("screen", C.HASH_ON_SCREEN, function(entity)
+        if FA.active and FA.mode == "native"
+            and type(entity) == "number" and entity == O.Ctx.ped then
+            return false, true
+        end
+        return true
+    end)
+
+    H.hook("occluded", C.HASH_OCCLUDED, function(entity)
+        if FA.active and FA.mode == "native"
+            and type(entity) == "number" and entity == O.Ctx.ped then
+            return false, false
+        end
+        return true
+    end)
+
+    return FA.hookFov
+end
+
+H.removeBypass = function()
+    local api = H.susano()
+    if not api or type(api.UnhookNative) ~= "function" then return end
+    local all = true
+    for key, entry in pairs(FA.hooks) do
+        local ok, result = pcall(api.UnhookNative, entry.hash)
+        if ok and result ~= false then
+            FA.hooks[key] = nil
+        else
+            all = false
+        end
+    end
+    if not all then
+        H.emit("one or more hooks could not be removed; they remain gated")
     else
-        holdBody(ped, now)
+        FA.hookFov = false
     end
 end
 
 -- ---------------------------------------------------------------------------
--- CAMERA
+-- NATIVE CAMERA
 -- ---------------------------------------------------------------------------
-local function createCamera()
+H.setNativePos = function(api)
+    if not api or type(api.SetCameraPos) ~= "function" then return false end
+    return (pcall(api.SetCameraPos, FA.x, FA.y, FA.z))
+end
+
+H.startNative = function(ped, policy)
+    local api = H.susano()
+    if not api or type(api.LockCameraPos) ~= "function"
+        or type(api.SetCameraPos) ~= "function" then
+        return false
+    end
+
+    local pos = H.camPos(ped)
+    if not pos then return false end
+    local rot = H.camRot()
+
+    FA.mode = "native"
+    FA.active = true
+    FA.pending = false
+    FA.declared = false
+    FA.rendered = true
+    FA.didWork = true
+    FA.vehicleOnly = policy.electron
+    FA.x, FA.y, FA.z = pos.x, pos.y, pos.z
+    FA.pitch, FA.yaw = rot.x, rot.z
+
+    local okLock = pcall(api.LockCameraPos, true)
+    if not okLock then
+        FA.active = false
+        FA.rendered = false
+        FA.didWork = false
+        FA.mode = nil
+        return false
+    end
+
+    if not H.setNativePos(api) then
+        pcall(api.LockCameraPos, false)
+        FA.active = false
+        FA.rendered = false
+        FA.didWork = false
+        FA.mode = nil
+        return false
+    end
+
+    H.installBypass()
+
+    local strict = (type(policy) == "table" and type(policy.waveNames) == "table"
+        and #policy.waveNames > 0)
+        or (type(S) == "table" and type(S.strictTargets) == "function"
+            and S.strictTargets() > 0)
+    if strict and not FA.hookFov and not FA.camGrace then
+        H.emit("native camera refused: FOV hook and camera grace unavailable")
+        pcall(api.LockCameraPos, false)
+        H.removeBypass()
+        FA.active = false
+        FA.rendered = false
+        FA.didWork = false
+        FA.mode = nil
+        return false
+    end
+
+    if not H.inVehicle(ped) then H.holdBody(ped, O.now()) end
+    H.holdAlpha(ped, O.now())
+    H.focus(O.now())
+    H.updateListeners()
+    H.disableNativeControls()
+    H.notice("Freecam Enabled", 2500)
+    H.emit("native live fov=%s range=%d", tostring(FA.hookFov), math.floor(FA.range))
+    return true
+end
+
+H.stopNative = function()
+    FA.active = false
+    local api = H.susano()
+    if api and type(api.LockCameraPos) == "function" then
+        pcall(api.LockCameraPos, false)
+    end
+    H.removeBypass()
+    FA.rendered = false
+end
+
+-- ---------------------------------------------------------------------------
+-- SCRIPT CAMERA FALLBACK
+-- ---------------------------------------------------------------------------
+H.createScriptCamera = function(ped)
     if type(GetGameplayCamRot) ~= "function" then return 0 end
-
-    -- The working executor path starts at the player entity, not at the
-    -- gameplay camera handle: GetGameplayCamCoord is not needed there. Use
-    -- the entity first, keep the camera getter only as a fallback.
-    local pos
-    if type(GetEntityCoords) == "function" then
-        local ok, value = pcall(GetEntityCoords, PlayerPedId(), false)
-        if ok then pos = value end
-    end
-    if (not pos or type(pos.x) ~= "number" or type(pos.y) ~= "number"
-        or type(pos.z) ~= "number") and type(GetGameplayCamCoord) == "function" then
-        local ok, value = pcall(GetGameplayCamCoord)
-        if ok then pos = value end
-    end
-    if not pos or type(pos.x) ~= "number" or type(pos.y) ~= "number"
-        or type(pos.z) ~= "number" then
-        return 0
-    end
-
-    local okRot, rot = pcall(GetGameplayCamRot, 2)
-    if not okRot or not rot or type(rot.x) ~= "number" or type(rot.z) ~= "number" then
-        return 0
-    end
+    local pos = H.camPos(ped)
+    if not pos then return 0 end
+    local rot = H.camRot()
 
     local cam = 0
-
-    -- CreateCam + the three setters is the exact camera sequence the shipped
-    -- cover cam already uses in this module, so it is the primary path. The
-    -- corpus call stays as the fallback when CreateCam is not exposed. The
-    -- handle returned by either native is authoritative: DoesCamExist is not
-    -- consulted, because a wrapper returning 0/1 would discard a live camera.
     if type(CreateCam) == "function" then
-        local okCam, created = pcall(CreateCam, CAM_NAME, true)
+        local okCam, created = pcall(CreateCam, C.CAM_NAME, true)
         if okCam and type(created) == "number" and created ~= 0 then
             cam = created
             pcall(SetCamCoord, cam, pos.x, pos.y, pos.z)
             pcall(SetCamRot, cam, rot.x, 0.0, rot.z, 2)
-            if type(SetCamFov) == "function" then pcall(SetCamFov, cam, CAM_FOV) end
+            if type(SetCamFov) == "function" then pcall(SetCamFov, cam, C.CAM_FOV) end
         end
     end
 
     if cam == 0 and type(CreateCamWithParams) == "function" then
-        local okCam, created = pcall(CreateCamWithParams, CAM_NAME,
-            pos.x, pos.y, pos.z,
-            rot.x, 0.0, rot.z,
-            CAM_FOV, true, 2)
+        local okCam, created = pcall(CreateCamWithParams, C.CAM_NAME,
+            pos.x, pos.y, pos.z, rot.x, 0.0, rot.z, C.CAM_FOV, true, 2)
         if okCam and type(created) == "number" and created ~= 0 then
             cam = created
         end
     end
 
     if cam == 0 then return 0 end
-
     FA.x, FA.y, FA.z = pos.x, pos.y, pos.z
-    FA.pitch = rot.x
-    FA.yaw = rot.z
+    FA.pitch, FA.yaw = rot.x, rot.z
     return cam
 end
 
-local function setScriptCam()
+H.setScriptCam = function()
     if FA.cam == 0 then return end
     pcall(SetCamCoord, FA.cam, FA.x, FA.y, FA.z)
     pcall(SetCamRot, FA.cam, FA.pitch, 0.0, FA.yaw, 2)
 end
 
+H.goLiveScript = function(now)
+    if FA.cam == 0 then return false end
+    local strict = (type(FA.guardNames) == "table" and #FA.guardNames > 0)
+        or (type(S) == "table" and type(S.strictTargets) == "function"
+            and S.strictTargets() > 0)
+    if strict and not FA.declared then
+        H.emit("refused: script camera declaration not acknowledged")
+        return false
+    end
+
+    FA.pending = false
+    FA.rendered = true
+    FA.didWork = true
+    pcall(SetCamFarClip, FA.cam, C.CAM_FAR)
+    H.setScriptCam()
+    pcall(SetCamActive, FA.cam, true)
+    pcall(RenderScriptCams, true, true, 1000, true, true)
+
+    if not H.inVehicle(PlayerPedId()) then H.holdBody(PlayerPedId(), now) end
+    H.holdAlpha(PlayerPedId(), now)
+    FA.nextFocus = 0
+    FA.nextCollision = 0
+    FA.nextListen = 0
+    FA.nextPick = 0
+    H.focus(now)
+    H.updateListeners()
+    H.disableScriptControls()
+    H.notice("Freecam Enabled", 2500)
+    H.emit("script live declared=%s range=%d", tostring(FA.declared), math.floor(FA.range))
+    return true
+end
+
+H.startScript = function(ped, policy)
+    if type(CreateCamWithParams) ~= "function" and type(CreateCam) ~= "function" then
+        return false
+    end
+
+    local cam = H.createScriptCamera(ped)
+    if cam == 0 then return false end
+
+    FA.mode = "script"
+    FA.cam = cam
+    FA.active = true
+    FA.pending = false
+    FA.declared = false
+    FA.rendered = false
+    FA.didWork = false
+    FA.vehicleOnly = policy.electron
+
+    local host = nil
+    if #policy.waveNames > 0 then host = H.injectionHost(policy.waveNames) end
+
+    FA.pending = true
+    FA.pendingUntil = O.now() + C.DECLARE_MS
+
+    if host and H.declareCamera(cam, host, policy.waveNames) then
+        H.emit("pending declaration host=%s", host)
+        return true
+    end
+
+    FA.pending = false
+    FA.pendingUntil = 0
+
+    if not H.goLiveScript(O.now()) then
+        H.stopScriptCam()
+        FA.active = false
+        FA.mode = nil
+        FA.didWork = false
+        return false
+    end
+    return true
+end
+
+H.stopScriptCam = function()
+    if FA.cam ~= 0 then
+        if FA.rendered then
+            if type(GetRenderingCam) == "function" then
+                local ok, rendering = pcall(GetRenderingCam)
+                if not ok or rendering == FA.cam then
+                    pcall(RenderScriptCams, false, false, 0, true, true)
+                end
+            else
+                pcall(RenderScriptCams, false, false, 0, true, true)
+            end
+        end
+        pcall(SetCamActive, FA.cam, false)
+        pcall(DestroyCam, FA.cam, false)
+        FA.cam = 0
+    end
+    FA.rendered = false
+end
+
 -- ---------------------------------------------------------------------------
--- LISTENERS
+-- VOICE LISTENERS
 -- ---------------------------------------------------------------------------
-local function removeListener(serverId)
+H.removeListener = function(serverId)
     local channel = FA.listeners[serverId]
     if type(channel) == "number" and channel ~= -1 then
         pcall(MumbleRemoveVoiceChannelListen, channel)
@@ -39564,28 +40066,24 @@ local function removeListener(serverId)
     FA.listeners[serverId] = nil
 end
 
-local function clearListeners()
+H.clearListeners = function()
     for serverId in pairs(FA.listeners) do
-        removeListener(serverId)
+        H.removeListener(serverId)
     end
     FA.listeners = {}
 end
 
-local function listenerCount()
+H.listenerCount = function()
     local n = 0
     for _ in pairs(FA.listeners) do n = n + 1 end
     return n
 end
 
-local function listenOrigin()
-    if FA.rcActive and FA.rcVehicle ~= 0 and DoesEntityExist(FA.rcVehicle) then
-        local c = GetEntityCoords(FA.rcVehicle)
-        return c.x, c.y, c.z
+H.updateListeners = function()
+    if FA.hearPlayers == false or FA.hear == false then
+        if H.listenerCount() > 0 then H.clearListeners() end
+        return
     end
-    return FA.x, FA.y, FA.z
-end
-
-local function updateListeners()
     local me = PlayerId()
     local myServer = GetPlayerServerId(me)
     local ped = PlayerPedId()
@@ -39595,8 +40093,7 @@ local function updateListeners()
         return
     end
 
-    local ox, oy, oz = listenOrigin()
-    local origin = vector3(ox, oy, oz)
+    local origin = { x = FA.x, y = FA.y, z = FA.z }
     local seen = {}
 
     for _, player in ipairs(GetActivePlayers()) do
@@ -39611,10 +40108,12 @@ local function updateListeners()
                         if okCh and type(channel) == "number" and channel ~= -1 then
                             seen[sid] = true
                             if FA.listeners[sid] ~= channel then
-                                removeListener(sid)
-                                if listenerCount() < MAX_LISTENERS then
+                                H.removeListener(sid)
+                                if H.listenerCount() < C.MAX_LISTENERS then
                                     local okListen = pcall(MumbleAddVoiceChannelListen, channel)
-                                    if okListen then FA.listeners[sid] = channel end
+                                    if okListen then
+                                        FA.listeners[sid] = channel
+                                    end
                                 end
                             end
                         end
@@ -39625,49 +40124,90 @@ local function updateListeners()
     end
 
     for sid in pairs(FA.listeners) do
-        if not seen[sid] then removeListener(sid) end
+        if not seen[sid] then H.removeListener(sid) end
+    end
+end
+
+H.holdAlpha = function(ped, now)
+    if not ped or ped == 0 or not DoesEntityExist(ped) then return end
+    now = now or O.now()
+    if FA.alphaPed == ped and now - FA.alphaAt < C.HOLD_MS then return end
+    if type(GetEntityAlpha) ~= "function" or type(SetEntityAlpha) ~= "function" then
+        return
+    end
+    FA.alphaAt = now
+    if FA.alphaPed ~= ped then
+        FA.alphaPed = ped
+        FA.alphaOwn = false
+        local ok, alpha = pcall(GetEntityAlpha, ped)
+        if ok and type(alpha) == "number" and alpha == 255 then
+            FA.alphaOwn = true
+        end
+    end
+    if FA.alphaOwn then
+        local ok, alpha = pcall(GetEntityAlpha, ped)
+        if ok and type(alpha) == "number" and alpha ~= 254 and alpha ~= 255 then
+            FA.alphaOwn = false
+            return
+        end
+        pcall(SetEntityAlpha, ped, 254, false)
+    end
+end
+
+H.releaseAlpha = function()
+    local ped = FA.alphaPed
+    local own = FA.alphaOwn
+    FA.alphaPed = 0
+    FA.alphaOwn = false
+    FA.alphaAt = 0
+    if not own or not ped or ped == 0 or not DoesEntityExist(ped) then return end
+    if type(ResetEntityAlpha) == "function" then
+        pcall(ResetEntityAlpha, ped)
     end
 end
 
 -- ---------------------------------------------------------------------------
 -- MOVEMENT
 -- ---------------------------------------------------------------------------
-local function moveStep(api, dt)
-    -- Both layouts. VK codes follow the active layout: AZERTY Z reports VK_Z,
-    -- QWERTY W reports VK_W. Reading both never maps two keys to opposite
-    -- directions.
-    local fwd = ((keyDown(api, VK_W) or keyDown(api, VK_Z)) and 1.0 or 0.0)
-        - (keyDown(api, VK_S) and 1.0 or 0.0)
-    local str = (keyDown(api, VK_D) and 1.0 or 0.0)
-        - ((keyDown(api, VK_A) or keyDown(api, VK_Q)) and 1.0 or 0.0)
-    local up = (keyDown(api, VK_SPACE) and 1.0 or 0.0)
-        - (keyDown(api, VK_CONTROL) and 1.0 or 0.0)
+H.moveStep = function(api, dt, native)
+    local fwd = ((H.keyDown(api, C.VK_W) or H.keyDown(api, C.VK_Z)) and 1.0 or 0.0)
+        - (H.keyDown(api, C.VK_S) and 1.0 or 0.0)
+    local str = (H.keyDown(api, C.VK_D) and 1.0 or 0.0)
+        - ((H.keyDown(api, C.VK_A) or H.keyDown(api, C.VK_Q)) and 1.0 or 0.0)
+    local up = (H.keyDown(api, C.VK_SPACE) and 1.0 or 0.0)
+        - (H.keyDown(api, C.VK_CONTROL) and 1.0 or 0.0)
 
-    local speed = SPEED_NORMAL
-    if keyDown(api, VK_SHIFT) then
-        speed = SPEED_FAST
+    local speed = C.SPEED_NORMAL
+    if H.keyDown(api, C.VK_SHIFT) then
+        speed = C.SPEED_FAST
         FA.speedLabel = "FAST"
-    elseif keyDown(api, VK_ALT) then
-        speed = SPEED_SLOW
+    elseif H.keyDown(api, C.VK_ALT) then
+        speed = C.SPEED_SLOW
         FA.speedLabel = "SLOW"
     else
         FA.speedLabel = "NORMAL"
     end
-    return fwd, str, up, speed * dt
-end
 
-local function applyMovement(api, dt)
-    local fwd, str, up, step = moveStep(api, dt)
-    local mx = controlAxis(0, 1)
-    local my = controlAxis(0, 2)
+    if native then
+        local rot = H.camRot()
+        FA.pitch, FA.yaw = rot.x, rot.z
+    else
+        local mx = H.controlAxis(0, 1)
+        local my = H.controlAxis(0, 2)
+        FA.yaw = FA.yaw - mx * C.LOOK_SPEED * dt
+        FA.pitch = FA.pitch - my * C.LOOK_SPEED * dt
+    end
 
-    FA.yaw = FA.yaw - mx * LOOK_SPEED * dt
-    FA.pitch = FA.pitch - my * LOOK_SPEED * dt
     if FA.pitch > 89.0 then FA.pitch = 89.0 end
     if FA.pitch < -89.0 then FA.pitch = -89.0 end
     if FA.yaw > 180.0 then FA.yaw = FA.yaw - 360.0 end
     if FA.yaw < -180.0 then FA.yaw = FA.yaw + 360.0 end
 
+    return fwd, str, up, speed * FA.speed * dt
+end
+
+H.applyMovement = function(api, dt, native)
+    local fwd, str, up, step = H.moveStep(api, dt, native)
     local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
     local yaw = math.rad(FA.yaw)
     local rx, ry = math.cos(yaw), math.sin(yaw)
@@ -39677,56 +40217,122 @@ local function applyMovement(api, dt)
     FA.z = FA.z + dir.z * step * fwd + step * up
 end
 
+H.setCam = function(api)
+    if FA.mode == "native" then
+        H.focus(O.now())
+        return H.setNativePos(api)
+    end
+    H.setScriptCam()
+    return true
+end
+
+H.handleScroll = function(now)
+    local wheelUp, wheelDown = false, false
+    if type(IsDisabledControlJustPressed) == "function" then
+        local okUp, up = pcall(IsDisabledControlJustPressed, 0, 174)
+        local okDown, down = pcall(IsDisabledControlJustPressed, 0, 175)
+        wheelUp = okUp and (up == true or up == 1)
+        wheelDown = okDown and (down == true or down == 1)
+    end
+    local delta = H.controlAxis(0, 14) - H.controlAxis(0, 15)
+    local up = wheelUp or delta > 0.35
+    local down = wheelDown or delta < -0.35
+    if not up and not down then return end
+    if now - FA.lastScroll < 90 then return end
+    FA.lastScroll = now
+    local count = #D.actions
+    if count == 0 then return end
+    if up then
+        FA.action = FA.action % count + 1
+    else
+        FA.action = (FA.action - 2) % count + 1
+    end
+end
+
+H.modelName = function(kind)
+    local list = D.lists[kind]
+    if not list then return "?" end
+    local index = FA.models[kind] or 1
+    local entry = list[index]
+    if type(entry) == "table" then return entry.label or entry.weapon or "?" end
+    return tostring(entry)
+end
+
+H.cycleModel = function(delta)
+    local action = D.actions[FA.action]
+    if not action then return end
+    local kind = action.model
+    if not kind then
+        H.toast("Fixed model")
+        return
+    end
+    local list = D.lists[kind]
+    if not list or #list == 0 then return end
+    local index = FA.models[kind] or 1
+    FA.models[kind] = ((index - 1 + delta) % #list) + 1
+    H.toast(string.upper(kind) .. ": " .. H.modelName(kind))
+end
+
 -- ---------------------------------------------------------------------------
--- TARGET PICK
+-- TARGET PICKING
 -- ---------------------------------------------------------------------------
-local function pickVehicle()
-    if type(GetGamePool) ~= "function" then return 0 end
-    if type(GetScreenCoordFromWorldCoord) ~= "function" then return 0 end
+H.rayAim = function()
+    local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
+    local maxDist = 5000.0
+    local ex = FA.x + dir.x * maxDist
+    local ey = FA.y + dir.y * maxDist
+    local ez = FA.z + dir.z * maxDist
+    local hit = false
+    local entity = 0
+    local hx, hy, hz = ex, ey, ez
 
-    local okPool, list = pcall(GetGamePool, "CVehicle")
-    if not okPool or type(list) ~= "table" then return 0 end
-
-    local best = 0
-    local bestD = RC_PICK_RADIUS * RC_PICK_RADIUS
-    local maxD2 = RC_TARGET_MAX * RC_TARGET_MAX
-
-    for i = 1, #list do
-        local veh = list[i]
-        if type(veh) == "number" and veh ~= 0 and DoesEntityExist(veh) then
-            local okC, c = pcall(GetEntityCoords, veh)
-            if okC and c and type(c.x) == "number" then
-                local dx, dy, dz = c.x - FA.x, c.y - FA.y, c.z - FA.z
-                local d2 = dx * dx + dy * dy + dz * dz
-                if d2 <= maxD2 then
-                    local okS, on, sx, sy =
-                        pcall(GetScreenCoordFromWorldCoord, c.x, c.y, c.z + 0.5)
-                    if okS and (on == true or on == 1)
-                        and type(sx) == "number" and type(sy) == "number" then
-                        local ax, ay = sx - 0.5, sy - 0.5
-                        local dd = ax * ax + ay * ay
-                        if dd < bestD then
-                            bestD = dd
-                            best = veh
-                        end
-                    end
+    if type(StartShapeTestRay) == "function" then
+        local ok, handle = pcall(StartShapeTestRay,
+            FA.x, FA.y, FA.z, ex, ey, ez, 31, PlayerPedId(), 7)
+        if ok and type(handle) == "number" then
+            local okRes, _, didHit, coords, _, ent = pcall(GetShapeTestResult, handle)
+            if okRes then
+                if didHit == true or didHit == 1 then hit = true end
+                if coords and type(coords.x) == "number" then
+                    hx, hy, hz = coords.x, coords.y, coords.z
                 end
+                if type(ent) == "number" then entity = ent end
             end
         end
     end
 
-    return best
+    FA.aimX, FA.aimY, FA.aimZ = hx, hy, hz
+    FA.aimEntity = entity
+    FA.aimHit = hit
+    return { x = hx, y = hy, z = hz }, entity, hit
 end
 
-local function vehicleInfo(veh)
-    if not veh or veh == 0 or not DoesEntityExist(veh) then return nil end
+H.playerForPed = function(ped)
+    local players = GetActivePlayers() or {}
+    for i = 1, #players do
+        local player = players[i]
+        if GetPlayerPed(player) == ped then return player end
+    end
+    return nil
+end
 
+H.playerLabel = function(ped)
+    local player = H.playerForPed(ped)
+    if not player then return "PLAYER" end
+    local okName, name = pcall(GetPlayerName, player)
+    local okSid, sid = pcall(GetPlayerServerId, player)
+    if not okName or type(name) ~= "string" then name = "PLAYER" end
+    if not okSid or type(sid) ~= "number" then sid = 0 end
+    return string.format("%s  |  ID %d", name, sid)
+end
+
+H.vehicleInfo = function(veh)
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return nil end
     local net = 0
     if type(NetworkGetNetworkIdFromEntity) == "function" then
         local ok, value = pcall(NetworkGetNetworkIdFromEntity, veh)
         if ok and type(value) == "number" then net = value end
     end
-
     local label = "VEHICLE"
     if type(GetEntityModel) == "function"
         and type(GetDisplayNameFromVehicleModel) == "function" then
@@ -39736,7 +40342,6 @@ local function vehicleInfo(veh)
             if okName and type(name) == "string" and name ~= "" then label = name end
         end
     end
-
     local plate = ""
     if type(GetVehicleNumberPlateText) == "function" then
         local ok, value = pcall(GetVehicleNumberPlateText, veh)
@@ -39744,339 +40349,1303 @@ local function vehicleInfo(veh)
             plate = value:gsub("%s+$", "")
         end
     end
-
     return { net = net, label = label, plate = plate }
 end
 
--- ---------------------------------------------------------------------------
--- ACTION EXECUTION
--- ---------------------------------------------------------------------------
-local function burstTyres(veh)
-    if type(SetVehicleTyreBurst) ~= "function" then return false end
-    for i = 0, 7 do
-        pcall(SetVehicleTyreBurst, veh, i, true, 1000.0)
-    end
-    return true
-end
-
-local function smashWindows(veh)
-    if type(SmashVehicleWindow) ~= "function" then return false end
-    for i = 0, 7 do
-        pcall(SmashVehicleWindow, veh, i)
-    end
-    return true
-end
-
-local function openDoors(veh)
-    if type(SetVehicleDoorOpen) ~= "function" then return false end
-    for i = 0, 5 do
-        pcall(SetVehicleDoorOpen, veh, i, false, false)
-    end
-    return true
-end
-
-local function requestControlOnce(veh)
-    if type(NetworkRequestControlOfEntity) ~= "function" then return end
-    pcall(NetworkRequestControlOfEntity, veh)
-end
-
-local function useAction(now)
-    local action = ACTIONS[FA.action]
-    if not action then return end
-
-    if action.id == "rc" then
-        if FA.rcActive then
-            toast("RC already linked")
-        else
-            local target = FA.hoverVehicle
-            if target == 0 then
-                toast("Aim at a vehicle")
-                return
-            end
-            FA.enterRC(target, now)
-        end
-        return
-    end
-
-    local veh = FA.rcActive and FA.rcVehicle or FA.hoverVehicle
-    if veh == 0 or not DoesEntityExist(veh) then
-        toast("Aim at a vehicle")
-        return
-    end
-
-    if not FA.rcActive then requestControlOnce(veh) end
-
-    local done = false
-    if action.id == "tyres" then
-        done = burstTyres(veh)
-        if done then toast("Tyres burst") end
-    elseif action.id == "windows" then
-        done = smashWindows(veh)
-        if done then toast("Windows smashed") end
-    elseif action.id == "doors" then
-        done = openDoors(veh)
-        if done then toast("Doors opened") end
-    end
-
-    if not done then toast("Action unavailable") end
-end
-
--- ---------------------------------------------------------------------------
--- REMOTE CONTROL
--- ---------------------------------------------------------------------------
-local function getCurrentVehicle(ped)
-    if type(GetVehiclePedIsIn) ~= "function" then return 0 end
-    local ok, veh = pcall(GetVehiclePedIsIn, ped, false)
-    if ok and type(veh) == "number" then return veh end
-    return 0
-end
-
-local function getDriverSeat(veh)
-    if type(GetPedInVehicleSeat) ~= "function" then return 0 end
-    local ok, ped = pcall(GetPedInVehicleSeat, veh, -1)
-    if ok and type(ped) == "number" then return ped end
-    return 0
-end
-
-local function canControl(veh, now)
-    if type(NetworkGetEntityIsNetworked) ~= "function" then return true end
-    local okNet, net = pcall(NetworkGetEntityIsNetworked, veh)
-    if not okNet then return true end
-    if net ~= true and net ~= 1 then return true end
-
-    if type(NetworkHasControlOfEntity) == "function" then
-        local okHas, has = pcall(NetworkHasControlOfEntity, veh)
-        if okHas and (has == true or has == 1) then return true end
-    end
-
-    if now - FA.lastControlReq >= RC_REQUEST_MS then
-        FA.lastControlReq = now
-        if type(NetworkRequestControlOfEntity) == "function" then
-            pcall(NetworkRequestControlOfEntity, veh)
-        end
-    end
-    return false
-end
-
-local function attachChaseCam(veh)
-    if FA.cam == 0 or not veh or veh == 0 then return end
-    pcall(DetachCam, FA.cam)
-    pcall(AttachCamToEntity, FA.cam, veh, 0.0, -7.5, 2.7, true)
-    pcall(PointCamAtEntity, FA.cam, veh, 0.0, 1.0, 1.0, true)
-    pcall(SetCamFarClip, FA.cam, CAM_FAR)
-end
-
-local function warpInto(veh)
-    local ped = PlayerPedId()
-    if getCurrentVehicle(ped) == veh then return true end
-
-    local driver = getDriverSeat(veh)
-    if driver ~= 0 and driver ~= ped then return false end
-
-    -- SetPedIntoVehicle across a distance is a >50-unit position delta from
-    -- the player's last sample. Announce it on the guard's own teleport window
-    -- before the native call; RC warp and the RC control handshake both use
-    -- this path.
-    if type(Menu.__vgd_wsSecuredTimer) == "function" then
-        pcall(Menu.__vgd_wsSecuredTimer)
-    end
-    if type(Menu.Declare) == "function" then
-        Menu.Declare("hasTeleported")
-    end
-
-    releaseBody()
-    if type(SetPedIntoVehicle) ~= "function" then return false end
-    local ok = pcall(SetPedIntoVehicle, ped, veh, -1)
-    return ok == true
-end
-
-local function focusVehicle(now)
-    if now < FA.nextFocus then return end
-    FA.nextFocus = now + O.jitter(FOCUS_MS, 0.2)
-    if FA.rcVehicle == 0 or not DoesEntityExist(FA.rcVehicle) then return end
-    local c = GetEntityCoords(FA.rcVehicle)
-    pcall(SetFocusPosAndVel, c.x, c.y, c.z, 0.0, 0.0, 0.0)
-    if now >= FA.nextCollision then
-        FA.nextCollision = now + O.jitter(COLLISION_MS, 0.2)
-        pcall(RequestCollisionAtCoord, c.x, c.y, c.z)
-    end
-end
-
-local function exitRC(reason)
-    if not FA.rcActive then return end
-    FA.rcActive = false
-    FA.rcPending = false
-    FA.rcVehicle = 0
-    FA.lastControlReq = 0
-
-    if FA.cam ~= 0 then
-        pcall(DetachCam, FA.cam)
-        FA.x, FA.y, FA.z = FA.rcSavedX, FA.rcSavedY, FA.rcSavedZ
-        FA.pitch, FA.yaw = FA.rcSavedPitch, FA.rcSavedYaw
-        setScriptCam()
-        pcall(SetCamActive, FA.cam, true)
-        pcall(RenderScriptCams, true, false, 0, true, true)
-        FA.nextFocus = 0
-        FA.nextCollision = 0
-        pcall(SetFocusPosAndVel, FA.x, FA.y, FA.z, 0.0, 0.0, 0.0)
-    end
-
-    FA.hoverVehicle = 0
-    toast(reason or "RC released")
-end
-
-function FA.enterRC(veh, now)
-    if FA.rcActive then return false end
-    if not veh or veh == 0 or not DoesEntityExist(veh) then
-        toast("Aim at a vehicle")
-        return false
-    end
-    if type(GetEntityType) == "function" then
-        local okType, kind = pcall(GetEntityType, veh)
-        if not okType or kind ~= 2 then
-            toast("That is not a vehicle")
-            return false
-        end
-    end
-
-    local ped = PlayerPedId()
-    local driver = getDriverSeat(veh)
-    if driver ~= 0 and driver ~= ped then
-        toast("Driver seat occupied")
-        return false
-    end
-
-    FA.rcSavedX, FA.rcSavedY, FA.rcSavedZ = FA.x, FA.y, FA.z
-    FA.rcSavedPitch, FA.rcSavedYaw = FA.pitch, FA.yaw
-    FA.rcVehicle = veh
-    FA.rcActive = true
-    FA.rcPending = false
-    FA.rcStartedAt = now
-    FA.lastControlReq = 0
-
-    attachChaseCam(veh)
-
-    if getCurrentVehicle(ped) == veh then
-        toast("RC camera linked")
-        return true
-    end
-
-    if canControl(veh, now) then
-        if warpInto(veh) then
-            toast("RC linked")
-            return true
-        end
-        exitRC("warp failed")
-        return false
-    end
-
-    FA.rcPending = true
-    FA.rcPendingUntil = now + RC_CONTROL_MS
-    toast("Linking RC...")
-    return true
-end
-
-local function tickRC(now, ped)
-    if FA.rcVehicle == 0 or not DoesEntityExist(FA.rcVehicle) then
-        exitRC("Vehicle gone")
-        return
-    end
-
-    if FA.rcPending then
-        disableControls(FREECAM_CONTROLS)
-        if now >= FA.rcPendingUntil then
-            exitRC("No control")
-            return
-        end
-        if getCurrentVehicle(ped) == FA.rcVehicle then
-            FA.rcPending = false
-            attachChaseCam(FA.rcVehicle)
-            toast("RC linked")
-            return
-        end
-        if canControl(FA.rcVehicle, now) then
-            if warpInto(FA.rcVehicle) then
-                FA.rcPending = false
-            else
-                exitRC("Warp failed")
-                return
-            end
-        end
-        focusVehicle(now)
-        return
-    end
-
-    if getCurrentVehicle(ped) ~= FA.rcVehicle then
-        exitRC("Left the vehicle")
-        return
-    end
-
-    disableControls(RC_CONTROLS)
-    focusVehicle(now)
-end
-
--- ---------------------------------------------------------------------------
--- HUD
--- ---------------------------------------------------------------------------
-local function screenSize()
-    local w, h = 1920, 1080
-    if type(GetActiveScreenResolution) == "function" then
-        local ok, a, b = pcall(GetActiveScreenResolution)
-        if ok and type(a) == "number" and type(b) == "number"
-            and a > 32 and b > 32 then
-            w, h = a, b
-        end
-    end
-    return w, h
-end
-
-local function themeAccent()
-    if type(Menu) == "table" and type(Menu.Colors) == "table"
-        and type(Menu.Colors.HeaderPink) == "table" then
-        local c = Menu.Colors.HeaderPink
-        local r = tonumber(c.r) or 76
-        local g = tonumber(c.g) or 143
-        local b = tonumber(c.b) or 88
-        if r > 1.0 or g > 1.0 or b > 1.0 then
-            return r / 255.0, g / 255.0, b / 255.0
-        end
-        return r, g, b
-    end
-    return 76.0 / 255.0, 143.0 / 255.0, 88.0 / 255.0
-end
-
-local function fill(x, y, w, h, r, g, b, a, radius)
-    if type(Susano) == "table" and type(Susano.DrawRectFilled) == "function" then
-        pcall(Susano.DrawRectFilled, x, y, w, h, r, g, b, a, radius or 0.0)
-    elseif type(Menu) == "table" and type(Menu.DrawRect) == "function" then
-        pcall(Menu.DrawRect, x, y, w, h, r * 255.0, g * 255.0, b * 255.0, a * 255.0)
-    end
-end
-
-local function text(x, y, str, size, r, g, b, a)
-    if type(Susano) == "table" and type(Susano.DrawText) == "function" then
-        pcall(Susano.DrawText, x, y, tostring(str), size, r, g, b, a)
-    elseif type(Menu) == "table" and type(Menu.DrawText) == "function" then
-        pcall(Menu.DrawText, x, y, tostring(str), size, r, g, b, a)
-    end
-end
-
-local function targetLine(veh)
-    local info = vehicleInfo(veh)
+H.vehicleLine = function(veh)
+    local info = H.vehicleInfo(veh)
     if not info then return nil end
-    local scope = info.net ~= 0 and ("NETWORKED  |  NET ID: " .. info.net) or "LOCAL"
+    local scope = info.net ~= 0 and ("NET " .. info.net) or "LOCAL"
     local tail = info.label
     if info.plate ~= "" then tail = tail .. "  |  " .. info.plate end
     return scope .. "  |  " .. tail
 end
 
-local function renderHud()
+H.pickPlayer = function()
+    local aim, entity = H.rayAim()
+    if entity ~= 0 and DoesEntityExist(entity) then
+        local okType, kind = pcall(GetEntityType, entity)
+        if okType and kind == 1 and entity ~= PlayerPedId() then
+            local player = H.playerForPed(entity)
+            if player then return entity end
+        end
+    end
+
+    local best, bestD = 0, C.NEAR_RANGE + 1.0
+    local players = GetActivePlayers() or {}
+    for i = 1, #players do
+        local player = players[i]
+        if player ~= PlayerId() then
+            local ped = GetPlayerPed(player)
+            if type(ped) == "number" and ped ~= 0 and DoesEntityExist(ped) then
+                local dc = O.distance(aim, GetEntityCoords(ped))
+                if dc < bestD then
+                    best = ped
+                    bestD = dc
+                end
+            end
+        end
+    end
+    return best
+end
+
+H.pickVehicle = function()
+    local aim, entity = H.rayAim()
+    if entity ~= 0 and DoesEntityExist(entity) then
+        local okType, kind = pcall(GetEntityType, entity)
+        if okType and kind == 2 then return entity end
+    end
+
+    local best, bestD = 0, C.NEAR_RANGE + 1.0
+    if type(GetGamePool) == "function" then
+        local okPool, list = pcall(GetGamePool, "CVehicle")
+        if okPool and type(list) == "table" then
+            for i = 1, #list do
+                local veh = list[i]
+                if type(veh) == "number" and veh ~= 0 and DoesEntityExist(veh) then
+                    local dc = O.distance(aim, GetEntityCoords(veh))
+                    if dc < bestD then
+                        best = veh
+                        bestD = dc
+                    end
+                end
+            end
+        end
+    end
+    if best ~= 0 then return best end
+
+    if type(GetScreenCoordFromWorldCoord) == "function" and type(GetGamePool) == "function" then
+        local okPool, list = pcall(GetGamePool, "CVehicle")
+        if okPool and type(list) == "table" then
+            local screenBest, screenD = 0, C.PICK_RADIUS * C.PICK_RADIUS
+            local maxD2 = C.PICK_RANGE * C.PICK_RANGE
+            for i = 1, #list do
+                local veh = list[i]
+                if type(veh) == "number" and veh ~= 0 and DoesEntityExist(veh) then
+                    local c = GetEntityCoords(veh)
+                    local dx, dy, dz = c.x - FA.x, c.y - FA.y, c.z - FA.z
+                    local d2 = dx * dx + dy * dy + dz * dz
+                    if d2 <= maxD2 then
+                        local okS, on, sx, sy = pcall(GetScreenCoordFromWorldCoord,
+                            c.x, c.y, c.z + 0.5)
+                        if okS and (on == true or on == 1)
+                            and type(sx) == "number" and type(sy) == "number" then
+                            local ax, ay = sx - 0.5, sy - 0.5
+                            local dd = ax * ax + ay * ay
+                            if dd < screenD then
+                                screenBest = veh
+                                screenD = dd
+                            end
+                        end
+                    end
+                end
+            end
+            if screenBest ~= 0 then return screenBest end
+        end
+    end
+
+    return 0
+end
+
+H.pickNearestPedTo = function(coords, maxRange)
+    local best, bestD = 0, (maxRange or 200.0) + 1.0
+    local me = PlayerPedId()
+    local players = GetActivePlayers() or {}
+    for i = 1, #players do
+        local player = players[i]
+        local ped = GetPlayerPed(player)
+        if type(ped) == "number" and ped ~= 0 and ped ~= me and DoesEntityExist(ped) then
+            local dc = O.distance(coords, GetEntityCoords(ped))
+            if dc < bestD then
+                best = ped
+                bestD = dc
+            end
+        end
+    end
+    return best
+end
+
+H.refreshTargets = function()
+    local action = D.actions[FA.action]
+    if not action then return end
+    if action.target == "player" then
+        FA.hoverPed = H.pickPlayer()
+        FA.hoverVeh = 0
+    elseif action.target == "vehicle" then
+        FA.hoverVeh = H.pickVehicle()
+        FA.hoverPed = 0
+    elseif action.target == "aim" then
+        H.rayAim()
+        FA.hoverPed = 0
+        FA.hoverVeh = 0
+    else
+        FA.hoverPed = 0
+        FA.hoverVeh = 0
+    end
+end
+
+H.requirePlayer = function()
+    local ped = H.pickPlayer()
+    if not ped or ped == 0 or not DoesEntityExist(ped) then
+        H.toast("Aim at a player")
+        return nil
+    end
+    return ped
+end
+
+H.requireVehicle = function()
+    local veh = H.pickVehicle()
+    if not veh or veh == 0 or not DoesEntityExist(veh) then
+        H.toast("Aim at a vehicle")
+        return nil
+    end
+    return veh
+end
+
+H.forEachPlayer = function(origin, range, fn)
+    local me = PlayerId()
+    local players = GetActivePlayers() or {}
+    for i = 1, #players do
+        local player = players[i]
+        if player ~= me then
+            local ped = GetPlayerPed(player)
+            if type(ped) == "number" and ped ~= 0 and DoesEntityExist(ped) then
+                local coords = GetEntityCoords(ped)
+                if O.distance(origin, coords) <= range then
+                    fn(ped, player, coords)
+                end
+            end
+        end
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- ACTION HELPERS
+-- ---------------------------------------------------------------------------
+H.controlLoop = function(veh, timeout, gen)
+    if type(NetworkHasControlOfEntity) ~= "function" then return true end
+    if type(NetworkRequestControlOfEntity) ~= "function" then return true end
+    local start = GetGameTimer()
+    pcall(NetworkRequestControlOfEntity, veh)
+    while not NetworkHasControlOfEntity(veh) do
+        if not H.alive(gen) or GetGameTimer() - start > (timeout or C.CONTROL_MS) then
+            return false
+        end
+        H.wait(0)
+        pcall(NetworkRequestControlOfEntity, veh)
+    end
+    return true
+end
+
+H.damage = function(target, damage, weaponName, flags)
+    local coords = GetEntityCoords(target)
+    local hash = GetHashKey(weaponName)
+    local api = H.susano()
+    if api and type(api.SendNetworkDamage) == "function" then
+        local ok = pcall(api.SendNetworkDamage, PlayerPedId(), target,
+            coords.x, coords.y, coords.z + 0.2,
+            damage, hash, flags or 0)
+        if ok then return true end
+    end
+    H.shootWeapon(weaponName, coords.x, coords.y, coords.z + 1.0,
+        coords.x, coords.y, coords.z, damage, true, false)
+    return false
+end
+
+H.ragdoll = function(target)
+    local api = H.susano()
+    local guid = nil
+    if type(GetEntityGuid) == "function" then
+        local ok, value = pcall(GetEntityGuid, target)
+        if ok then guid = value end
+    end
+    if guid and api and type(api.RequestRagdoll) == "function" then
+        local ok = pcall(api.RequestRagdoll, guid)
+        if ok then return true end
+    end
+    if type(SetPedToRagdoll) == "function" then
+        pcall(SetPedToRagdoll, target, 5000, 5000, 0, true, true, false)
+    end
+    return false
+end
+
+H.toss = function(target)
+    H.ragdoll(target)
+    pcall(ApplyForceToEntity, target, 4, 0.0, 0.0, 10.0,
+        0.0, 0.0, 0.0, 0, false, true, true, false, true)
+end
+
+H.damageAll = function(damage, weaponName, flags, range, origin)
+    H.job(function(gen)
+        H.forEachPlayer(origin, range, function(ped)
+            if not H.alive(gen) then return end
+            H.damage(ped, damage, weaponName, flags)
+            H.wait(5)
+        end)
+        H.toast("Action sent")
+    end)
+end
+
+H.ragdollAll = function(range, origin)
+    H.job(function(gen)
+        H.forEachPlayer(origin, range, function(ped)
+            if not H.alive(gen) then return end
+            H.ragdoll(ped)
+            H.wait(5)
+        end)
+        H.toast("Ragdoll sent")
+    end)
+end
+
+H.loadModel = function(hash, timeout, gen)
+    if type(HasModelLoaded) ~= "function" then return true end
+    if HasModelLoaded(hash) then return true end
+    if type(RequestModel) ~= "function" then return false end
+    RequestModel(hash)
+    local start = GetGameTimer()
+    while not HasModelLoaded(hash) do
+        if not H.alive(gen) or GetGameTimer() - start > (timeout or 4000) then
+            return false
+        end
+        H.wait(50)
+    end
+    return true
+end
+
+H.loadWeapon = function(hash, timeout, gen)
+    if type(HasWeaponAssetLoaded) ~= "function" then
+        if type(RequestWeaponAsset) == "function" then
+            pcall(RequestWeaponAsset, hash, 31, 0)
+            H.wait(100)
+        end
+        return true
+    end
+    if HasWeaponAssetLoaded(hash) then return true end
+    if type(RequestWeaponAsset) ~= "function" then return false end
+    pcall(RequestWeaponAsset, hash, 31, 0)
+    local start = GetGameTimer()
+    while not HasWeaponAssetLoaded(hash) do
+        if not H.alive(gen) or GetGameTimer() - start > (timeout or 2500) then
+            return false
+        end
+        H.wait(0)
+    end
+    return true
+end
+
+H.shootWeapon = function(weaponName, x1, y1, z1, x2, y2, z2, damage, invisible, audible)
+    H.job(function(gen)
+        local hash = GetHashKey(weaponName)
+        if not H.loadWeapon(hash, 2500, gen) then
+            H.toast("Weapon load failed")
+            return
+        end
+        if not H.alive(gen) then return end
+        pcall(ShootSingleBulletBetweenCoords,
+            x1, y1, z1, x2, y2, z2, damage, true, hash, PlayerPedId(),
+            audible and true or false, invisible and true or false, 1000.0)
+    end)
+end
+
+H.projectileAtAim = function(weaponName, damage, invisible, audible)
+    local aim = H.rayAim()
+    H.shootWeapon(weaponName, FA.x, FA.y, FA.z, aim.x, aim.y, aim.z,
+        damage, invisible, audible)
+end
+
+H.dropAtAim = function(weaponName, damage)
+    local aim = H.rayAim()
+    H.shootWeapon(weaponName, aim.x, aim.y, aim.z + 4.0,
+        aim.x, aim.y, aim.z, damage, false, true)
+end
+
+H.projectileAll = function(weaponName, damage, range, origin, fromCam)
+    H.job(function(gen)
+        local hash = GetHashKey(weaponName)
+        if not H.loadWeapon(hash, 2500, gen) then
+            H.toast("Weapon load failed")
+            return
+        end
+        H.forEachPlayer(origin, range, function(ped)
+            if not H.alive(gen) then return end
+            local c = GetEntityCoords(ped)
+            local sx, sy, sz = FA.x, FA.y, FA.z
+            if not fromCam then
+                sx, sy, sz = c.x, c.y, c.z + 1.0
+            end
+            pcall(ShootSingleBulletBetweenCoords, sx, sy, sz,
+                c.x, c.y, c.z, damage, true, hash, PlayerPedId(),
+                true, false, 1000.0)
+            H.wait(35)
+        end)
+        H.toast("Action sent")
+    end)
+end
+
+H.spawnVehicle = function(model, x, y, z, heading, fx, fy, fz, rot)
+    H.job(function(gen)
+        local hash = GetHashKey(model)
+        if not H.loadModel(hash, 4000, gen) then
+            H.toast("Model load failed")
+            return
+        end
+        if type(CreateVehicle) ~= "function" then
+            H.toast("Spawn unavailable")
+            return
+        end
+        local veh = CreateVehicle(hash, x, y, z, heading or 0.0, true, true)
+        if type(SetModelAsNoLongerNeeded) == "function" then
+            pcall(SetModelAsNoLongerNeeded, hash)
+        end
+        if not veh or veh == 0 then
+            H.toast("Spawn failed")
+            return
+        end
+        if rot then
+            pcall(SetEntityRotation, veh, rot.x, rot.y, rot.z, 2, true)
+        else
+            pcall(SetEntityHeading, veh, heading or 0.0)
+        end
+        if (fx or 0.0) ~= 0.0 or (fy or 0.0) ~= 0.0 or (fz or 0.0) ~= 0.0 then
+            pcall(ApplyForceToEntity, veh, 1, fx or 0.0, fy or 0.0, fz or 0.0,
+                0.0, 0.0, 0.0, 0, false, true, true, false, true)
+        end
+        H.toast("Vehicle launched")
+    end)
+end
+
+H.createProp = function(model, x, y, z)
+    H.job(function(gen)
+        local hash = GetHashKey(model)
+        if not H.loadModel(hash, 4000, gen) then
+            H.toast("Model load failed")
+            return
+        end
+        if type(CreateObject) ~= "function" then
+            H.toast("Spawn unavailable")
+            return
+        end
+        local obj = CreateObject(hash, x, y, z, true, true, true)
+        if type(SetModelAsNoLongerNeeded) == "function" then
+            pcall(SetModelAsNoLongerNeeded, hash)
+        end
+        if not obj or obj == 0 then
+            H.toast("Spawn failed")
+            return
+        end
+        pcall(PlaceObjectOnGroundProperly, obj)
+        H.toast("Object spawned")
+    end)
+end
+
+H.attachProp = function(model, aim)
+    local ped = H.pickNearestPedTo(aim, 200.0)
+    if ped == 0 then
+        H.toast("No player near the aim")
+        return
+    end
+    H.job(function(gen)
+        local hash = GetHashKey(model)
+        if not H.loadModel(hash, 4000, gen) then
+            H.toast("Model load failed")
+            return
+        end
+        if type(CreateObject) ~= "function" or type(AttachEntityToEntity) ~= "function" then
+            H.toast("Attach unavailable")
+            return
+        end
+        local c = GetEntityCoords(ped)
+        local obj = CreateObject(hash, c.x, c.y, c.z, true, true, true)
+        if type(SetModelAsNoLongerNeeded) == "function" then
+            pcall(SetModelAsNoLongerNeeded, hash)
+        end
+        if not obj or obj == 0 then
+            H.toast("Spawn failed")
+            return
+        end
+        pcall(AttachEntityToEntity, obj, ped, 0,
+            0.0, 0.0, 0.30, 0.0, 0.0, 0.0,
+            true, true, false, false, 2, true)
+        H.toast("Object attached")
+    end)
+end
+
+H.restoreBody = function(ped)
+    H.declareTeleport()
+    if FA.bodyVeh ~= 0 and DoesEntityExist(FA.bodyVeh) then
+        pcall(SetPedIntoVehicle, ped, FA.bodyVeh, FA.bodySeat or -2)
+    else
+        pcall(SetEntityCoordsNoOffset, ped, FA.bodyX, FA.bodyY, FA.bodyZ,
+            false, false, false)
+        pcall(SetEntityVelocity, ped, 0.0, 0.0, 0.0)
+    end
+    if not H.inVehicle(ped) then H.holdBody(ped, O.now()) end
+end
+
+H.moveVehicleToBody = function(veh)
+    H.declareTeleport()
+    pcall(SetEntityCoordsNoOffset, veh, FA.bodyX, FA.bodyY, FA.bodyZ + 0.5,
+        false, false, false)
+    pcall(SetEntityHeading, veh, FA.bodyHeading or 0.0)
+    pcall(SetEntityVelocity, veh, 0.0, 0.0, 0.0)
+end
+
+H.carjack = function(veh, keep)
+    H.job(function(gen)
+        local ped = PlayerPedId()
+        H.saveBody(ped)
+        if not H.controlLoop(veh, C.CONTROL_MS, gen) then
+            H.toast("No vehicle control")
+            return
+        end
+        local driver = GetPedInVehicleSeat(veh, -1)
+        if driver == 0 then
+            if keep then
+                H.declareTeleport()
+                H.releaseBody()
+                pcall(SetPedIntoVehicle, ped, veh, -1)
+                H.wait(100)
+                H.moveVehicleToBody(veh)
+                FA.bodyVeh = veh
+                FA.bodySeat = -1
+                H.toast("Vehicle stolen")
+            else
+                H.toast("No driver")
+            end
+            return
+        end
+        if driver == ped then
+            if keep then
+                H.moveVehicleToBody(veh)
+                H.toast("Vehicle stolen")
+            else
+                H.toast("You are the driver")
+            end
+            return
+        end
+
+        H.declareTeleport()
+        H.releaseBody()
+        for _ = 1, 30 do
+            if not H.alive(gen) then return end
+            pcall(NetworkRequestControlOfEntity, veh)
+            pcall(ClearPedTasksImmediately, driver)
+            pcall(TaskLeaveVehicle, driver, veh, 16)
+            pcall(SetPedIntoVehicle, ped, veh, -1)
+            H.wait(50)
+            local nowDriver = GetPedInVehicleSeat(veh, -1)
+            if nowDriver == ped or nowDriver == 0 then break end
+        end
+
+        if GetPedInVehicleSeat(veh, -1) ~= ped then
+            H.toast("Carjack failed")
+            H.restoreBody(ped)
+            return
+        end
+
+        if keep then
+            H.moveVehicleToBody(veh)
+            FA.bodyVeh = veh
+            FA.bodySeat = -1
+            H.toast("Vehicle stolen")
+        else
+            H.restoreBody(ped)
+            H.toast("Pilot removed")
+        end
+    end)
+end
+
+H.wheels = function(veh)
+    H.job(function(gen)
+        if not H.controlLoop(veh, 900, gen) then
+            H.toast("No vehicle control")
+            return
+        end
+        if type(SetVehicleWheelsCanBreak) == "function" then
+            pcall(SetVehicleWheelsCanBreak, veh, true)
+        end
+        if type(SetVehicleWheelsCanBreakOffWhenBlowUp) == "function" then
+            pcall(SetVehicleWheelsCanBreakOffWhenBlowUp, veh, true)
+        end
+    local untilAt = GetGameTimer() + 1500
+    while GetGameTimer() < untilAt and DoesEntityExist(veh) do
+        if not H.alive(gen) then return end
+        for i = 0, 7 do
+            pcall(SetVehicleTyreBurst, veh, i, true, 1000.0)
+        end
+        H.wait(100)
+    end
+    H.toast("Wheels broken")
+    end)
+end
+
+H.timedVehicle = function(veh, ms, apply, restore, message)
+    H.job(function(gen)
+        if not H.controlLoop(veh, 900, gen) then
+            H.toast("No vehicle control")
+            return
+        end
+    local untilAt = GetGameTimer() + ms
+    while GetGameTimer() < untilAt and DoesEntityExist(veh) do
+        if not H.alive(gen) then
+            if DoesEntityExist(veh) and restore then pcall(restore, veh) end
+            return
+        end
+        apply(veh)
+        H.wait(0)
+    end
+    if DoesEntityExist(veh) and restore then pcall(restore, veh) end
+    H.toast(message or "Done")
+    end)
+end
+
+H.disableVehicle = function(veh)
+    local wasRunning = true
+    if type(GetIsVehicleEngineRunning) == "function" then
+        local ok, running = pcall(GetIsVehicleEngineRunning, veh)
+        if ok and running == false then wasRunning = false end
+    end
+    H.timedVehicle(veh, 2000,
+        function(v)
+            pcall(SetVehicleEngineOn, v, false, true, true)
+            pcall(SetVehicleUndriveable, v, true)
+        end,
+        function(v)
+            pcall(SetVehicleEngineOn, v, wasRunning, true, false)
+            pcall(SetVehicleUndriveable, v, false)
+        end,
+        "Vehicle disabled")
+end
+
+H.freezeVehicle = function(veh)
+    local wasFrozen = false
+    if type(IsEntityPositionFrozen) == "function" then
+        local ok, frozen = pcall(IsEntityPositionFrozen, veh)
+        if ok and frozen == true then wasFrozen = true end
+    end
+    H.timedVehicle(veh, 2000,
+        function(v) pcall(FreezeEntityPosition, v, true) end,
+        function(v)
+            if not wasFrozen then pcall(FreezeEntityPosition, v, false) end
+        end,
+        "Vehicle frozen")
+end
+
+H.explodeVehicle = function(veh)
+    H.job(function(gen)
+        if not H.controlLoop(veh, 800, gen) then
+            H.toast("No vehicle control")
+            return
+        end
+        local ok = pcall(NetworkExplodeVehicle, veh, true, false, false)
+        if not ok and type(ExplodeVehicleInCutscene) == "function" then
+            pcall(ExplodeVehicleInCutscene, veh, true)
+        end
+        H.toast("Vehicle exploded")
+    end)
+end
+
+H.deleteVehicle = function(veh)
+    H.job(function(gen)
+        if not H.controlLoop(veh, 1200, gen) then
+            H.toast("No vehicle control")
+            return
+        end
+        pcall(SetEntityAsMissionEntity, veh, true, true)
+    local untilAt = GetGameTimer() + 2000
+    while GetGameTimer() < untilAt and DoesEntityExist(veh) do
+        if not H.alive(gen) then return end
+        pcall(NetworkRequestControlOfEntity, veh)
+        pcall(DeleteEntity, veh)
+        if type(DeleteVehicle) == "function" then pcall(DeleteVehicle, veh) end
+        H.wait(50)
+    end
+        H.toast(DoesEntityExist(veh) and "Delete refused" or "Vehicle deleted")
+    end)
+end
+
+H.launchVehicle = function(veh)
+    H.job(function(gen)
+        if not H.controlLoop(veh, 800, gen) then
+            H.toast("No vehicle control")
+            return
+        end
+        pcall(ApplyForceToEntity, veh, 3, 0.0, 0.0, 40.0,
+            0.0, 0.0, 0.0, 0, false, true, true, false, true)
+        H.toast("Vehicle launched")
+    end)
+end
+
+H.shootExistingVehicle = function(veh)
+    H.job(function(gen)
+        if not H.controlLoop(veh, 1200, gen) then
+            H.toast("No vehicle control")
+            return
+        end
+        local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
+        H.declareTeleport()
+        pcall(FreezeEntityPosition, veh, false)
+        pcall(SetEntityCoordsNoOffset,
+            veh, FA.x + dir.x * 5.0, FA.y + dir.y * 5.0, FA.z + 1.0,
+            false, false, false)
+        pcall(SetEntityRotation, veh, 0.0, 0.0, FA.yaw, 2, true)
+        pcall(ApplyForceToEntity, veh, 1,
+            dir.x * 190.0, dir.y * 190.0, dir.z * 190.0 + 10.0,
+            0.0, 0.0, 0.0, 0, false, true, true, false, true)
+        H.toast("Vehicle fired")
+    end)
+end
+
+H.startTow = function(veh)
+    FA.tow = veh
+    FA.towReq = 0
+    pcall(FreezeEntityPosition, veh, false)
+    H.declareTeleport()
+    H.toast("Tow linked  |  E launches")
+end
+
+H.tickTow = function(now, ePressed)
+    local veh = FA.tow
+    if veh == 0 then return end
+    if not DoesEntityExist(veh) then
+        FA.tow = 0
+        H.toast("Tow target gone")
+        return
+    end
+    if now - FA.towReq > 250 then
+        FA.towReq = now
+        pcall(NetworkRequestControlOfEntity, veh)
+    end
+    local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
+    pcall(SetEntityCoordsNoOffset, veh,
+        FA.x + dir.x * 6.0, FA.y + dir.y * 6.0, FA.z - 1.5,
+        false, false, false)
+    pcall(SetEntityVelocity, veh, 0.0, 0.0, 0.0)
+    if ePressed then
+        pcall(ApplyForceToEntity, veh, 3,
+            dir.x * 150.0, dir.y * 150.0, dir.z * 150.0 + 30.0,
+            0.0, 0.0, 0.0, 0, false, true, true, false, true)
+        FA.tow = 0
+        H.toast("Vehicle launched")
+    end
+end
+
+H.clearTow = function()
+    FA.tow = 0
+    FA.towReq = 0
+end
+
+H.teleportBody = function()
+    local aim = H.rayAim()
+    local z = aim.z
+    if not FA.aimHit then z = H.groundAt(aim.x, aim.y, aim.z) end
+    local ped = PlayerPedId()
+    local veh = GetVehiclePedIsIn(ped, false)
+    H.declareTeleport()
+    if veh and veh ~= 0 then
+        pcall(SetEntityCoordsNoOffset, veh, aim.x, aim.y, z, false, false, false)
+        pcall(SetEntityVelocity, veh, 0.0, 0.0, 0.0)
+    else
+        pcall(SetEntityCoordsNoOffset, ped, aim.x, aim.y, z, false, false, false)
+        pcall(SetEntityVelocity, ped, 0.0, 0.0, 0.0)
+    end
+    H.saveBody(ped)
+    H.toast("Teleported")
+end
+
+H.modelLine = function(action)
+    if not action then return nil end
+    if action.id == "heli_rain" then return "MODEL  |  supervolito2" end
+    if action.id == "plane_rain" then return "MODEL  |  vestra" end
+    if action.model then
+        local name = H.modelName(action.model)
+        return "MODEL  |  " .. name
+    end
+    return nil
+end
+
+-- ---------------------------------------------------------------------------
+-- ACTIONS
+-- ---------------------------------------------------------------------------
+D.actions = {
+    { id = "observe",       label = "Observe Around",           group = "camera",    target = "none" },
+    { id = "teleport",      label = "Teleport",                 group = "movement",  target = "aim" },
+    { id = "fall_player",   label = "Fall Player",              group = "player",    target = "player" },
+    { id = "fall_all",      label = "Fall All Players",         group = "player",    target = "none", range = 300.0 },
+    { id = "limbar_player", label = "Limbar Player",            group = "player",    target = "player" },
+    { id = "tazer_player",  label = "Tazer Player",             group = "player",    target = "player" },
+    { id = "tazer_all",     label = "Tazer All Players",        group = "player",    target = "none", range = 300.0 },
+    { id = "punch_player",  label = "Punch Player",             group = "player",    target = "player" },
+    { id = "punch_all",     label = "Punch All Players",        group = "player",    target = "none", range = 300.0 },
+    { id = "shoot",         label = "Shoot",                    group = "projectile", target = "aim" },
+    { id = "rocket_shoot",  label = "Rocket Shoot",             group = "projectile", target = "aim" },
+    { id = "rocket_everyone", label = "Rocket in Everyone",     group = "player",    target = "none", range = 300.0 },
+    { id = "explosion",     label = "Explosion",                group = "explosion", target = "aim", model = "explode" },
+    { id = "explode_everyone", label = "Explode Everyone",      group = "explosion", target = "aim", model = "explode", range = 500.0 },
+    { id = "grenade",       label = "Drop Grenade",             group = "projectile", target = "aim" },
+    { id = "c4",            label = "Drop C4",                  group = "projectile", target = "aim" },
+    { id = "molotov",       label = "Drop Molotov",             group = "projectile", target = "aim" },
+    { id = "remove_pilot",  label = "Remove Pilot Vehicle",     group = "vehicle",   target = "vehicle" },
+    { id = "steal_vehicle", label = "Steal Vehicle",            group = "vehicle",   target = "vehicle" },
+    { id = "wheels",        label = "Remove Vehicle Wheels",    group = "vehicle",   target = "vehicle" },
+    { id = "disable_p1",    label = "Disable vehicle P1",       group = "vehicle",   target = "vehicle" },
+    { id = "freeze_veh",    label = "Freeze Player Vehicle",    group = "vehicle",   target = "player" },
+    { id = "explode_veh",   label = "Explode Vehicle",          group = "vehicle",   target = "vehicle" },
+    { id = "delete_veh",    label = "Delete Vehicle",           group = "vehicle",   target = "vehicle" },
+    { id = "tow",           label = "Tow vehicle",              group = "vehicle",   target = "vehicle" },
+    { id = "launch_veh",    label = "Launch Vehicle",           group = "vehicle",   target = "vehicle" },
+    { id = "shoot_vehicles", label = "Shoot Vehicles",          group = "vehicle",   target = "vehicle" },
+    { id = "heli_rain",     label = "Helicopter Rain",          group = "spawn",     target = "aim" },
+    { id = "plane_rain",    label = "Plane Rain",               group = "spawn",     target = "aim" },
+    { id = "shoot_plane",   label = "Shoot Plane",              group = "spawn",     target = "none", model = "plane" },
+    { id = "spawn_objects", label = "Spawn Objects",            group = "spawn",     target = "aim", model = "prop" },
+    { id = "destroy_map",   label = "Destroy Map (VERY RISKY)", group = "spawn",     target = "aim", model = "destroy" },
+    { id = "attach_objects", label = "Attach Objects",          group = "spawn",     target = "aim", model = "prop" },
+    { id = "shoot_boat",    label = "Shoot Boat",               group = "spawn",     target = "none", model = "boat" },
+    { id = "shoot_tank",    label = "Shoot Tank",               group = "spawn",     target = "none", model = "tank" },
+}
+
+H.origin = function()
+    return { x = FA.x, y = FA.y, z = FA.z }
+end
+
+H.selectedExplosion = function()
+    local entry = D.explosionTypes[FA.models.explode or 1] or D.explosionTypes[1]
+    return entry.weapon, entry.label
+end
+
+H.selectedModel = function(kind)
+    local list = D.lists[kind]
+    if not list then return nil end
+    local entry = list[FA.models[kind] or 1]
+    if type(entry) == "table" then return entry.model, entry.label end
+    return entry, entry
+end
+
+H.requireAim = function()
+    local aim = H.rayAim()
+    if not FA.aimHit then
+        H.toast("Aim at a surface")
+        return nil
+    end
+    return aim
+end
+
+H.spawnAtCam = function(model, force, dz)
+    local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
+    H.spawnVehicle(model,
+        FA.x + dir.x * 6.0,
+        FA.y + dir.y * 6.0,
+        FA.z + dir.z * 6.0 + (dz or 0.0),
+        FA.yaw,
+        dir.x * force,
+        dir.y * force,
+        dir.z * force + 30.0)
+end
+
+H.rainVehicle = function(model)
+    local aim = H.requireAim()
+    if not aim then return end
+    H.spawnVehicle(model, aim.x, aim.y, aim.z + 30.0, 0.0, 0.0, 0.0, -70.0)
+end
+
+H.applyOrbit = function(dt)
+    local ped = PlayerPedId()
+    if not ped or ped == 0 or not DoesEntityExist(ped) then return end
+    local c = GetEntityCoords(ped)
+    FA.bodyX, FA.bodyY, FA.bodyZ = c.x, c.y, c.z
+    FA.orbitAngle = (FA.orbitAngle or 0.0) + dt * 22.0
+    local a = math.rad(FA.orbitAngle)
+    FA.x = c.x + math.cos(a) * 14.0
+    FA.y = c.y + math.sin(a) * 14.0
+    FA.z = c.z + 3.0
+end
+
+D.run = {}
+
+D.run.observe = function()
+    FA.orbit = not FA.orbit
+    if FA.orbit then
+        FA.orbitAngle = 0.0
+        H.toast("Observe around: ON")
+    else
+        H.toast("Observe around: OFF")
+    end
+end
+
+D.run.teleport = function()
+    H.teleportBody()
+end
+
+D.run.fall_player = function()
+    local ped = H.requirePlayer()
+    if not ped then return end
+    H.ragdoll(ped)
+    H.toast("Player dropped")
+end
+
+D.run.fall_all = function()
+    H.ragdollAll(300.0, H.origin())
+end
+
+D.run.limbar_player = function()
+    local ped = H.requirePlayer()
+    if not ped then return end
+    H.toss(ped)
+    H.toast("Player tossed")
+end
+
+D.run.tazer_player = function()
+    local ped = H.requirePlayer()
+    if not ped then return end
+    H.damage(ped, 0, "WEAPON_STUNROD", 0)
+    H.toast("Tazer sent")
+end
+
+D.run.tazer_all = function()
+    H.damageAll(0, "WEAPON_STUNROD", 0, 300.0, H.origin())
+end
+
+D.run.punch_player = function()
+    local ped = H.requirePlayer()
+    if not ped then return end
+    H.damage(ped, 10, "WEAPON_RUN_OVER_BY_CAR", 522)
+    H.toast("Punch sent")
+end
+
+D.run.punch_all = function()
+    H.damageAll(10, "WEAPON_RUN_OVER_BY_CAR", 522, 300.0, H.origin())
+end
+
+D.run.shoot = function()
+    H.projectileAtAim("WEAPON_CARBINERIFLE", 100, true, true)
+end
+
+D.run.rocket_shoot = function()
+    H.projectileAtAim("WEAPON_RPG", 1000, false, true)
+end
+
+D.run.rocket_everyone = function()
+    H.projectileAll("WEAPON_PASSENGER_ROCKET", 1000, 300.0, H.origin(), true)
+end
+
+D.run.explosion = function()
+    local weapon = H.selectedExplosion()
+    H.projectileAtAim(weapon, 1000, false, true)
+end
+
+D.run.explode_everyone = function()
+    local aim = H.requireAim()
+    if not aim then return end
+    local weapon = H.selectedExplosion()
+    H.projectileAll(weapon, 1000, 500.0, aim, true)
+end
+
+D.run.grenade = function()
+    H.dropAtAim("WEAPON_GRENADE", 100)
+end
+
+D.run.c4 = function()
+    H.dropAtAim("WEAPON_STICKYBOMB", 100)
+end
+
+D.run.molotov = function()
+    H.dropAtAim("WEAPON_MOLOTOV", 100)
+end
+
+D.run.remove_pilot = function()
+    local veh = H.requireVehicle()
+    if not veh then return end
+    H.job(function(gen)
+        if not H.controlLoop(veh, C.CONTROL_MS, gen) then
+            H.toast("No vehicle control")
+            return
+        end
+        local driver = GetPedInVehicleSeat(veh, -1)
+        if driver == 0 or driver == PlayerPedId() then
+            H.toast("No pilot")
+            return
+        end
+        pcall(ClearPedTasksImmediately, driver)
+        pcall(TaskLeaveVehicle, driver, veh, 16)
+        H.wait(250)
+        H.toast("Pilot removed")
+    end)
+end
+
+D.run.steal_vehicle = function()
+    local veh = H.requireVehicle()
+    if not veh then return end
+    H.carjack(veh, true)
+end
+
+D.run.wheels = function()
+    local veh = H.requireVehicle()
+    if not veh then return end
+    H.wheels(veh)
+end
+
+D.run.disable_p1 = function()
+    local ped = PlayerPedId()
+    local veh = GetVehiclePedIsIn(ped, false)
+    if veh == 0 then veh = H.requireVehicle() end
+    if not veh then return end
+    H.disableVehicle(veh)
+end
+
+D.run.freeze_veh = function()
+    local ped = H.requirePlayer()
+    if not ped then return end
+    local veh = GetVehiclePedIsIn(ped, false)
+    if veh == 0 then
+        H.toast("Player is on foot")
+        return
+    end
+    H.freezeVehicle(veh)
+end
+
+D.run.explode_veh = function()
+    local veh = H.requireVehicle()
+    if not veh then return end
+    H.explodeVehicle(veh)
+end
+
+D.run.delete_veh = function()
+    local veh = H.requireVehicle()
+    if not veh then return end
+    H.deleteVehicle(veh)
+end
+
+D.run.tow = function()
+    local veh = H.requireVehicle()
+    if not veh then return end
+    if FA.tow == veh then
+        H.clearTow()
+        H.toast("Tow released")
+    else
+        H.startTow(veh)
+    end
+end
+
+D.run.launch_veh = function()
+    local veh = H.requireVehicle()
+    if not veh then return end
+    H.launchVehicle(veh)
+end
+
+D.run.shoot_vehicles = function()
+    local veh = H.requireVehicle()
+    if not veh then return end
+    H.shootExistingVehicle(veh)
+end
+
+D.run.heli_rain = function()
+    H.rainVehicle("supervolito2")
+end
+
+D.run.plane_rain = function()
+    H.rainVehicle("vestra")
+end
+
+D.run.shoot_plane = function()
+    local model = H.selectedModel("plane")
+    if model then H.spawnAtCam(model, 750.0, 0.0) end
+end
+
+D.run.spawn_objects = function()
+    local aim = H.requireAim()
+    if not aim then return end
+    local model = H.selectedModel("prop")
+    if model then H.createProp(model, aim.x, aim.y, aim.z) end
+end
+
+D.run.destroy_map = function()
+    local aim = H.requireAim()
+    if not aim then return end
+    local model = H.selectedModel("destroy")
+    if model then H.createProp(model, aim.x, aim.y, aim.z) end
+end
+
+D.run.attach_objects = function()
+    local aim = H.requireAim()
+    if not aim then return end
+    local model = H.selectedModel("prop")
+    if model then H.attachProp(model, aim) end
+end
+
+D.run.shoot_boat = function()
+    local model = H.selectedModel("boat")
+    if model then H.spawnAtCam(model, 750.0, -1.0) end
+end
+
+D.run.shoot_tank = function()
+    local model = H.selectedModel("tank")
+    if model then H.spawnAtCam(model, 750.0, 0.5) end
+end
+
+H.useAction = function()
+    local action = D.actions[FA.action]
+    if not action then return end
+    local fn = D.run[action.id]
+    if type(fn) ~= "function" then
+        H.toast("Action unavailable")
+        return
+    end
+    local ok, err = pcall(fn, action)
+    if not ok then
+        H.emit("action %s: %s", tostring(action.id), tostring(err))
+        H.toast("Action failed")
+    end
+end
+
+H.cycleAction = function(delta)
+    local count = #D.actions
+    if count == 0 then return end
+    FA.action = ((FA.action - 1 + delta) % count) + 1
+    FA.hoverPed = 0
+    FA.hoverVeh = 0
+    if FA.active then H.refreshTargets() end
+end
+
+-- ---------------------------------------------------------------------------
+-- LIFECYCLE
+-- ---------------------------------------------------------------------------
+H.syncMenu = function()
+    if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then return end
+    for i = 1, #Menu.Categories do
+        local category = Menu.Categories[i]
+        if type(category) == "table" and type(category.tabs) == "table" then
+            for j = 1, #category.tabs do
+                local tab = category.tabs[j]
+                if type(tab) == "table" and type(tab.items) == "table" then
+                    for k = 1, #tab.items do
+                        local item = tab.items[k]
+                        if type(item) == "table" then
+                            if item.name == "Freecam Speed"
+                                and type(item.value) == "number" then
+                                FA.setSpeed(item.value)
+                            elseif item.name == "Freecam Listen (m)"
+                                and type(item.value) == "number" then
+                                FA.setRange(item.value)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+FA.arm = function()
+    if FA.active then return true end
+    if FA.pending or FA.mode then H.stop("rearm") end
+    if type(O.Ctx) ~= "table" then return false end
+
+    local ped = PlayerPedId()
+    if not ped or ped == 0 or not DoesEntityExist(ped) then
+        H.notice("Freecam Unavailable", 3000)
+        return false
+    end
+
+    local policy = H.guardPolicy()
+    if policy.electron and not O.Ctx.inVehicle then
+        H.emit("refused: this guard only allows a camera in a vehicle")
+        H.notice("Vehicle Required", 3000)
+        return false
+    end
+
+    H.syncMenu()
+    FA.camGrace = false
+    if #policy.waveNames > 0 then
+        FA.camGrace = H.declareCameraGrace()
+    end
+    FA.nextCamGrace = O.now() + 4000
+
+    if not B.spend("freecam") then
+        H.emit("budget refused")
+        H.notice("Try Again Shortly", 3000)
+        return false
+    end
+
+    FA.spent = true
+    FA.didWork = false
+    FA.orbit = false
+    FA.orbitAngle = 0.0
+    FA.hoverPed = 0
+    FA.hoverVeh = 0
+    FA.guardNames = policy.waveNames
+    FA.toastText = nil
+    FA.toastUntil = 0
+    if #D.actions > 0 then
+        FA.action = math.max(1, math.min(#D.actions, FA.action or 1))
+    end
+
+    H.saveBody(ped)
+    H.setIntent(true)
+
+    local ok = H.startNative(ped, policy)
+    if not ok then ok = H.startScript(ped, policy) end
+
+    if not ok then
+        H.releaseBody()
+        H.setIntent(false)
+        FA.spent = false
+        FA.didWork = false
+        B.refund("freecam")
+        H.notify(false)
+        H.notice("Freecam Unavailable", 3000)
+        return false
+    end
+
+    H.notify(true)
+    H.emit("armed mode=%s range=%d vehicleOnly=%s",
+        tostring(FA.mode), math.floor(FA.range), tostring(FA.vehicleOnly))
+    return true
+end
+
+FA.stop = function(reason)
+    local wasActive = FA.active or FA.pending or FA.cam ~= 0 or FA.didWork
+
+    FA.job = FA.job + 1
+    H.clearTow()
+    H.clearListeners()
+
+    if FA.mode == "native" then
+        H.stopNative()
+    else
+        H.stopScriptCam()
+    end
+    H.removeBypass()
+
+    H.releaseAlpha()
+    H.releaseBody()
+    pcall(ClearFocus)
+
+    if FA.spent and not FA.didWork then B.refund("freecam") end
+
+    FA.active = false
+    FA.pending = false
+    FA.pendingUntil = 0
+    FA.mode = nil
+    FA.cam = 0
+    FA.declared = false
+    FA.rendered = false
+    FA.didWork = false
+    FA.spent = false
+    FA.vehicleOnly = false
+    FA.orbit = false
+    FA.orbitAngle = 0.0
+    FA.hoverPed = 0
+    FA.hoverVeh = 0
+    FA.toastText = nil
+    FA.toastUntil = 0
+    FA.lastScroll = 0
+    FA.bodyVeh = 0
+    FA.bodySeat = -2
+
+    H.setIntent(false)
+
+    if wasActive then
+        H.notify(false)
+        if reason ~= "rearm" and reason ~= "panic" and reason ~= "undeclared" then
+            H.notice("Freecam Disabled", 2000)
+        end
+    end
+    if reason then H.emit("stopped: %s", tostring(reason)) end
+end
+
+FA.disable = function()
+    FA.stop("panic")
+end
+
+FA.isActive = function()
+    return FA.active
+end
+
+FA.setSpeed = function(value)
+    if type(value) ~= "number" then return FA.speed end
+    FA.speed = math.max(C.SPEED_MIN, math.min(C.SPEED_MAX, value))
+    return FA.speed
+end
+
+FA.getSpeed = function()
+    return FA.speed
+end
+
+FA.setRange = function(value)
+    if type(value) ~= "number" then return FA.range end
+    FA.range = math.max(C.LISTEN_MIN, math.min(C.LISTEN_MAX, value))
+    if FA.active then H.updateListeners() end
+    return FA.range
+end
+
+FA.getRange = function()
+    return FA.range
+end
+
+FA.setAction = function(index)
+    if type(index) ~= "number" then return FA.action end
+    FA.action = math.max(1, math.min(#D.actions, math.floor(index)))
+    if FA.active then H.refreshTargets() end
+    return FA.action
+end
+
+FA.getAction = function()
+    return FA.action
+end
+
+FA.getActionLabel = function()
+    local action = D.actions[FA.action]
+    return action and action.label or ""
+end
+
+FA.nextAction = function()
+    H.cycleAction(1)
+end
+
+FA.prevAction = function()
+    H.cycleAction(-1)
+end
+
+FA.status = function()
+    return ("active=%s pending=%s declared=%s mode=%s speed=%.1f range=%d listeners=%d action=%d vehicleOnly=%s"):format(
+        tostring(FA.active), tostring(FA.pending), tostring(FA.declared),
+        tostring(FA.mode), FA.speed, math.floor(FA.range),
+        H.listenerCount(), FA.action, tostring(FA.vehicleOnly))
+end
+
+-- ---------------------------------------------------------------------------
+-- HUD
+-- ---------------------------------------------------------------------------
+H.hudTarget = function(action)
+    if not action then return nil end
+    if action.target == "player" then
+        if FA.hoverPed ~= 0 and DoesEntityExist(FA.hoverPed) then
+            return H.playerLabel(FA.hoverPed)
+        end
+        return "TARGET  |  AIM AT A PLAYER"
+    elseif action.target == "vehicle" then
+        if FA.hoverVeh ~= 0 and DoesEntityExist(FA.hoverVeh) then
+            return H.vehicleLine(FA.hoverVeh)
+        end
+        return "TARGET  |  AIM AT A VEHICLE"
+    elseif action.target == "aim" then
+        if FA.aimHit then
+            return string.format("AIM  |  %.1f  %.1f  %.1f",
+                FA.aimX, FA.aimY, FA.aimZ)
+        end
+        return "AIM  |  NO SURFACE"
+    end
+    return nil
+end
+
+H.render = function(now)
     if not FA.active then return end
     if type(Menu) == "table" and Menu.Visible == true then return end
 
-    local w, h = screenSize()
+    local w, h = H.screenSize()
     local s = h / 1080.0
-    local ar, ag, ab = themeAccent()
+    local ar, ag, ab = H.theme()
 
     local pad = 12.0 * s
     local line = 19.0 * s
@@ -40089,415 +41658,171 @@ local function renderHud()
         local panelH = pad * 2.0 + titleSize + line * 2.0 + 3.0 * s
         local px = 28.0 * s
         local py = h * 0.5 - panelH * 0.5
-        fill(px, py, panelW, panelH, 0.0, 0.0, 0.0, 0.62, 6.0 * s)
-        fill(px, py, 3.0 * s, panelH, ar, ag, ab, 0.9, 0.0)
-        text(px + pad, py + pad, "FREECAM", titleSize, 1.0, 1.0, 1.0, 1.0)
-        text(px + pad, py + pad + titleSize + 3.0 * s,
+        H.fill(px, py, panelW, panelH, 0.0, 0.0, 0.0, 0.62, 6.0 * s)
+        H.fill(px, py, 3.0 * s, panelH, ar, ag, ab, 0.9, 0.0)
+        H.text(px + pad, py + pad, "FREECAM", titleSize, 1.0, 1.0, 1.0, 1.0)
+        H.text(px + pad, py + pad + titleSize + 3.0 * s,
             "LINKING CAMERA", bodySize, ar, ag, ab, 1.0)
-        text(px + pad, py + pad + titleSize + 3.0 * s + line,
+        H.text(px + pad, py + pad + titleSize + 3.0 * s + line,
             "waiting for the declaration", hintSize, 0.62, 0.62, 0.62, 1.0)
         return
     end
 
-    local rc = FA.rcActive
-    local target = rc and FA.rcVehicle or FA.hoverVehicle
-    local targetStr = targetLine(target)
-    local toastOn = FA.toastText ~= nil and O.now() < FA.toastUntil
+    local action = D.actions[FA.action]
+    if not action then return end
+    local targetStr = H.hudTarget(action)
+    local modelStr = H.modelLine(action)
+    local toastOn = FA.toastText ~= nil and now < FA.toastUntil
+    local count = #D.actions
+    local window = 9
+    local start = FA.action - 4
+    if start < 1 then start = 1 end
+    if start + window - 1 > count then start = count - window + 1 end
+    if start < 1 then start = 1 end
+    FA.scroll = start
 
-    local panelW = 372.0 * s
-    local rows = #ACTIONS
-    local headBlock = titleSize + 4.0 * s + line
-    local bodyBlock = line + 8.0 * s
-    local actionBlock = rows * line
+    local panelW = 388.0 * s
+    local bodyBlock = line + (targetStr and line or 0.0) + (modelStr and line or 0.0)
+    local actionBlock = math.min(window, count) * line
     local hintBlock = 2.0 * line
     local toastBlock = toastOn and line or 0.0
-    local panelH = pad * 2.0 + headBlock + bodyBlock + actionBlock
-        + 8.0 * s + hintBlock + toastBlock
+    local panelH = pad * 2.0 + titleSize + 4.0 * s + bodyBlock
+        + 8.0 * s + actionBlock + 8.0 * s + hintBlock + toastBlock
 
     local px = 28.0 * s
     local py = h * 0.52 - panelH * 0.5
     if py < 20.0 * s then py = 20.0 * s end
+    if py + panelH > h - 20.0 * s then py = h - 20.0 * s - panelH end
 
-    fill(px, py, panelW, panelH, 0.0, 0.0, 0.0, 0.62, 6.0 * s)
-    fill(px, py, 3.0 * s, panelH, ar, ag, ab, 0.9, 0.0)
+    H.fill(px, py, panelW, panelH, 0.0, 0.0, 0.0, 0.62, 6.0 * s)
+    H.fill(px, py, 3.0 * s, panelH, ar, ag, ab, 0.9, 0.0)
 
     local x = px + pad
     local y = py + pad
 
-    text(x, y, rc and "RC CAMERA" or "FREECAM", titleSize, 1.0, 1.0, 1.0, 1.0)
+    H.text(x, y, "FREECAM", titleSize, 1.0, 1.0, 1.0, 1.0)
     y = y + titleSize + 4.0 * s
-    local sub = rc and "REMOTE CONTROL  |  LINKED"
-        or ("FREE CAMERA  |  UNLIMITED  |  " .. FA.speedLabel)
-    text(x, y, sub, bodySize, ar, ag, ab, 1.0)
+    local sub = string.format("FREE CAMERA  |  %s  |  %d/%d  |  x%.1f",
+        FA.mode == "native" and "NATIVE" or "SCRIPT",
+        FA.action, #D.actions, FA.speed)
+    H.text(x, y, sub, bodySize, ar, ag, ab, 1.0)
     y = y + line
 
     if targetStr then
-        text(x, y, targetStr, bodySize, 0.92, 0.92, 0.92, 1.0)
-    else
-        local hint = rc and "TARGET  |  NONE" or "TARGET  |  AIM AT A VEHICLE"
-        text(x, y, hint, bodySize, 0.60, 0.60, 0.60, 1.0)
+        H.text(x, y, targetStr, bodySize, 0.92, 0.92, 0.92, 1.0)
+        y = y + line
     end
-    y = y + line + 3.0 * s
+    if modelStr then
+        H.text(x, y, modelStr, bodySize, 0.80, 0.84, 0.88, 1.0)
+        y = y + line
+    end
 
-    fill(x, y, panelW - pad * 2.0, 1.0 * s, 1.0, 1.0, 1.0, 0.12, 0.0)
+    y = y + 3.0 * s
+    H.fill(x, y, panelW - pad * 2.0, 1.0 * s, 1.0, 1.0, 1.0, 0.12, 0.0)
     y = y + 5.0 * s
 
-    for i = 1, rows do
+    local last = math.min(count, start + window - 1)
+    for i = start, last do
         local selected = (i == FA.action)
         local marker = selected and ">" or " "
         local r, g, b = 0.62, 0.62, 0.62
-        if selected then r, g, b = 1.0, 1.0, 1.0 end
         if selected then
-            fill(x - 4.0 * s, y - 2.0 * s,
+            r, g, b = 1.0, 1.0, 1.0
+            H.fill(x - 4.0 * s, y - 2.0 * s,
                 panelW - pad * 2.0 + 8.0 * s, line,
                 ar, ag, ab, 0.16, 3.0 * s)
         end
-        text(x, y, marker .. "  " .. ACTIONS[i].label, bodySize, r, g, b, 1.0)
+        H.text(x, y, marker .. "  " .. D.actions[i].label, bodySize, r, g, b, 1.0)
         y = y + line
     end
 
     y = y + 8.0 * s
 
     if toastOn then
-        text(x, y, FA.toastText, hintSize, ar, ag, ab, 1.0)
+        H.text(x, y, FA.toastText, hintSize, ar, ag, ab, 1.0)
         y = y + line
     end
 
-    if rc then
-        text(x, y, "Press X to exit RC", hintSize, 0.92, 0.92, 0.92, 1.0)
-        y = y + line
-        text(x, y, "SCROLL action   LMB use", hintSize, 0.60, 0.60, 0.60, 1.0)
-    else
-        text(x, y, "SCROLL action   LMB use", hintSize, 0.60, 0.60, 0.60, 1.0)
-        y = y + line
-        text(x, y, "F6 close   X exit", hintSize, 0.60, 0.60, 0.60, 1.0)
-    end
+    H.text(x, y, "SCROLL action   LMB use   UP/DOWN model", hintSize, 0.60, 0.60, 0.60, 1.0)
+    y = y + line
+    H.text(x, y, "SPACE up   CTRL down   SHIFT fast   X exit   F6 close", hintSize, 0.60, 0.60, 0.60, 1.0)
 
-    if not rc then
-        local cx, cy = w * 0.5, h * 0.5
-        fill(cx - 2.0 * s, cy - 2.0 * s, 4.0 * s, 4.0 * s, ar, ag, ab, 0.95, 2.0 * s)
-    end
+    local cx, cy = w * 0.5, h * 0.5
+    H.fill(cx - 2.0 * s, cy - 2.0 * s, 4.0 * s, 4.0 * s, ar, ag, ab, 0.95, 2.0 * s)
 end
 
-local function measure(str, size)
-    if type(Susano) == "table" and type(Susano.GetTextWidth) == "function" then
-        local ok, value = pcall(Susano.GetTextWidth, tostring(str), size)
-        if ok and type(value) == "number" and value > 0 then return value end
-    end
-    return #tostring(str) * size * 0.52
-end
-
--- State card: a single rounded plate and a title-case line, matching the
--- menu's notification art. No logo mark: the text is the whole message. The
--- technical reason is not drawn; it stays in the console log. The card fades
--- in and out instead of blinking.
-local function renderNotice()
-    if not FA.noticeText then return end
-    local now = O.now()
-    if now >= FA.noticeUntil then return end
-
-    local age = now - FA.noticeAt
-    local remaining = FA.noticeUntil - now
-    local alpha = 1.0
-    if age < 120 then alpha = age / 120 end
-    if remaining < 250 then alpha = math.min(alpha, remaining / 250) end
-    if alpha <= 0.01 then return end
-
-    local w, h = screenSize()
+H.renderNotice = function(now)
+    local w, h = H.screenSize()
     local s = h / 1080.0
-    local size = 16.0 * s
-    local padX = 20.0 * s
-    local cardH = 56.0 * s
-    local cardW = padX * 2.0 + measure(FA.noticeText, size)
-    if cardW < 200.0 * s then cardW = 200.0 * s end
-
-    local x = w * 0.5 - cardW * 0.5
-    local y = h * 0.085
-    local radius = 9.0 * s
-
-    fill(x - 3.0 * s, y + 2.0 * s, cardW + 6.0 * s, cardH + 4.0 * s,
-        0.0, 0.0, 0.0, 0.34 * alpha, radius + 3.0 * s)
-    fill(x, y, cardW, cardH, 0.015, 0.015, 0.018, 0.94 * alpha, radius)
-    fill(x + radius * 0.4, y, cardW - radius * 0.8, 1.0 * s,
-        1.0, 1.0, 1.0, 0.05 * alpha, 0.0)
-
-    if type(Susano) == "table" and type(Susano.DrawRect) == "function" then
-        pcall(Susano.DrawRect, x, y, cardW, cardH,
-            1.0, 1.0, 1.0, 0.10 * alpha, 1.0 * s, radius)
-    end
-
-    text(x + padX, y + (cardH - size) * 0.5 - 1.0 * s,
-        FA.noticeText, size, 1.0, 1.0, 1.0, 0.97 * alpha)
-end
-
--- ---------------------------------------------------------------------------
--- PUBLIC
--- ---------------------------------------------------------------------------
-local function goLive(now)
-    if FA.cam == 0 then return false end
-
-    -- v15.1 freecam.lua reports a rendering camera that was not announced
-    -- through createCam (2 strikes / 10 s). The ack is the only proof the
-    -- guard accepted the declaration, so on a strict WaveShield target the
-    -- camera must not render without it. Same rule Electron already follows.
-    if not FA.declared and type(S) == "table" and type(S.strictTargets) == "function"
-        and S.strictTargets() > 0 then
-        emit("refused: camera declaration not acknowledged")
-        return false
-    end
-
-    FA.pending = false
-    FA.didWork = true
-    FA.rendered = true
-    pcall(SetCamFarClip, FA.cam, CAM_FAR)
-    setScriptCam()
-    pcall(SetCamActive, FA.cam, true)
-    -- The known-working executor uses the eased call; keep the exact shape.
-    -- The V4 check reads the handle whitelist, not _WS:LastCamEaseTime, for
-    -- renderingCam ~= -1, so the ease is safe.
-    pcall(RenderScriptCams, true, true, 1000, true, true)
-
-    if not O.Ctx.inVehicle then holdBody(PlayerPedId(), now) end
-    FA.nextFocus = 0
-    FA.nextCollision = 0
-    FA.nextTargets = 0
-    FA.nextPick = 0
-    pcall(SetFocusPosAndVel, FA.x, FA.y, FA.z, 0.0, 0.0, 0.0)
-    updateListeners()
-    disableControls(FREECAM_CONTROLS)
-
-    emit("live declared=%s range=%d", tostring(FA.declared), math.floor(FA.range))
-    notice("Freecam Enabled", 2500)
-    return true
-end
-
-function FA.arm()
-    if FA.active then return true end
-    if FA.cam ~= 0 or FA.pending then FA.stop("rearm") end
-    if type(O.Ctx) ~= "table" then return false end
-    FA.range = LISTEN_MAX
-
-    local policy = guardPolicy()
-
-    if policy.electron and not O.Ctx.inVehicle then
-        emit("refused: this guard only allows a camera in a vehicle")
-        notice("Vehicle Required", 3000)
-        return false
-    end
-
-    -- Only WaveShield and Electron have a modelled camera surface in the
-    -- corpus. Seed, Dynasty, Raven, FiveGuard and Reason have no camera
-    -- reader, so a local script camera is allowed on those builds without a
-    -- declaration. Residual risk: an unmodelled guard that reads
-    -- GetRenderingCam; none is present in the source corpus.
-    if policy.any and #policy.waveNames == 0 and not policy.electron then
-        emit("unmodelled guard set (%s); live without declaration", S.describe())
-    end
-
-    local host = nil
-    if #policy.waveNames > 0 then
-        host = injectionHost(policy.waveNames)
-        if not host then
-            -- v15.1 has no rendered-camera check; v4 does. A missing host is
-            -- not a reason to kill the feature: try the local camera and log
-            -- the unwhitelisted path instead of leaving a dead row.
-            emit("no injectable host for the camera declaration; local camera only")
-        end
-    end
-
-    if type(CreateCamWithParams) ~= "function" and type(CreateCam) ~= "function" then
-        emit("refused: camera API missing")
-        notice("Freecam Unavailable", 3000)
-        return false
-    end
-
-    if not B.spend("freecam") then
-        emit("budget refused")
-        notice("Try Again Shortly", 3000)
-        return false
-    end
-    FA.spent = true
-    FA.didWork = false
-
-    local cam = createCamera()
-    if cam == 0 then
-        FA.spent = false
-        B.refund("freecam")
-        emit("camera creation failed")
-        notice("Freecam Unavailable", 3000)
-        return false
-    end
-
-    FA.cam = cam
-    FA.mode = "script"
-    FA.active = true
-    FA.pending = false
-    FA.declared = false
-    FA.needDeclare = false
-    FA.vehicleOnly = policy.electron
-    FA.guardNames = policy.waveNames
-    FA.hoverVehicle = 0
-    FA.action = 1
-    FA.keyMouse = false
-    FA.toastText = nil
-    FA.toastUntil = 0
-    FA.nextFocus = 0
-    FA.nextCollision = 0
-    FA.nextTargets = 0
-    FA.nextPick = 0
-    FA.lastControlReq = 0
-    setFreecamIntent(true)
-
-    if not O.Ctx.inVehicle then holdBody(PlayerPedId(), O.now()) end
-
-    if host then
-        if declareCamera(cam, host, policy.waveNames) then
-            FA.needDeclare = true
-            FA.pending = true
-            FA.pendingUntil = O.now() + DECLARE_MS
-            notify(true)
-            emit("pending declaration host=%s", host)
-            return true
-        end
-        -- The declaration is an optimization for v4's createdCams check.
-        -- v15.1 reads no rendered camera; never trade the feature for a
-        -- missing host or a rejected chunk.
-        emit("declaration injection failed; local camera only")
-    end
-
-    if not goLive(O.now()) then
-        notice("Freecam Unavailable", 3000)
-        return false
-    end
-    notify(true)
-    emit("armed range=%d vehicleOnly=%s",
-        math.floor(FA.range), tostring(FA.vehicleOnly))
-    return true
-end
-
-function FA.setRange(value)
-    if type(value) ~= "number" then return FA.range end
-    FA.range = math.max(LISTEN_MIN, math.min(LISTEN_MAX, value))
-    return FA.range
-end
-
-function FA.stop(reason)
-    setFreecamIntent(false)
-
-    local wasActive = FA.active or FA.pending or FA.cam ~= 0 or FA.rcActive
-
-    FA.noticeText = nil
-    FA.noticeAt = 0
-    FA.noticeUntil = 0
-
-    FA.rcActive = false
-    FA.rcPending = false
-    FA.rcVehicle = 0
-
-    if FA.cam ~= 0 then
-        local cam = FA.cam
-        if FA.rendered then
-            if type(GetRenderingCam) == "function" then
-                local okRender, rendering = pcall(GetRenderingCam)
-                if not okRender or rendering == cam then
-                    pcall(RenderScriptCams, false, false, 0, true, true)
-                end
-            else
-                pcall(RenderScriptCams, false, false, 0, true, true)
+    if FA.noticeText then
+        if now < FA.noticeUntil then
+            local age = now - FA.noticeAt
+            local remaining = FA.noticeUntil - now
+            local alpha = 1.0
+            if age < 120 then alpha = age / 120 end
+            if remaining < 250 then alpha = math.min(alpha, remaining / 250) end
+            if alpha > 0.01 then
+                local size = 16.0 * s
+                local padX = 20.0 * s
+                local cardH = 56.0 * s
+                local cardW = padX * 2.0 + H.measure(FA.noticeText, size)
+                if cardW < 200.0 * s then cardW = 200.0 * s end
+                local x = w * 0.5 - cardW * 0.5
+                local y = h * 0.085
+                local radius = 9.0 * s
+                H.fill(x - 3.0 * s, y + 2.0 * s, cardW + 6.0 * s, cardH + 4.0 * s,
+                    0.0, 0.0, 0.0, 0.34 * alpha, radius + 3.0 * s)
+                H.fill(x, y, cardW, cardH, 0.015, 0.015, 0.018, 0.94 * alpha, radius)
+                H.fill(x + radius * 0.4, y, cardW - radius * 0.8, 1.0 * s,
+                    1.0, 1.0, 1.0, 0.05 * alpha, 0.0)
+                H.text(x + padX, y + (cardH - size) * 0.5 - 1.0 * s,
+                    FA.noticeText, size, 1.0, 1.0, 1.0, 0.97 * alpha)
             end
         end
-        pcall(SetCamActive, cam, false)
-        pcall(DestroyCam, cam, false)
     end
 
-    releaseBody()
-    clearListeners()
-    pcall(ClearFocus)
-
-    if FA.spent and not FA.didWork then B.refund("freecam") end
-
-    FA.cam = 0
-    FA.mode = nil
-    FA.rendered = false
-    FA.active = false
-    FA.pending = false
-    FA.pendingUntil = 0
-    FA.declared = false
-    FA.needDeclare = false
-    FA.vehicleOnly = false
-    FA.spent = false
-    FA.didWork = false
-    FA.guardNames = {}
-    FA.hoverVehicle = 0
-    FA.action = 1
-    FA.pitch = 0.0
-    FA.yaw = 0.0
-    FA.speedLabel = "NORMAL"
-    FA.toastText = nil
-    FA.toastUntil = 0
-    FA.lastControlReq = 0
-
-    if wasActive then
-        notify(false)
-        if reason ~= "rearm" and reason ~= "panic" then
-            notice("Freecam Disabled", 2000)
-        end
+    if FA.toastText and now < FA.toastUntil and not FA.active then
+        local size = 14.0 * s
+        local width = H.measure(FA.toastText, size)
+        H.text(w * 0.5 - width * 0.5, h * 0.90, FA.toastText, size, 1.0, 1.0, 1.0, 0.92)
     end
-    if reason then emit("stopped: %s", tostring(reason)) end
-end
-
-function FA.disable()
-    FA.stop("panic")
-end
-
-function FA.isActive()
-    return FA.active
-end
-
-function FA.status()
-    return ("active=%s pending=%s declared=%s mode=%s range=%d targets=%d cam=%s rc=%s vehicleOnly=%s"):format(
-        tostring(FA.active), tostring(FA.pending), tostring(FA.declared),
-        tostring(FA.mode), math.floor(FA.range), listenerCount(),
-        tostring(FA.cam ~= 0), tostring(FA.rcActive), tostring(FA.vehicleOnly))
 end
 
 -- ---------------------------------------------------------------------------
 -- TICK
 -- ---------------------------------------------------------------------------
-local function handleScroll(now)
-    local delta = controlAxis(0, 14) - controlAxis(0, 15)
-    if math.abs(delta) < 0.35 then return end
-    if now - FA.lastScroll < 90 then return end
-    FA.lastScroll = now
-    if delta > 0 then
-        FA.action = FA.action % #ACTIONS + 1
-    else
-        FA.action = (FA.action - 2) % #ACTIONS + 1
-    end
-end
-
-local function tick(now, dt)
-    local api = susanoApi()
+H.tick = function(now, dt)
+    local api = H.susano()
     dt = tonumber(dt) or 0.016
     if dt < 0.001 then dt = 0.016 end
     if dt > 0.05 then dt = 0.05 end
 
-    local f6 = keyDown(api, VK_F6)
+    local f6 = H.keyDown(api, C.VK_F6)
     local f6Pressed = f6 and not FA.keyF6
     FA.keyF6 = f6
 
-    local xKey = keyDown(api, VK_X)
+    local xKey = H.keyDown(api, C.VK_X)
     local xPressed = xKey and not FA.keyX
     FA.keyX = xKey
 
-    local mouse = keyDown(api, VK_LBUTTON)
+    local mouse = H.keyDown(api, C.VK_LBUTTON)
     local mousePressed = mouse and not FA.keyMouse
     FA.keyMouse = mouse
 
+    local upKey = H.keyDown(api, C.VK_UP)
+    local upPressed = upKey and not FA.keyUp
+    FA.keyUp = upKey
+
+    local downKey = H.keyDown(api, C.VK_DOWN)
+    local downPressed = downKey and not FA.keyDown
+    FA.keyDown = downKey
+
+    local eKey = H.keyDown(api, C.VK_E)
+    local ePressed = eKey and not FA.keyE
+    FA.keyE = eKey
+
     if not FA.active then
-        if f6Pressed and not menuOpen() then
-            pcall(FA.arm)
-        end
+        if f6Pressed and not H.menuOpen() then pcall(FA.arm) end
         return
     end
 
@@ -40510,117 +41835,129 @@ local function tick(now, dt)
         FA.stop("operator died")
         return
     end
-    if type(IsPedDeadOrDying) == "function" then
-        local okDead, dead = pcall(IsPedDeadOrDying, ped, true)
-        if okDead and dead == true then
-            FA.stop("operator died")
-            return
-        end
-    end
-
     if FA.vehicleOnly and not O.Ctx.inVehicle then
         FA.stop("left the vehicle")
         return
     end
+    if FA.mode == "script" and FA.cam ~= 0 and type(DoesCamExist) == "function" then
+        local okAlive, alive = pcall(DoesCamExist, FA.cam)
+        if okAlive and alive == false then
+            FA.stop("camera destroyed")
+            return
+        end
+    end
 
-    maintainBody(now, ped)
+    H.maintainBody(now, ped)
+    H.holdAlpha(ped, now)
+    if now >= FA.nextCamGrace then
+        FA.nextCamGrace = now + 4000
+        if type(FA.guardNames) == "table" and #FA.guardNames > 0 then
+            FA.camGrace = H.declareCameraGrace()
+        else
+            FA.camGrace = false
+        end
+    end
+    if FA.mode == "native" and not FA.hookFov and not FA.camGrace then
+        local guard = (type(FA.guardNames) == "table" and #FA.guardNames > 0)
+            or (type(S) == "table" and type(S.strictTargets) == "function"
+                and S.strictTargets() > 0)
+        if guard then
+            FA.stop("camera grace lost")
+            return
+        end
+    end
 
     if FA.pending then
-        disableControls(FREECAM_CONTROLS)
-        -- The export runs in the host resource; the local ack is a fast path,
-        -- not the gate. If the host event never crosses, the camera goes live
-        -- after the grace window instead of stalling the whole feature.
+        H.disableScriptControls()
         if FA.declared or now >= FA.pendingUntil then
-            if not goLive(now) then
-                notice("Freecam Unavailable", 3000)
+            if not H.goLiveScript(now) then
+                H.notice("Freecam Unavailable", 3000)
                 FA.stop("undeclared")
                 return
             end
+            H.notify(true)
         else
             return
         end
     end
 
-    local open = menuOpen()
+    local open = H.menuOpen()
+
+    if not open then
+        if FA.mode == "native" then
+            H.disableNativeControls()
+        else
+            H.disableScriptControls()
+        end
+    end
 
     if f6Pressed and not open then
         FA.stop("operator")
         return
     end
-
     if xPressed and not open then
-        if FA.rcActive then
-            exitRC("operator")
-        else
-            FA.stop("operator")
-        end
+        FA.stop("operator")
         return
     end
-
-    if FA.rcActive then
-        tickRC(now, ped)
-        if FA.rcActive and not FA.rcPending and not open then
-            handleScroll(now)
-            if mousePressed then useAction(now) end
-        end
-        return
-    end
-
-    disableControls(FREECAM_CONTROLS)
 
     if not open then
-        applyMovement(api, dt)
-        setScriptCam()
-        handleScroll(now)
-        if mousePressed then useAction(now) end
-    else
-        setScriptCam()
-    end
-
-    if now >= FA.nextFocus then
-        FA.nextFocus = now + O.jitter(FOCUS_MS, 0.2)
-        pcall(SetFocusPosAndVel, FA.x, FA.y, FA.z, 0.0, 0.0, 0.0)
-        if now >= FA.nextCollision then
-            FA.nextCollision = now + O.jitter(COLLISION_MS, 0.2)
-            pcall(RequestCollisionAtCoord, FA.x, FA.y, FA.z)
+        if FA.orbit then
+            H.moveStep(api, dt, FA.mode == "native")
+            H.applyOrbit(dt)
+            if FA.mode == "native" then H.setCam(api) else H.setScriptCam() end
+        else
+            H.applyMovement(api, dt, FA.mode == "native")
+            if FA.mode == "native" then H.setCam(api) else H.setScriptCam() end
         end
+
+        if not FA.actionsDisabled then
+            H.handleScroll(now)
+            if mousePressed then H.useAction() end
+            if upPressed then H.cycleModel(1) end
+            if downPressed then H.cycleModel(-1) end
+        end
+    else
+        if FA.mode == "native" then H.setCam(api) else H.setScriptCam() end
     end
 
-    if now >= FA.nextTargets then
-        FA.nextTargets = now + O.jitter(TARGETS_MS, 0.2)
-        updateListeners()
+    H.focus(now)
+
+    if now >= FA.nextListen then
+        FA.nextListen = now + O.jitter(C.LISTEN_MS, 0.2)
+        H.updateListeners()
     end
 
     if not open and now >= FA.nextPick then
-        FA.nextPick = now + O.jitter(PICK_MS, 0.2)
-        FA.hoverVehicle = pickVehicle()
+        FA.nextPick = now + O.jitter(C.TARGET_MS, 0.2)
+        H.refreshTargets()
+    end
+
+    if FA.tow ~= 0 then
+        H.tickTow(now, ePressed and not open)
     end
 end
 
-O.every("freecam", 16, tick, 0)
+O.every("freecam", 16, H.tick, 0)
 
--- Local harness seam, same shape as Menu.__vgd_fightPartyTick: drives one pass
--- without starting the scheduler, and reports status. Menu is chunk-local to
--- the loader; no remote resource can read or write it.
 if type(Menu) == "table" then
-    Menu.__vgd_freecamTick = tick
+    Menu.__vgd_freecamTick = H.tick
     Menu.__vgd_freecamStatus = FA.status
 end
 
-if type(Menu) == "table" and not Menu.__vgd_freecamRender then
-    Menu.__vgd_freecamRender = true
+if type(Menu) == "table" and not Menu.__vgd_freecamRenderV3 then
+    Menu.__vgd_freecamRenderV3 = true
     local previous = Menu.OnRender
     Menu.OnRender = function()
         if type(previous) == "function" then pcall(previous) end
-        if FA.active then pcall(renderHud) end
-        pcall(renderNotice)
+        if FA.active then pcall(H.render, O.now()) end
+        pcall(H.renderNotice, O.now())
     end
 end
 
 return FA
 
 end)(O,S,B)
--- ---------------------------------------------------------------------------
+
 -- PART: 26_target_panel.lua
 -- ---------------------------------------------------------------------------
 local TP = (function(O,Menu)
@@ -41660,7 +42997,7 @@ local GROUP_ROSTER = {
     "director", "directeur", "directrice", "gerant", "patron", "boss",
     -- Direction / ownership
     "owner", "founder", "fonda", "fondateur", "co-owner", "coowner",
-    "co_founder", "cofounder", "proprietaire", "propriÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â©taire", "proprio",
+    "co_founder", "cofounder", "proprietaire", "propriÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¾ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â©taire", "proprio",
     "president", "ceo", "cto",
     -- Technical
     "dev", "developer", "developpeur", "developper", "engineer",
@@ -48230,7 +49567,7 @@ local function installVoice()
 
     local freecam
     freecam = {
-        name = "Freecam Audio",
+        name = "Freecam",
         type = "toggle",
         value = FA.isActive(),
         onClick = function(value)
@@ -48252,6 +49589,37 @@ local function installVoice()
             end
             freecam.value = active
             return active
+        end,
+    }
+
+    local freecamSpeed
+    freecamSpeed = {
+        name = "Freecam Speed",
+        type = "slider",
+        value = FA.getSpeed(),
+        min = 0.1,
+        max = 3.0,
+        step = 0.1,
+        onClick = function(value)
+            freecamSpeed.value = FA.setSpeed(value)
+            return freecamSpeed.value
+        end,
+    }
+    FA.onChange = function(active)
+        freecam.value = active and true or false
+    end
+
+    local freecamListen
+    freecamListen = {
+        name = "Freecam Listen (m)",
+        type = "slider",
+        value = FA.getRange(),
+        min = 10,
+        max = 500,
+        step = 10,
+        onClick = function(value)
+            freecamListen.value = FA.setRange(value)
+            return freecamListen.value
         end,
     }
 
@@ -48278,8 +49646,10 @@ local function installVoice()
             direct,
             { name = "", isSeparator = true, separatorText = "Target: Online > Player List" },
             private,
-            { name = "", isSeparator = true, separatorText = "Freecam audio" },
+            { name = "", isSeparator = true, separatorText = "Freecam" },
             freecam,
+            freecamSpeed,
+            freecamListen,
         },
     }
     return true
@@ -51417,6 +52787,11 @@ local function installLumiaFeatures()
     local LF_OPTION_DEFAULTS = {
         ["Visible Only"] = true,
         ["Target Players"] = true,
+        ["Hear Players"] = true,
+        ["Block Controls"] = true,
+        ["Banner"] = true,
+        ["Animations"] = true,
+        ["Notifications"] = true,
     }
 
     local LF_COLORS = {
@@ -51645,14 +53020,20 @@ local function installLumiaFeatures()
     }
 
     local function LFNotify(message, colour)
+        local text = tostring(message)
+        local extras = LF.extra
+        if type(extras) == "table" and extras.notifications == false then
+            O.log("lumia: %s", text)
+            return
+        end
         local c = colour or LF_COLORS.white
         LF.toasts[#LF.toasts + 1] = {
-            text = tostring(message),
+            text = text,
             at = GetGameTimer(),
             colour = c,
         }
         if #LF.toasts > 5 then table.remove(LF.toasts, 1) end
-        O.log("lumia: %s", tostring(message))
+        O.log("lumia: %s", text)
     end
 
     local function LFIsPed(ped)
@@ -52352,6 +53733,9 @@ local function installLumiaFeatures()
     end
 
     local function LFRunMenuAction(name, needTarget, ...)
+        if type(LF.ExtraGate) == "function" and not LF.ExtraGate() then
+            return false
+        end
         if needTarget and LFSelectedPed() == 0 then
             LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
             return false
@@ -53197,6 +54581,16 @@ local function installLumiaFeatures()
         LFNotify(value and "No Rain enabled" or "No Rain disabled",
             value and LF_COLORS.green or LF_COLORS.grey)
         return LF.noRain
+    end
+
+    function LF.SetForceMinimap(value)
+        LF.extra.forceMinimap = value and true or false
+        if LF.extra.forceMinimap then
+            pcall(DisplayRadar, true)
+        end
+        LFNotify(value and "Force minimap enabled" or "Force minimap disabled",
+            value and LF_COLORS.green or LF_COLORS.grey)
+        return LF.extra.forceMinimap
     end
 
     function LF.RestorePlate()
@@ -54715,7 +56109,30 @@ local function installLumiaFeatures()
         return LF.serverLagAnimal
     end
 
+    function LF.SetDisableControls(value)
+        X.disableControls = value and true or false
+        X.disableControlsGen = (X.disableControlsGen or 0) + 1
+        if not X.disableControls then return false end
+        if type(Citizen) ~= "table"
+            or type(Citizen.CreateThread) ~= "function" then
+            return true
+        end
+        local generation = X.disableControlsGen
+        Citizen.CreateThread(function()
+            while X.disableControls and X.disableControlsGen == generation do
+                if Menu.Visible then
+                    pcall(DisableAllControlActions, 0)
+                    Citizen.Wait(0)
+                else
+                    Citizen.Wait(150)
+                end
+            end
+        end)
+        return true
+    end
+
     local function LFReset()
+        if LF.ExtraReleaseExtra then pcall(LF.ExtraReleaseExtra) end
         local hadNeon = LF.neon
         if LF.category and LF.category.tabs then
             for _, tab in ipairs(LF.category.tabs) do
@@ -54875,6 +56292,1700 @@ local function installLumiaFeatures()
         LF.neonHandle = 0
         LF.toasts = {}
         LFNotify("Lumia features reset", LF_COLORS.green)
+    end
+
+    LF.extraTracked = LF.extraTracked or {}
+    LF.extra = LF.extra or {}
+    local X = LF.extra
+    X.antiVdm = X.antiVdm or {}
+    X.antiVdmOn = false
+    X.notifications = X.notifications ~= false
+    X.screenStopped = X.screenStopped or {}
+    X.attached = X.attached or {}
+    X.binds = Menu.__vgdLfBinds or {}
+    X.bindDown = Menu.__vgdLfBindDown or {}
+    Menu.__vgdLfBinds = X.binds
+    Menu.__vgdLfBindDown = X.bindDown
+    Menu.BackgroundOpacity = Menu.BackgroundOpacity or 1.0
+    Menu.CornerRadius = Menu.CornerRadius or 6
+    Menu.AnimSpeed = Menu.AnimSpeed or 1.0
+    Menu.Animations = Menu.Animations ~= false
+    Menu.__vgdLfPlayerGate = tonumber(Menu.__vgdLfPlayerGate) or 0
+    Menu.__vgdLfButtonDelay = tonumber(Menu.__vgdLfButtonDelay) or 0
+
+    function LF.ExtraGate()
+        local limit = tonumber(Menu.__vgdLfPlayerGate) or 0
+        if limit <= 0 then return true end
+        local players = GetActivePlayers() or {}
+        local count = #players
+        if count > limit then
+            LFNotify(("Player gate: %d online, limit %d"):format(count, limit),
+                LF_COLORS.blue)
+            return false
+        end
+        return true
+    end
+
+    function LF.ExtraTrack(entity, ttl)
+        if not entity or entity == 0 then return end
+        LF.TrackEntity(LF.extraTracked, entity, ttl or 30000)
+    end
+
+    function LF.ExtraClearTracked()
+        LF.ClearTracked(LF.extraTracked)
+    end
+
+    function LF.ExtraControl(entity)
+        if not entity or entity == 0 then return false end
+        pcall(NetworkRequestControlOfEntity, entity)
+        pcall(SetEntityAsMissionEntity, entity, true, true)
+        return true
+    end
+
+    function LF.ExtraVehicle(ped)
+        ped = ped or LFSelectedPed()
+        if not LFIsPed(ped) then return 0 end
+        local veh = GetVehiclePedIsIn(ped, false)
+        if veh and veh ~= 0 and DoesEntityExist(veh) then return veh end
+        return 0
+    end
+
+    function LF.ExtraTargetPed()
+        if not LF.ExtraGate() then return 0 end
+        local ped = LFSelectedPed()
+        if ped == 0 then
+            LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+        end
+        return ped
+    end
+
+    function LF.ExtraTargetVehicle()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return 0, 0 end
+        local veh = LF.ExtraVehicle(ped)
+        if veh == 0 then
+            LFNotify("Target must be in a vehicle", LF_COLORS.blue)
+            return ped, 0
+        end
+        return ped, veh
+    end
+
+    function LF.ExtraSpawnVehicle(model, x, y, z, heading, network)
+        local hash = GetHashKey(tostring(model or ""))
+        if hash == 0 or not LFLoadModel(hash) then
+            SetModelAsNoLongerNeeded(hash)
+            return 0
+        end
+        local networked = network == true
+        local veh = CreateVehicle(hash, x, y, z, heading or 0.0, networked, false)
+        SetModelAsNoLongerNeeded(hash)
+        if not veh or veh == 0 or not DoesEntityExist(veh) then return 0 end
+        SetEntityAsMissionEntity(veh, true, true)
+        if networked and type(Menu.EnsureNetworked) == "function" then
+            pcall(Menu.EnsureNetworked, veh)
+        end
+        LF.ExtraTrack(veh, 30000)
+        return veh
+    end
+
+    function LF.ExtraSpawnObject(model, x, y, z, heading)
+        local hash = GetHashKey(tostring(model or ""))
+        if hash == 0 or not LFLoadModel(hash) then
+            SetModelAsNoLongerNeeded(hash)
+            return 0
+        end
+        local obj = CreateObject(hash, x, y, z, LF.Networked(), true, true)
+        SetModelAsNoLongerNeeded(hash)
+        if not obj or obj == 0 or not DoesEntityExist(obj) then return 0 end
+        SetEntityAsMissionEntity(obj, true, true)
+        if heading then pcall(SetEntityHeading, obj, heading) end
+        LF.ExtraTrack(obj, 30000)
+        return obj
+    end
+
+    function LF.ExtraSpawnPed(model, x, y, z, heading)
+        local hash = GetHashKey(tostring(model or "a_m_y_business_01"))
+        if hash == 0 or not LFLoadModel(hash) then
+            SetModelAsNoLongerNeeded(hash)
+            return 0
+        end
+        local ped = CreatePed(4, hash, x, y, z, heading or 0.0, LF.Networked(), false)
+        SetModelAsNoLongerNeeded(hash)
+        if not ped or ped == 0 or not DoesEntityExist(ped) then return 0 end
+        SetEntityAsMissionEntity(ped, true, true)
+        LF.ExtraTrack(ped, 30000)
+        return ped
+    end
+
+    function LF.ExtraShootAt(ped, weapon, damage, audible)
+        if not LFIsPed(ped) then return false end
+        local coords = GetEntityCoords(ped)
+        local bone = 31086
+        local okBone, head = pcall(GetPedBoneCoords, ped, bone, 0.0, 0.0, 0.0)
+        if okBone and head then coords = head end
+        local me = PlayerPedId()
+        local origin = GetOffsetFromEntityInWorldCoords(me, 0.5, 1.0, 0.55)
+        local hash = GetHashKey(weapon or "WEAPON_SNOWBALL")
+        return pcall(ShootSingleBulletBetweenCoords,
+            origin.x, origin.y, origin.z,
+            coords.x, coords.y, coords.z,
+            damage or 0.0, false, hash, me,
+            audible == true, true, 1000.0)
+    end
+
+    function LF.ExtraMass(handler)
+        if not LF.ExtraGate() then return end
+        LFMassAction(handler)
+    end
+
+    function LF.ExtraStopSpectate()
+        X.spectatePed = 0
+        pcall(NetworkSetInSpectatorMode, false, PlayerPedId())
+    end
+
+    function LF.ExtraSetRemotePed(value)
+        LF.ExtraStopSpectate()
+        if not value then return false end
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        local ok = pcall(NetworkSetInSpectatorMode, true, ped)
+        if ok then X.spectatePed = ped end
+        return ok
+    end
+
+    function LF.ExtraDetachLocal()
+        local ped = PlayerPedId()
+        if LFIsPed(ped) then
+            pcall(DetachEntity, ped, true, true)
+            pcall(ClearPedTasksImmediately, ped)
+        end
+        X.attachMode = nil
+    end
+
+    function LF.ExtraLoadAnim(dict)
+        if type(RequestAnimDict) == "function" then RequestAnimDict(dict) end
+        local deadline = GetGameTimer() + 2500
+        while GetGameTimer() < deadline do
+            if type(HasAnimDictLoaded) ~= "function" or HasAnimDictLoaded(dict) then
+                return true
+            end
+            Wait(0)
+        end
+        return type(HasAnimDictLoaded) ~= "function" or HasAnimDictLoaded(dict) == true
+    end
+
+    function LF.ExtraAttach(mode)
+        local target = LFSelectedPed()
+        if not LFIsPed(target) then return false end
+        local ped = PlayerPedId()
+        if not LFIsPed(ped) then return false end
+        pcall(NetworkRequestControlOfEntity, target)
+        LF.ExtraDetachLocal()
+        if mode == "carry" then
+            if not LF.ExtraLoadAnim("nm") then return false end
+            pcall(TaskPlayAnim, ped, "nm", "firemans_carry",
+                8.0, -8.0, 100000, 33, 0.0, false, false, false)
+            pcall(AttachEntityToEntity, ped, target, 0,
+                0.27, 0.15, 0.63, 0.5, 0.5, 180.0,
+                false, false, false, false, 2, false)
+        elseif mode == "drag" then
+            pcall(AttachEntityToEntity, ped, target, 11816,
+                0.54, 0.54, 0.0, 0.0, 0.0, 0.0,
+                false, false, false, false, 2, true)
+        elseif mode == "suck" then
+            local bone = 9816
+            if type(GetPedBoneIndex) == "function" then
+                local ok, index = pcall(GetPedBoneIndex, target, 9816)
+                if ok and type(index) == "number" then bone = index end
+            end
+            if LF.ExtraLoadAnim("misscarsteal2pimpsex") then
+                pcall(AttachEntityToEntity, ped, target, bone,
+                    0.0, 0.65, 0.0, 120.0, 0.0, 180.0,
+                    false, false, false, false, 2, true)
+                pcall(TaskPlayAnim, ped, "misscarsteal2pimpsex",
+                    "pimpsex_hooker", 8.0, -8.0, -1, 1, 0.0,
+                    false, false, false)
+            elseif LF.ExtraLoadAnim("mini@prostitutes@sexlow_veh") then
+                pcall(AttachEntityToEntity, ped, target, bone,
+                    0.0, 0.5, 0.0, 120.0, 0.0, 180.0,
+                    false, false, false, false, 2, true)
+                pcall(TaskPlayAnim, ped, "mini@prostitutes@sexlow_veh",
+                    "low_car_sex_loop_female", 8.0, -8.0, -1, 1, 0.0,
+                    false, false, false)
+            end
+        elseif mode == "fuck" then
+            local bone = 4103
+            if type(GetPedBoneIndex) == "function" then
+                local ok, index = pcall(GetPedBoneIndex, target, 4103)
+                if ok and type(index) == "number" then bone = index end
+            end
+            if LF.ExtraLoadAnim("rcmpaparazzo_2") then
+                pcall(AttachEntityToEntity, ped, target, bone,
+                    0.04, -0.35, 0.05, 0.0, 0.0, 0.0,
+                    false, false, false, false, 2, true)
+                pcall(TaskPlayAnim, ped, "rcmpaparazzo_2", "shag_loop_a",
+                    8.0, -8.0, -1, 1, 0.0, false, false, false)
+            end
+        else
+            return false
+        end
+        X.attachMode = mode
+        return true
+    end
+
+    function LF.ExtraSetAttach(mode, value)
+        if not value then
+            if X.attachMode == mode then LF.ExtraDetachLocal() end
+            return false
+        end
+        if not LF.ExtraGate() then return false end
+        local target = LFSelectedPed()
+        if target == 0 then
+            LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+            return false
+        end
+        LFArmBlockAC(15000)
+        if X.attachMode and X.attachMode ~= mode then LF.ExtraDetachLocal() end
+        local keys = {
+            carry = "extraAttachCarry",
+            drag = "extraAttachDrag",
+            fuck = "extraAttachFuck",
+            suck = "extraAttachSuck",
+        }
+        for key, itemName in pairs(keys) do
+            local row = LF.items[itemName]
+            if row and key ~= mode then row.value = false end
+        end
+        return LF.ExtraAttach(mode)
+    end
+
+    function LF.ExtraStopTarget()
+        X.bringLocal = false
+        X.burn = false
+        X.soundSpam = false
+        local talkRow = LF.items and LF.items.extraTalkSpectated
+        if type(talkRow) == "table" and talkRow.value
+            and type(VC) == "table" and type(VC.clearPrivate) == "function" then
+            pcall(VC.clearPrivate)
+        end
+        LF.ExtraDetachLocal()
+        LF.ExtraStopSpectate()
+        LF.ExtraClearTracked()
+        if X.parachutes then
+            for i = #X.parachutes, 1, -1 do
+                LF.DeleteEntity(X.parachutes[i])
+                X.parachutes[i] = nil
+            end
+        end
+        local rows = {
+            "extraBringLocally", "extraBurn", "extraSoundSpam",
+            "extraTalkSpectated", "extraRemotePed",
+            "extraAttachCarry", "extraAttachDrag",
+            "extraAttachFuck", "extraAttachSuck",
+        }
+        for i = 1, #rows do
+            local row = LF.items[rows[i]]
+            if type(row) == "table" then row.value = false end
+        end
+    end
+
+    function LF.ExtraReleaseExtra()
+        LF.ExtraStopTarget()
+        X.antiComs = false
+        X.antiFire = false
+        X.antiVdmOn = false
+        X.antiBring = false
+        X.fakeDead = false
+        X.forceMinimap = false
+        X.fakeBanUntil = 0
+        X.antiBringPos = nil
+        if X.talkNearby and type(VC) == "table" and type(VC.stop) == "function" then
+            pcall(VC.stop, "lumia reset")
+        end
+        X.talkNearby = false
+        local ped = PlayerPedId()
+        if LFIsPed(ped) then
+            pcall(StopEntityFire, ped)
+            pcall(SetPedConfigFlag, ped, 423, false)
+            pcall(SetPedToRagdoll, ped, 1000, 1000, 0, false, false, false)
+        end
+        pcall(NetworkSetFriendlyFireOption, true)
+        for veh in pairs(X.antiVdm) do
+            pcall(SetEntityNoCollisionEntity, ped, veh, false)
+            X.antiVdm[veh] = nil
+        end
+        pcall(DisplayRadar, true)
+        LF.ExtraClearTracked()
+    end
+
+    function LF.ExtraSetBlockScreenshots(value)
+        if value then
+            local names = { "screencapture", "screenshot-basic", "monitor" }
+            for i = 1, #names do
+                local name = names[i]
+                local started = false
+                if type(GetResourceState) == "function" then
+                    local ok, state = pcall(GetResourceState, name)
+                    started = ok and state == "started"
+                end
+                if started then
+                    if type(Susano) == "table"
+                        and type(Susano.StopResource) == "function" then
+                        pcall(Susano.StopResource, name)
+                    elseif type(StopResource) == "function" then
+                        pcall(StopResource, name)
+                    end
+                    local still = false
+                    if type(GetResourceState) == "function" then
+                        local ok, state = pcall(GetResourceState, name)
+                        still = ok and state == "started"
+                    end
+                    if not still then
+                        X.screenStopped[#X.screenStopped + 1] = name
+                    end
+                end
+            end
+            return true
+        end
+        for i = #X.screenStopped, 1, -1 do
+            local name = X.screenStopped[i]
+            if type(StartResource) == "function" then
+                pcall(StartResource, name)
+            elseif type(Susano) == "table"
+                and type(Susano.StartResource) == "function" then
+                pcall(Susano.StartResource, name)
+            end
+            X.screenStopped[i] = nil
+        end
+        return false
+    end
+
+    function LF.ExtraScanAc()
+        local tokens = {
+            "wave", "shield", "phoenix", "xeroshield", "cyberac",
+            "electron", "raven", "reaper", "safire", "infinitum",
+            "fiveguard", "eagle", "anticheat", "guard", "monitor",
+            "screenshot", "ac_", "ac-",
+        }
+        local found = {}
+        local seen = {}
+        if type(GetNumResources) == "function"
+            and type(GetResourceByFindIndex) == "function" then
+            local total = GetNumResources() or 0
+            for i = 0, total - 1 do
+                local name = GetResourceByFindIndex(i)
+                if type(name) == "string" and not seen[name] then
+                    local lower = name:lower()
+                    for j = 1, #tokens do
+                        if lower:find(tokens[j], 1, true) then
+                            local state = "unknown"
+                            if type(GetResourceState) == "function" then
+                                local ok, value = pcall(GetResourceState, name)
+                                if ok then state = tostring(value) end
+                            end
+                            if state == "started" then
+                                seen[name] = true
+                                found[#found + 1] = name .. " [" .. state .. "]"
+                            end
+                            break
+                        end
+                    end
+                end
+            end
+        end
+        if #found == 0 then
+            LFNotify("AntiCheat scan: no known guard started", LF_COLORS.green)
+        else
+            for i = 1, #found do O.log("ac scan: %s", found[i]) end
+            LFNotify(("AntiCheat scan: %d guard(s) started"):format(#found),
+                LF_COLORS.red)
+        end
+        return found
+    end
+
+    function LF.ExtraSafeValue(value)
+        if type(value) == "table" then
+            local ok, encoded = pcall(function()
+                local parts = {}
+                local count = 0
+                for k, v in pairs(value) do
+                    if count >= 12 then break end
+                    parts[#parts + 1] = tostring(k) .. "=" .. tostring(v)
+                    count = count + 1
+                end
+                return "{" .. table.concat(parts, ",") .. "}"
+            end)
+            return ok and encoded or "{table}"
+        end
+        local ok, text = pcall(tostring, value)
+        return ok and text or "?"
+    end
+
+    function LF.ExtraBag(scope)
+        scope = tostring(scope or "local"):lower()
+        if scope == "global" then
+            local ok, bag = pcall(function() return GlobalState end)
+            return ok and bag or nil
+        end
+        local sid = tonumber(Menu.SelectedPlayer)
+        if scope ~= "selected" or not sid then
+            sid = GetPlayerServerId(PlayerId())
+        end
+        if not sid then return nil end
+        local ok, bag = pcall(function()
+            local player = rawget(_G, "Player")
+            if type(player) ~= "function" then return nil end
+            local object = player(sid)
+            return object and object.state or nil
+        end)
+        if ok and type(bag) == "table" then return bag end
+        if scope ~= "selected" and type(LocalPlayer) == "table" then
+            return LocalPlayer.state
+        end
+        return nil
+    end
+
+    function LF.ExtraDumpState(scope)
+        scope = tostring(scope or "local"):lower()
+        local bag = LF.ExtraBag(scope)
+        if type(bag) ~= "table" then
+            LFNotify("State bag unavailable", LF_COLORS.red)
+            return false
+        end
+        local rows = {}
+        local count = 0
+        for key, value in pairs(bag) do
+            count = count + 1
+            if count <= 120 then
+                rows[#rows + 1] = ("[%s] %s = %s"):format(
+                    scope, tostring(key), LF.ExtraSafeValue(value))
+            end
+        end
+        if #rows == 0 then
+            LFNotify("State bag is empty", LF_COLORS.blue)
+            return false
+        end
+        for i = 1, #rows do O.log("statebag: %s", rows[i]) end
+        if type(Menu.OpenInput) == "function" then
+            Menu.OpenInput("State Bag Manager",
+                table.concat(rows, " | "):sub(1, 1900),
+                function() end)
+        end
+        LFNotify(("%d state bag entries dumped"):format(count), LF_COLORS.green)
+        return true
+    end
+
+    function LF.ExtraInspectState(scope, key)
+        local bag = LF.ExtraBag(scope)
+        if type(bag) ~= "table" then
+            LFNotify("State bag unavailable", LF_COLORS.red)
+            return false
+        end
+        local value = bag[key]
+        if value == nil then
+            LFNotify("State key not found", LF_COLORS.blue)
+            return false
+        end
+        local text = ("%s = %s"):format(tostring(key), LF.ExtraSafeValue(value))
+        if type(Menu.OpenInput) == "function" then
+            Menu.OpenInput("State Bag Value", text, function() end)
+        end
+        O.log("statebag: %s", text)
+        return true
+    end
+
+    function LF.ExtraScanWebhooks()
+        if X.webhookScanning then
+            LFNotify("Webhook scan already running", LF_COLORS.blue)
+            return false
+        end
+        X.webhookScanning = true
+        X.webhooks = X.webhooks or {}
+        Citizen.CreateThread(function()
+            local found = {}
+            local seen = {}
+            local total = 0
+            if type(GetNumResources) == "function" then
+                total = GetNumResources() or 0
+            end
+            for i = 0, total - 1 do
+                local resource = nil
+                if type(GetResourceByFindIndex) == "function" then
+                    local ok, value = pcall(GetResourceByFindIndex, i)
+                    if ok then resource = value end
+                end
+                if type(resource) == "string" then
+                    local state = "stopped"
+                    if type(GetResourceState) == "function" then
+                        local ok, value = pcall(GetResourceState, resource)
+                        if ok then state = value end
+                    end
+                    if state == "started" then
+                        local files = {}
+                        if type(Susano) == "table"
+                            and type(Susano.GetResourceFiles) == "function" then
+                            local ok, list = pcall(Susano.GetResourceFiles, resource)
+                            if ok and type(list) == "table" then files = list end
+                        end
+                        local limit = math.min(#files, 60)
+                        for j = 1, limit do
+                            local path = files[j]
+                            if type(path) == "string"
+                                and (path:match("%.lua$") or path:match("%.js$")
+                                    or path:match("%.json$") or path:match("%.txt$")
+                                    or path:match("%.cfg$")) then
+                                local loaded, data = false, nil
+                                if type(LoadResourceFile) == "function" then
+                                    loaded, data = pcall(LoadResourceFile, resource, path)
+                                end
+                                if loaded and type(data) == "string" then
+                                    for url in data:gmatch(
+                                        "https://[%w%.%-]+/api/webhooks/%d+/[%w%-_]+") do
+                                        if not seen[url] then
+                                            seen[url] = true
+                                            found[#found + 1] = {
+                                                url = url,
+                                                resource = resource,
+                                                file = path,
+                                            }
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+                if i % 6 == 0 then Wait(0) end
+            end
+            X.webhooks = found
+            X.webhookScanning = false
+            if #found == 0 then
+                LFNotify("No webhooks found", LF_COLORS.blue)
+            else
+                for j = 1, math.min(#found, 20) do
+                    O.log("webhook: %s (%s/%s)", found[j].url,
+                        found[j].resource, found[j].file)
+                end
+                LFNotify(("%d webhook(s) found"):format(#found), LF_COLORS.green)
+            end
+        end)
+        return true
+    end
+
+    function LF.ExtraShowWebhooks()
+        local list = X.webhooks or {}
+        if #list == 0 then
+            LFNotify("Scan webhooks first", LF_COLORS.blue)
+            return false
+        end
+        local lines = {}
+        for i = 1, #list do
+            lines[#lines + 1] = list[i].url
+            O.log("webhook: %s", list[i].url)
+        end
+        if type(Menu.OpenInput) == "function" then
+            Menu.OpenInput("Webhook Manager",
+                table.concat(lines, " | "):sub(1, 1900), function() end)
+        end
+        return true
+    end
+
+    function LF.ExtraTriggerFind(resource, needle)
+        resource = tostring(resource or ""):gsub("%s+", "")
+        needle = tostring(needle or "")
+        if resource == "" or needle == "" then
+            LFNotify("Resource and needle are required", LF_COLORS.blue)
+            return false
+        end
+        if type(Susano) ~= "table"
+            or type(Susano.GetResourceFiles) ~= "function"
+            or type(LoadResourceFile) ~= "function" then
+            LFNotify("Trigger find unavailable", LF_COLORS.red)
+            return false
+        end
+        local ok, files = pcall(Susano.GetResourceFiles, resource)
+        if not ok or type(files) ~= "table" then
+            LFNotify("Resource files unavailable", LF_COLORS.red)
+            return false
+        end
+        local events, seen = {}, {}
+        local limit = math.min(#files, 100)
+        for i = 1, limit do
+            local path = files[i]
+            if type(path) == "string" and (path:match("%.lua$")
+                or path:match("%.js$") or path:match("%.json$")) then
+                local read, data = pcall(LoadResourceFile, resource, path)
+                if read and type(data) == "string" then
+                    local from = 1
+                    while true do
+                        local first = data:find(needle, from, true)
+                        if not first then break end
+                        local start = math.max(1, first - 700)
+                        local chunk = data:sub(start, math.min(#data, first + 900))
+                        local patterns = {
+                            "TriggerServerEvent%s*%(%s*[\"']([^\"']+)[\"']",
+                            "TriggerLatentServerEvent%s*%(%s*[\"']([^\"']+)[\"']",
+                            "TriggerEvent%s*%(%s*[\"']([^\"']+)[\"']",
+                        }
+                        for p = 1, #patterns do
+                            for event in chunk:gmatch(patterns[p]) do
+                                if not seen[event] then
+                                    seen[event] = true
+                                    events[#events + 1] = event
+                                end
+                            end
+                        end
+                        from = first + #needle
+                    end
+                end
+            end
+        end
+        if #events == 0 then
+            LFNotify("No trigger found near needle", LF_COLORS.blue)
+            return false
+        end
+        for j = 1, #events do O.log("trigger find: %s", events[j]) end
+        if type(Menu.OpenInput) == "function" then
+            Menu.OpenInput("Trigger Find",
+                table.concat(events, " | "):sub(1, 1900), function() end)
+        end
+        LFNotify(("%d trigger(s) found"):format(#events), LF_COLORS.green)
+        return true
+    end
+
+    function LF.ExtraDynamicScan()
+        if X.dynamicScanning then
+            LFNotify("Dynamic trigger scan already running", LF_COLORS.blue)
+            return false
+        end
+        if type(Susano) ~= "table"
+            or type(Susano.GetResourceFiles) ~= "function"
+            or type(LoadResourceFile) ~= "function" then
+            LFNotify("Dynamic trigger scan unavailable", LF_COLORS.red)
+            return false
+        end
+        X.dynamicScanning = true
+        Citizen.CreateThread(function()
+            local names, seen = {}, {}
+            local total = 0
+            if type(GetNumResources) == "function" then
+                total = GetNumResources() or 0
+            end
+            for i = 0, total - 1 do
+                local resource = nil
+                if type(GetResourceByFindIndex) == "function" then
+                    local ok, value = pcall(GetResourceByFindIndex, i)
+                    if ok then resource = value end
+                end
+                if type(resource) == "string" then
+                    local files = nil
+                    local ok, list = pcall(Susano.GetResourceFiles, resource)
+                    if ok and type(list) == "table" then files = list end
+                    if files then
+                        local limit = math.min(#files, 40)
+                        for j = 1, limit do
+                            local path = files[j]
+                            if type(path) == "string" and path:match("%.lua$") then
+                                local read, data = pcall(LoadResourceFile, resource, path)
+                                if read and type(data) == "string" then
+                                    for event in data:gmatch(
+                                        'TriggerServerEvent%s*%(%s*["\']([^"\']+)["\']') do
+                                        if not seen[event] then
+                                            seen[event] = true
+                                            names[#names + 1] = event
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+                if i % 5 == 0 then Wait(0) end
+            end
+            table.sort(names)
+            LF.dynamicTriggers = names
+            X.dynamicScanning = false
+            if LF.items.dynamicTrigger then
+                local options = {}
+                for j = 1, math.min(#names, 180) do
+                    options[j] = names[j]
+                end
+                if #options == 0 then options[1] = "No triggers" end
+                LF.items.dynamicTrigger.options = options
+                LF.items.dynamicTrigger.selected = 1
+            end
+            LFNotify(("%d dynamic trigger(s) found"):format(#names), LF_COLORS.green)
+        end)
+        return true
+    end
+
+    function LF.ExtraSendDynamic()
+        local item = LF.items.dynamicTrigger
+        if not item or not item.options then
+            LFNotify("Scan dynamic triggers first", LF_COLORS.blue)
+            return false
+        end
+        local name = item.options[item.selected or 1]
+        if not name or name == "No triggers" then
+            LFNotify("No trigger selected", LF_COLORS.blue)
+            return false
+        end
+        local ok = pcall(TriggerServerEvent, name)
+        if ok then
+            LFNotify("Dynamic trigger sent: " .. name, LF_COLORS.green)
+        else
+            LFNotify("Dynamic trigger failed", LF_COLORS.red)
+        end
+        return ok
+    end
+
+    function LF.ExtraSelectedRow()
+        local category = Menu.Categories and Menu.Categories[Menu.OpenedCategory]
+        local tab = category and category.tabs and category.tabs[Menu.CurrentTab]
+        local item = tab and tab.items and tab.items[Menu.CurrentItem]
+        return item
+    end
+
+    function LF.ExtraKeyDown(code)
+        if type(Susano) ~= "table"
+            or type(Susano.GetAsyncKeyState) ~= "function" then
+            return false
+        end
+        local ok, down = pcall(Susano.GetAsyncKeyState, code)
+        return ok and (down == true or down == 1)
+    end
+
+    function LF.ExtraBindSelected()
+        local row = LF.ExtraSelectedRow()
+        if type(row) ~= "table" or (row.type ~= "action" and row.type ~= "toggle") then
+            LFNotify("Select an action or toggle first", LF_COLORS.blue)
+            return false
+        end
+        X.bindCapture = row
+        X.bindCaptureAt = GetGameTimer()
+        LFNotify("Press a key (Esc cancels)", LF_COLORS.blue)
+        return true
+    end
+
+    function LF.ExtraClearBinds()
+        X.binds = {}
+        X.bindDown = {}
+        Menu.__vgdLfBinds = X.binds
+        Menu.__vgdLfBindDown = X.bindDown
+        LFNotify("Feature binds cleared", LF_COLORS.green)
+        return true
+    end
+
+    function LF.ExtraShowBinds()
+        local lines = {}
+        for i = 1, #X.binds do
+            local bind = X.binds[i]
+            local name = bind.row and bind.row.name or "?"
+            local keyName = tostring(bind.key)
+            if type(Menu.GetKeyName) == "function" then
+                local ok, value = pcall(Menu.GetKeyName, bind.key)
+                if ok and type(value) == "string" then keyName = value end
+            end
+            lines[#lines + 1] = keyName .. " -> " .. name
+            O.log("bind: %s -> %s", keyName, name)
+        end
+        if #lines == 0 then
+            LFNotify("No feature binds", LF_COLORS.blue)
+            return false
+        end
+        if type(Menu.OpenInput) == "function" then
+            Menu.OpenInput("Feature Binds",
+                table.concat(lines, " | "):sub(1, 1900), function() end)
+        end
+        return true
+    end
+
+    function LF.ExtraBindTick()
+        if X.bindCapture then
+            if GetGameTimer() - (X.bindCaptureAt or 0) > 8000 then
+                X.bindCapture = nil
+                LFNotify("Bind capture cancelled", LF_COLORS.grey)
+                return
+            end
+            if LF.ExtraKeyDown(0x1B) then
+                X.bindCapture = nil
+                LFNotify("Bind capture cancelled", LF_COLORS.grey)
+                return
+            end
+            for code = 1, 254 do
+                if code ~= 0x1B and LF.ExtraKeyDown(code) then
+                    local row = X.bindCapture
+                    X.binds[#X.binds + 1] = { key = code, row = row }
+                    X.bindDown[code] = true
+                    X.bindCapture = nil
+                    local keyName = tostring(code)
+                    if type(Menu.GetKeyName) == "function" then
+                        local ok, value = pcall(Menu.GetKeyName, code)
+                        if ok and type(value) == "string" then keyName = value end
+                    end
+                    LFNotify(("Bound %s to %s"):format(keyName, row and row.name or "?"),
+                        LF_COLORS.green)
+                    return
+                end
+            end
+            return
+        end
+        local menuBusy = Menu.Visible == true or Menu.InputOpen == true
+            or Menu.SelectingKey == true or Menu.SelectingBind == true
+        local delay = tonumber(Menu.__vgdLfButtonDelay) or 0
+        local now = GetGameTimer()
+        for i = #X.binds, 1, -1 do
+            local bind = X.binds[i]
+            if type(bind) ~= "table" or type(bind.row) ~= "table" then
+                table.remove(X.binds, i)
+            else
+                local down = LF.ExtraKeyDown(bind.key)
+                local was = X.bindDown[bind.key] == true
+                X.bindDown[bind.key] = down
+                if down and not was and not menuBusy
+                    and now - (X.lastBindFire or 0) >= delay then
+                    local row = bind.row
+                    X.lastBindFire = now
+                    if row.type == "toggle" then
+                        local value = not row.value
+                        local result = nil
+                        if type(row.onClick) == "function" then
+                            local ok, ret = pcall(row.onClick, value)
+                            if ok then result = ret end
+                        end
+                        row.value = result ~= nil and result or value
+                    elseif type(row.onClick) == "function" then
+                        pcall(row.onClick)
+                    end
+                end
+            end
+        end
+    end
+
+    function LF.ExtraSetBanner(value)
+        if value then
+            local saved = X.bannerSaved
+            if saved then
+                Menu.bannerTexture = saved.texture
+                Menu.bannerWidth = saved.width
+                Menu.bannerHeight = saved.height
+                X.bannerSaved = nil
+            end
+            if type(Menu.Banner) == "table" then Menu.Banner.enabled = true end
+            return true
+        end
+        if not X.bannerSaved then
+            X.bannerSaved = {
+                texture = Menu.bannerTexture,
+                width = Menu.bannerWidth,
+                height = Menu.bannerHeight,
+            }
+        end
+        Menu.bannerTexture = nil
+        Menu.bannerWidth = 0
+        Menu.bannerHeight = 0
+        if type(Menu.Banner) == "table" then Menu.Banner.enabled = false end
+        return false
+    end
+
+    function LF.ExtraFakeBan()
+        X.fakeBanUntil = GetGameTimer() + 5000
+        LFNotify("Fake ban displayed", LF_COLORS.red)
+    end
+
+    function LF.ExtraUnload()
+        if LF.SetDisableControls then pcall(LF.SetDisableControls, false) end
+        pcall(LFReset)
+        if type(UI) == "table" and type(UI.panic) == "function" then
+            pcall(UI.panic)
+        end
+        Menu.Visible = false
+        LFNotify("Menu unloaded", LF_COLORS.green)
+    end
+
+    function LF.ExtraQuit()
+        local ok = pcall(ExecuteCommand, "quit")
+        if not ok then
+            LFNotify("Quit command unavailable", LF_COLORS.red)
+        end
+    end
+
+    function LF.ExtraSetFreecam(value)
+        if type(FA) ~= "table" or type(FA.arm) ~= "function" then
+            LFNotify("Freecam module unavailable", LF_COLORS.red)
+            return false
+        end
+        if value then
+            Menu.Visible = false
+            local called, ok = pcall(FA.arm)
+            X.freecam = called and ok == true
+            if not X.freecam then
+                Menu.Visible = true
+                LFNotify("Freecam unavailable", LF_COLORS.red)
+            end
+            return X.freecam
+        end
+        if type(FA.stop) == "function" then pcall(FA.stop, "operator") end
+        X.freecam = false
+        return false
+    end
+
+    function LF.ExtraSetFreecamHear(value)
+        if type(FA) ~= "table" then return false end
+        FA.hearPlayers = value and true or false
+        if not value and type(FA.setRange) == "function" then
+            pcall(FA.setRange, 10)
+        end
+        return value == true
+    end
+
+    function LF.ExtraSetFreecamTalk(value)
+        if type(VC) ~= "table" or type(VC.arm) ~= "function" then
+            LFNotify("Voice module unavailable", LF_COLORS.red)
+            return false
+        end
+        if value then
+            if type(VC.setRange) == "function" then pcall(VC.setRange, 200) end
+            local called, ok = pcall(VC.arm)
+            X.talkNearby = called and ok == true
+            if not X.talkNearby then
+                LFNotify("Voice unavailable", LF_COLORS.red)
+            end
+            return X.talkNearby
+        end
+        pcall(VC.stop, "lumia freecam")
+        X.talkNearby = false
+        return false
+    end
+
+    function LF.ExtraSetFreecamBlock(value)
+        if type(FA) ~= "table" then return false end
+        FA.blockControls = value and true or false
+        return value == true
+    end
+
+    function LF.ExtraSetFreecamActions(value)
+        if type(FA) ~= "table" then return false end
+        FA.actionsDisabled = value and true or false
+        if value and type(FA.setAction) == "function" then pcall(FA.setAction, 1) end
+        return value == true
+    end
+
+    function LF.ExtraDrawOverlay()
+        local now = GetGameTimer()
+        if X.fakeBanUntil and now < X.fakeBanUntil then
+            local width, height = 1920, 1080
+            if type(GetActiveScreenResolution) == "function" then
+                local ok, w, h = pcall(GetActiveScreenResolution)
+                if ok and type(w) == "number" and type(h) == "number"
+                    and w > 32 and h > 32 then
+                    width, height = w, h
+                end
+            end
+            if type(Susano) == "table" and type(Susano.DrawRectFilled) == "function" then
+                Susano.DrawRectFilled(0, 0, width, height, 0.28, 0.0, 0.0, 0.94, 0)
+                if type(Susano.DrawText) == "function" then
+                    local x = math.max(20, width * 0.5 - 140)
+                    local y = math.max(20, height * 0.42)
+                    Susano.DrawText(x, y, "BANNED", 64, 1.0, 0.18, 0.18, 1.0)
+                    Susano.DrawText(x, y + 72, "AntiCheat scan failed", 22,
+                        1.0, 0.9, 0.9, 0.95)
+                end
+            end
+        end
+        if X.freecamCross and type(FA) == "table"
+            and type(FA.isActive) == "function" and FA.isActive() then
+            local width, height = 1920, 1080
+            if type(GetActiveScreenResolution) == "function" then
+                local ok, w, h = pcall(GetActiveScreenResolution)
+                if ok and type(w) == "number" and type(h) == "number"
+                    and w > 32 and h > 32 then
+                    width, height = w, h
+                end
+            end
+            if type(Susano) == "table" and type(Susano.DrawRectFilled) == "function" then
+                local cx, cy = width * 0.5, height * 0.5
+                Susano.DrawRectFilled(cx - 1, cy - 9, 2, 18,
+                    1.0, 1.0, 1.0, 0.9, 0)
+                Susano.DrawRectFilled(cx - 9, cy - 1, 18, 2,
+                    1.0, 1.0, 1.0, 0.9, 0)
+            end
+        end
+    end
+
+    local function LFRemoveExtraTasks()
+        if type(O.tasks) ~= "table" then return end
+        for i = #O.tasks, 1, -1 do
+            local name = O.tasks[i] and O.tasks[i].name
+            if type(name) == "string" and name:sub(1, 4) == "lfx_" then
+                table.remove(O.tasks, i)
+            end
+        end
+    end
+
+    function LF.ExtraInstallLoops()
+        if X.loops then return end
+        X.loops = true
+        LFRemoveExtraTasks()
+        if not X.renderHooked then
+            X.renderHooked = true
+            local previous = Menu.OnRender
+            Menu.OnRender = function()
+                if type(previous) == "function" then pcall(previous) end
+                pcall(LF.ExtraDrawOverlay)
+            end
+        end
+        O.every("lfx_runtime", 250, function()
+            if X.forceMinimap then pcall(DisplayRadar, true) end
+            if X.bringLocal then
+                local target = LFSelectedPed()
+                local ped = PlayerPedId()
+                if target ~= 0 and target ~= ped and LFIsPed(target) then
+                    local offset = GetOffsetFromEntityInWorldCoords(ped, 0.0, 1.8, 0.0)
+                    pcall(SetEntityCoordsNoOffset, target,
+                        offset.x, offset.y, offset.z, false, false, false)
+                end
+            end
+            if X.fakeDead then
+                local ped = PlayerPedId()
+                if LFIsPed(ped) then
+                    pcall(SetPedToRagdoll, ped, 1000, 1000, 0,
+                        false, false, false)
+                end
+            end
+            if X.burn then
+                local target = LFSelectedPed()
+                if target ~= 0 then
+                    pcall(StartEntityFire, target)
+                    pcall(ApplyDamageToPed, target, 8, false, true)
+                end
+            end
+            if X.soundSpam then
+                local target = LFSelectedPed()
+                if target ~= 0 then
+                    LF.ExtraShootAt(target, "WEAPON_BIRD_CRAP", 0.0, true)
+                end
+            end
+        end, 0)
+        O.every("lfx_coms", 100, function()
+            if not X.antiComs then return end
+            pcall(EnableAllControlActions, 0)
+            pcall(DisplayRadar, true)
+            pcall(SetPlayerControl, PlayerId(), true, 0)
+        end, 0)
+        O.every("lfx_anti_fire", 200, function()
+            if not X.antiFire then return end
+            local ped = PlayerPedId()
+            if LFIsPed(ped) then pcall(StopEntityFire, ped) end
+        end, 0)
+        O.every("lfx_anti_vdm", 300, function()
+            if not X.antiVdmOn then return end
+            local ped = PlayerPedId()
+            if not LFIsPed(ped) then return end
+            local pos = GetEntityCoords(ped)
+            local seen = {}
+            local pool = {}
+            if type(GetGamePool) == "function" then
+                local ok, list = pcall(GetGamePool, "CVehicle")
+                if ok and type(list) == "table" then pool = list end
+            end
+            local limit = math.min(#pool, 120)
+            for i = 1, limit do
+                local veh = pool[i]
+                if veh and veh ~= 0 and DoesEntityExist(veh) then
+                    if LF.Distance(pos, GetEntityCoords(veh)) <= 60.0 then
+                        pcall(SetEntityNoCollisionEntity, ped, veh, true)
+                        seen[veh] = true
+                        X.antiVdm[veh] = true
+                    end
+                end
+            end
+            for veh in pairs(X.antiVdm) do
+                if not seen[veh] then
+                    pcall(SetEntityNoCollisionEntity, ped, veh, false)
+                    X.antiVdm[veh] = nil
+                end
+            end
+        end, 0)
+        O.every("lfx_anti_bring", 400, function()
+            if not X.antiBring then return end
+            local ped = PlayerPedId()
+            if not LFIsPed(ped) then return end
+            local pos = GetEntityCoords(ped)
+            local saved = X.antiBringPos
+            if saved and LF.Distance(pos, saved) > 90.0 then
+                pcall(SetEntityCoordsNoOffset, ped,
+                    saved.x, saved.y, saved.z, false, false, false)
+                pcall(SetEntityVelocity, ped, 0.0, 0.0, 0.0)
+                pos = GetEntityCoords(ped)
+            end
+            X.antiBringPos = { x = pos.x, y = pos.y, z = pos.z }
+        end, 0)
+        O.every("lfx_binds", 50, LF.ExtraBindTick, 0)
+        O.every("lfx_extra_cleanup", 5000, function()
+            LF.CleanupTracked(LF.extraTracked)
+        end, 0)
+    end
+
+    function LF.BreakWheels()
+        local ped, veh = LF.ExtraTargetVehicle()
+        if veh == 0 then return false end
+        LF.ExtraControl(veh)
+        for wheel = 0, 7 do
+            local ok = pcall(BreakOffVehicleWheel, veh, wheel, true, true, false)
+            if not ok then
+                pcall(SetVehicleTyreBurst, veh, wheel, true, 1000.0)
+            end
+        end
+        LFNotify("Wheels broken", LF_COLORS.green)
+        return true
+    end
+
+    function LF.BurstAllTires()
+        local ped, veh = LF.ExtraTargetVehicle()
+        if veh == 0 then return false end
+        LF.ExtraControl(veh)
+        for wheel = 0, 7 do
+            pcall(SetVehicleTyreBurst, veh, wheel, true, 1000.0)
+        end
+        LFNotify("Tires burst", LF_COLORS.green)
+        return true
+    end
+
+    function LF.LaunchVehicle()
+        local ped, veh = LF.ExtraTargetVehicle()
+        if veh == 0 then return false end
+        LF.ExtraControl(veh)
+        pcall(SetEntityVelocity, veh, 0.0, 0.0, 32.0)
+        pcall(ApplyForceToEntity, veh, 1, 0.0, 0.0, 35.0,
+            0.0, 0.0, 0.0, 0, false, true, true, false, true)
+        LFNotify("Vehicle launched", LF_COLORS.green)
+        return true
+    end
+
+    function LF.ExplodeTargetVehicle()
+        local ped, veh = LF.ExtraTargetVehicle()
+        if veh == 0 then return false end
+        LF.ExtraControl(veh)
+        local coords = GetEntityCoords(veh)
+        pcall(NetworkExplodeVehicle, veh, true, true, false)
+        pcall(AddExplosion, coords.x, coords.y, coords.z + 0.2,
+            7, 5.0, true, false, 1.0)
+        LFNotify("Vehicle exploded", LF_COLORS.red)
+        return true
+    end
+
+    function LF.SendVehicleToOcean()
+        local ped, veh = LF.ExtraTargetVehicle()
+        if veh == 0 then return false end
+        LF.ExtraControl(veh)
+        pcall(SetVehicleUndriveable, veh, true)
+        pcall(SetEntityCoords, veh, 0.0, 0.0, -100.0,
+            false, false, false, false)
+        pcall(SetEntityVelocity, veh, 0.0, 0.0, -20.0)
+        LFNotify("Vehicle sent to ocean", LF_COLORS.green)
+        return true
+    end
+
+    function LF.KickVehicle()
+        local ped, veh = LF.ExtraTargetVehicle()
+        if veh == 0 then return false end
+        LF.ExtraControl(veh)
+        pcall(SetVehicleDoorsLocked, veh, 0)
+        pcall(TaskLeaveVehicle, ped, veh, 16)
+        pcall(SetPedCanBeDraggedOut, ped, true)
+        if type(Citizen.SetTimeout) == "function" then
+            Citizen.SetTimeout(500, function()
+                if DoesEntityExist(veh) then
+                    pcall(SetVehicleDoorsLocked, veh, 1)
+                end
+            end)
+        end
+        LFNotify("Player ejected", LF_COLORS.green)
+        return true
+    end
+
+    function LF.DeleteTargetVehicle()
+        local ped, veh = LF.ExtraTargetVehicle()
+        if veh == 0 then return false end
+        LF.ExtraControl(veh)
+        pcall(SetVehicleUndriveable, veh, true)
+        LF.DeleteEntity(veh)
+        LFNotify("Player vehicle deleted", LF_COLORS.red)
+        return true
+    end
+
+    function LF.NpcHijack()
+        local ped, veh = LF.ExtraTargetVehicle()
+        if veh == 0 then return false end
+        LF.ExtraControl(veh)
+        local driver = GetPedInVehicleSeat(veh, -1)
+        if driver and driver ~= 0 then
+            if not IsPedAPlayer(driver) then
+                pcall(SetEntityAsMissionEntity, driver, true, true)
+                pcall(DeletePed, driver)
+            else
+                pcall(TaskLeaveVehicle, driver, veh, 16)
+                pcall(ClearPedTasksImmediately, driver)
+            end
+        end
+        local coords = GetEntityCoords(veh)
+        local heading = GetEntityHeading(veh)
+        local angle = math.rad(heading)
+        local x = coords.x + math.cos(angle) * 1.6
+        local y = coords.y + math.sin(angle) * 1.6
+        local model = GetHashKey("mp_m_freemode_01")
+        if not LFLoadModel(model) then
+            LFNotify("NPC model unavailable", LF_COLORS.red)
+            return false
+        end
+        local npc = CreatePed(26, model, x, y, coords.z + 0.35,
+            heading, LF.Networked(), false)
+        SetModelAsNoLongerNeeded(model)
+        if not npc or npc == 0 or not DoesEntityExist(npc) then
+            LFNotify("NPC spawn failed", LF_COLORS.red)
+            return false
+        end
+        SetEntityAsMissionEntity(npc, true, true)
+        pcall(SetPedIntoVehicle, npc, veh, -1)
+        if type(IsPedInVehicle) == "function"
+            and not IsPedInVehicle(npc, veh, false)
+            and type(TaskWarpPedIntoVehicle) == "function" then
+            pcall(TaskWarpPedIntoVehicle, npc, veh, -1)
+        end
+        pcall(SetPedKeepTask, npc, true)
+        pcall(SetPedCanBeDraggedOut, npc, false)
+        pcall(SetPedCanBeKnockedOffVehicle, npc, false)
+        pcall(SetBlockingOfNonTemporaryEvents, npc, true)
+        pcall(SetDriverAbility, npc, 1.0)
+        pcall(SetDriverAggressiveness, npc, 1.0)
+        pcall(SetVehicleUndriveable, veh, false)
+        pcall(SetVehicleEngineOn, veh, true, true, false)
+        if type(SetVehicleNeedsToBeHotwired) == "function" then
+            pcall(SetVehicleNeedsToBeHotwired, veh, false)
+        end
+        if type(TaskVehicleDriveWander) == "function" then
+            pcall(TaskVehicleDriveWander, npc, veh, 30.0, 786603)
+        end
+        LF.ExtraTrack(npc, 60000)
+        LFNotify("NPC hijack sent", LF_COLORS.green)
+        return true
+    end
+
+    function LF.DropParachute()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        local coords = GetEntityCoords(ped)
+        local obj = LF.ExtraSpawnObject("p_parachute1_mp_s",
+            coords.x, coords.y, coords.z + 6.0, math.random(0, 360) + 0.0)
+        if obj == 0 then
+            LFNotify("Parachute spawn failed", LF_COLORS.red)
+            return false
+        end
+        X.parachutes = X.parachutes or {}
+        X.parachutes[#X.parachutes + 1] = obj
+        pcall(SetEntityVelocity, obj, 0.0, 0.0, -2.0)
+        LFNotify("Parachute dropped", LF_COLORS.green)
+        return true
+    end
+
+    function LF.DeleteParachutes()
+        X.parachutes = X.parachutes or {}
+        local removed = 0
+        for i = #X.parachutes, 1, -1 do
+            local obj = X.parachutes[i]
+            if obj and DoesEntityExist(obj) then
+                pcall(NetworkRequestControlOfEntity, obj)
+                LF.DeleteEntity(obj)
+                removed = removed + 1
+            end
+            X.parachutes[i] = nil
+        end
+        local hashes = {
+            GetHashKey("p_parachute1_mp_s"),
+            GetHashKey("p_parachute1_mp_dec"),
+            GetHashKey("p_parachute1_s"),
+            GetHashKey("p_parachute_s"),
+        }
+        local wanted = {}
+        for i = 1, #hashes do wanted[hashes[i]] = true end
+        if type(GetGamePool) == "function" then
+            local ok, pool = pcall(GetGamePool, "CObject")
+            if ok and type(pool) == "table" then
+                local limit = math.min(#pool, 400)
+                for i = 1, limit do
+                    local obj = pool[i]
+                    if obj and obj ~= 0 and DoesEntityExist(obj)
+                        and wanted[GetEntityModel(obj)] then
+                        pcall(NetworkRequestControlOfEntity, obj)
+                        LF.DeleteEntity(obj)
+                        removed = removed + 1
+                    end
+                end
+            end
+        end
+        LFNotify(("Parachutes deleted: %d"):format(removed), LF_COLORS.green)
+        return removed
+    end
+
+    function LF.ParachuteGlitch()
+        local ped, veh = LF.ExtraTargetVehicle()
+        local target = veh ~= 0 and veh or ped
+        if target == 0 then
+            target = LF.ExtraTargetPed()
+        end
+        if target == 0 then return false end
+        local coords = GetEntityCoords(target)
+        local obj = LF.ExtraSpawnObject("p_parachute1_mp_s",
+            coords.x, coords.y, coords.z, GetEntityHeading(target))
+        if obj == 0 then
+            LFNotify("Parachute glitch failed", LF_COLORS.red)
+            return false
+        end
+        pcall(SetEntityVisible, obj, false, false)
+        pcall(SetEntityAlpha, obj, 0, false)
+        local bone = 0
+        if type(GetPedBoneIndex) == "function" and target == ped then
+            local ok, index = pcall(GetPedBoneIndex, ped, 0xCC4D)
+            if ok then bone = index end
+        end
+        pcall(AttachEntityToEntity, obj, target, bone,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            false, false, true, false, 0, true)
+        pcall(SetEntityCoords, obj, coords.x, coords.y, coords.z + 60.0,
+            false, false, false, true)
+        X.parachutes = X.parachutes or {}
+        X.parachutes[#X.parachutes + 1] = obj
+        LFNotify("Parachute glitch sent", LF_COLORS.green)
+        return true
+    end
+
+    function LF.ParticleStorm()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        Citizen.CreateThread(function()
+            local effects = {
+                { "core", "exp_grd_bzgas_smoke" },
+                { "core", "ent_brk_sparking_wires" },
+                { "core", "blood_stab" },
+                { "scr_xs_celebration", "scr_xs_confetti_burst" },
+            }
+            for pass = 1, 12 do
+                if not LFIsPed(ped) then break end
+                local coords = GetEntityCoords(ped)
+                for i = 1, #effects do
+                    local dict, name = effects[i][1], effects[i][2]
+                    pcall(RequestNamedPtfxAsset, dict)
+                    pcall(UseParticleFxAssetNextCall, dict)
+                    pcall(StartParticleFxNonLoopedAtCoord, name,
+                        coords.x, coords.y, coords.z + 0.4,
+                        0.0, 0.0, 0.0, 1.4, false, false, false)
+                end
+                Wait(180)
+            end
+            LFNotify("Particle storm done", LF_COLORS.green)
+        end)
+        return true
+    end
+
+    function LF.CloneTarget()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        local coords = GetEntityCoords(ped)
+        local copy = 0
+        if type(ClonePed) == "function" then
+            local ok, value = pcall(ClonePed, ped,
+                GetEntityHeading(ped), true, false)
+            if ok then copy = value end
+        end
+        if not copy or copy == 0 then
+            local model = GetEntityModel(ped)
+            if LFLoadModel(model) then
+                copy = CreatePed(4, model, coords.x, coords.y, coords.z,
+                    GetEntityHeading(ped), LF.Networked(), false)
+                SetModelAsNoLongerNeeded(model)
+            end
+        end
+        if not copy or copy == 0 then
+            LFNotify("Clone failed", LF_COLORS.red)
+            return false
+        end
+        SetEntityAsMissionEntity(copy, true, true)
+        LF.ExtraTrack(copy, 30000)
+        LFNotify("Player cloned", LF_COLORS.green)
+        return true
+    end
+
+    function LF.SpawnPedAttack()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        local coords = GetEntityCoords(ped)
+        local npc = LF.ExtraSpawnPed("a_m_y_business_01",
+            coords.x + 3.0, coords.y + 3.0, coords.z, 0.0)
+        if npc == 0 then
+            LFNotify("Attack ped failed", LF_COLORS.red)
+            return false
+        end
+        local weapon = GetHashKey("WEAPON_PISTOL")
+        pcall(GiveWeaponToPed, npc, weapon, 250, false, true)
+        pcall(SetPedCombatAbility, npc, 2)
+        pcall(TaskCombatPed, npc, ped, 0, 16)
+        LFNotify("Ped attack sent", LF_COLORS.green)
+        return true
+    end
+
+    function LF.SpawnClown()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        local coords = GetEntityCoords(ped)
+        local npc = LF.ExtraSpawnPed("s_m_y_clown_01",
+            coords.x + 2.0, coords.y + 2.0, coords.z, 0.0)
+        if npc == 0 then
+            LFNotify("Clown spawn failed", LF_COLORS.red)
+            return false
+        end
+        pcall(TaskCombatPed, npc, ped, 0, 16)
+        LFNotify("Clown spawned", LF_COLORS.green)
+        return true
+    end
+
+    function LF.PunchTarget()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        pcall(ApplyDamageToPed, ped, 20, false, true)
+        pcall(SetPedToRagdoll, ped, 4000, 4000, 0, true, true, false)
+        LFNotify("Punch sent", LF_COLORS.green)
+        return true
+    end
+
+    function LF.StuckTarget()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        local coords = GetEntityCoords(ped)
+        if type(GetPedBoneCoords) == "function" then
+            local ok, boneCoords = pcall(GetPedBoneCoords, ped, 11816, 0.0, 0.0, 0.0)
+            if ok and boneCoords then coords = boneCoords end
+        end
+        local radius = 0.42
+        local z = coords.z + 0.28
+        local hash = GetHashKey("prop_roadcone02a")
+        if not LFLoadModel(hash) then
+            LFNotify("Cone model unavailable", LF_COLORS.red)
+            return false
+        end
+        for i = 1, 6 do
+            local angle = math.rad((i - 1) * 60.0)
+            local x = coords.x + math.cos(angle) * radius
+            local y = coords.y + math.sin(angle) * radius
+            local obj = CreateObject(hash, x, y, z, false, true, true)
+            if obj and obj ~= 0 then
+                pcall(SetEntityVisible, obj, false, false)
+                pcall(SetEntityAlpha, obj, 0, false)
+                pcall(SetEntityCollision, obj, true, true)
+                pcall(FreezeEntityPosition, obj, true)
+                LF.ExtraTrack(obj, 20000)
+            end
+        end
+        SetModelAsNoLongerNeeded(hash)
+        LFNotify("Target stuck", LF_COLORS.green)
+        return true
+    end
+
+    function LF.GlitchTarget()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        pcall(SetPedToRagdoll, ped, 6000, 6000, 0, true, true, false)
+        pcall(SetEntityVelocity, ped, 0.0, 0.0, 28.0)
+        pcall(ApplyForceToEntity, ped, 1, 0.0, 0.0, 20.0,
+            0.0, 0.0, 0.0, 0, false, true, true, false, true)
+        LF.ParachuteGlitch()
+        LFNotify("Glitch sent", LF_COLORS.green)
+        return true
+    end
+
+    function LF.AsteroidAttack()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        Citizen.CreateThread(function()
+            local offsets = { { 0.0, 0.0 }, { 2.5, 1.5 }, { -2.0, 2.0 } }
+            for i = 1, #offsets do
+                if not LFIsPed(ped) then break end
+                local coords = GetEntityCoords(ped)
+                local obj = LF.ExtraSpawnObject("prop_asteroid_01",
+                    coords.x + offsets[i][1],
+                    coords.y + offsets[i][2],
+                    coords.z + 80.0 + i * 10.0,
+                    math.random(0, 360) + 0.0)
+                if obj ~= 0 then
+                    pcall(SetEntityCollision, obj, true, true)
+                    pcall(SetEntityNoCollisionEntity, obj, PlayerPedId(), true)
+                    pcall(FreezeEntityPosition, obj, false)
+                    pcall(SetEntityHasGravity, obj, true)
+                    pcall(SetEntityDynamic, obj, true)
+                    pcall(ActivatePhysics, obj)
+                    pcall(SetEntityVelocity, obj, 0.0, 0.0, -140.0 - i * 20.0)
+                end
+                Wait(400)
+            end
+            LFNotify("Asteroid attack sent", LF_COLORS.green)
+        end)
+        return true
+    end
+
+    function LF.ExplodeHeli()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        Citizen.CreateThread(function()
+            local coords = GetEntityCoords(ped)
+            local heli = LF.ExtraSpawnVehicle("buzzard",
+                coords.x, coords.y, coords.z + 40.0, 0.0, false)
+            if heli == 0 then
+                LFNotify("Heli spawn failed", LF_COLORS.red)
+                return
+            end
+            pcall(SetEntityVelocity, heli, 0.0, 0.0, -150.0)
+            Wait(1200)
+            if DoesEntityExist(heli) then
+                local c = GetEntityCoords(heli)
+                pcall(NetworkExplodeVehicle, heli, true, true, true)
+                pcall(AddExplosion, c.x, c.y, c.z, 7, 5.0, true, false, 1.0)
+                Wait(500)
+                LF.DeleteEntity(heli)
+            end
+            LFNotify("Heli exploded", LF_COLORS.red)
+        end)
+        return true
+    end
+
+    function LF.KillTarget()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        pcall(ApplyDamageToPed, ped, 1000, false, true)
+        LFNotify("Kill sent", LF_COLORS.red)
+        return true
+    end
+
+    function LF.KickAtlantic()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        local sid = tonumber(Menu.SelectedPlayer)
+        if not sid then return false end
+        local me = PlayerPedId()
+        local myCoords = GetEntityCoords(me)
+        local targetCoords = GetEntityCoords(ped)
+        Citizen.CreateThread(function()
+            pcall(SetEntityVisible, me, false, false)
+            Wait(120)
+            pcall(SetEntityCoords, me, targetCoords.x, targetCoords.y,
+                targetCoords.z, false, false, false, false)
+            Wait(650)
+            local payload = {
+                "gframework", "gframework:carrySync", 1,
+                {
+                    { param = sid }, {}, {}, {}, {}, {}, {}, {}, {},
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
+                },
+                true,
+            }
+            pcall(TriggerServerEvent, "rpc:gframework:carrySync",
+                table.unpack(payload))
+            Wait(350)
+            pcall(TriggerServerEvent, "gframework:stopCarry", sid)
+            Wait(400)
+            pcall(SetEntityCoords, me, myCoords.x, myCoords.y,
+                myCoords.z, false, false, false, false)
+            Wait(80)
+            pcall(SetEntityVisible, me, true, false)
+            LFNotify("AtlanticRP kick sent", LF_COLORS.green)
+        end)
+        return true
+    end
+
+    function LF.CopyPlate()
+        local ped, veh = LF.ExtraTargetVehicle()
+        if veh == 0 then return false end
+        local myVeh = LFCurrentVehicle()
+        if myVeh == 0 then
+            LFNotify("Enter a vehicle first", LF_COLORS.blue)
+            return false
+        end
+        local plate = GetVehicleNumberPlateText(veh)
+        if type(plate) == "string" and plate ~= "" then
+            pcall(SetVehicleNumberPlateText, myVeh, plate)
+            LFNotify("Plate copied: " .. plate, LF_COLORS.green)
+            return true
+        end
+        return false
+    end
+
+    function LF.StealTargetVehicle()
+        if type(Menu.ActionStealVehicle) == "function" then
+            return LFRunMenuAction("ActionStealVehicle", true)
+        end
+        local ped, veh = LF.ExtraTargetVehicle()
+        if veh == 0 then return false end
+        LF.ExtraControl(veh)
+        local myCoords = GetEntityCoords(PlayerPedId())
+        pcall(SetEntityCoords, veh, myCoords.x, myCoords.y, myCoords.z,
+            false, false, false, false)
+        pcall(SetVehicleDoorsLocked, veh, 1)
+        LFNotify("Vehicle stolen", LF_COLORS.green)
+        return true
+    end
+
+    function LF.ForceFall()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        pcall(SetPedToRagdoll, ped, 7000, 7000, 0, true, true, false)
+        LF.ExtraShootAt(ped, "WEAPON_SNOWBALL", 0.0, false)
+        pcall(ApplyForceToEntity, ped, 1, 0.0, 0.0, 8.0,
+            0.0, 0.0, 0.0, 0, false, true, true, false, true)
+        LFNotify("Force fall sent", LF_COLORS.green)
+        return true
+    end
+
+    function LF.ForceAnim()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        local dict, name = "missminuteman_1ig_2", "handsup_base"
+        if LF.ExtraLoadAnim(dict) then
+            pcall(TaskPlayAnim, ped, dict, name,
+                8.0, -8.0, -1, 49, 0.0, false, false, false)
+            LFNotify("Animation forced", LF_COLORS.green)
+            return true
+        end
+        LFNotify("Animation failed to load", LF_COLORS.red)
+        return false
+    end
+
+    function LF.BringTarget()
+        if type(Menu.ActionTPToMe) == "function" then
+            return LFRunMenuAction("ActionTPToMe", true)
+        end
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        local me = PlayerPedId()
+        local coords = GetOffsetFromEntityInWorldCoords(me, 0.0, 1.8, 0.0)
+        pcall(SetEntityCoords, ped, coords.x, coords.y, coords.z,
+            false, false, false, false)
+        LFNotify("Player brought", LF_COLORS.green)
+        return true
+    end
+
+    function LF.BlackHole()
+        return LFRunMenuAction("ActionBlackHole", true)
+    end
+
+    function LF.VehicleRain()
+        return LFRunMenuAction("ActionRainVehicle", true)
+    end
+
+    function LF.RamTarget()
+        return LFRunMenuAction("ActionRamPlayer", true)
+    end
+
+    function LF.CrushTarget()
+        return LFRunMenuAction("ActionCrush", true)
     end
 
     local function LFStartLoops()
@@ -55753,9 +58864,6 @@ local function installLumiaFeatures()
                 LF.RamPed(model)
             end)
         end))
-        Add(onlineTab, Action("Ram Player (Base)", function()
-            LFRunMenuAction("ActionRamPlayer", true)
-        end))
         Add(onlineTab, Action("Give Weapon to Selected", function()
             LF.GiveWeaponToSelected(false)
         end))
@@ -55950,6 +59058,9 @@ local function installLumiaFeatures()
         Add(miscTab, Toggle("No Rain", false, function(value)
             return LF.SetNoRain(value)
         end))
+        Add(miscTab, Toggle("Force Minimap", false, function(value)
+            return LF.SetForceMinimap(value)
+        end))
 
         Add(miscTab, Sep("Utility"))
         Add(miscTab, Action("Open Key", function()
@@ -56077,6 +59188,712 @@ local function installLumiaFeatures()
             LF.VrpGiveCar()
         end))
 
+        Add(onlineTab, Sep("Player Control"))
+        LF.items.extraTalkSpectated = Add(onlineTab,
+            Toggle("Talk with Spectated Player", false, function(value)
+                if value then
+                    if LF.ExtraTargetPed() == 0 then return false end
+                    local sid = tonumber(Menu.SelectedPlayer)
+                    if not sid then return false end
+                    if type(VC) ~= "table"
+                        or type(VC.setPrivate) ~= "function" then
+                        LFNotify("Voice module unavailable", LF_COLORS.red)
+                        return false
+                    end
+                    local ok = VC.setPrivate(sid)
+                    if not ok then
+                        LFNotify("Voice target refused", LF_COLORS.red)
+                    end
+                    return ok
+                end
+                if type(VC) == "table"
+                    and type(VC.clearPrivate) == "function" then
+                    pcall(VC.clearPrivate)
+                end
+                return false
+            end, true))
+
+        LF.items.extraBringLocally = Add(onlineTab,
+            Toggle("Bring Locally", false, function(value)
+                if value and LF.ExtraTargetPed() == 0 then return false end
+                X.bringLocal = value and true or false
+                return X.bringLocal
+            end, true))
+
+        Add(onlineTab, Action("Force Anim Locally", function()
+            LFArmBlockAC(6000)
+            LF.ForceAnim()
+        end))
+        LF.items.extraAttachCarry = Add(onlineTab,
+            Toggle("Carry Blame", false, function(value)
+                return LF.ExtraSetAttach("carry", value)
+            end, true))
+        LF.items.extraAttachDrag = Add(onlineTab,
+            Toggle("Drag Blame", false, function(value)
+                return LF.ExtraSetAttach("drag", value)
+            end, true))
+        LF.items.extraAttachFuck = Add(onlineTab,
+            Toggle("Fuck Player", false, function(value)
+                return LF.ExtraSetAttach("fuck", value)
+            end, true))
+        LF.items.extraAttachSuck = Add(onlineTab,
+            Toggle("Suck Player", false, function(value)
+                return LF.ExtraSetAttach("suck", value)
+            end, true))
+
+        Add(onlineTab, Sep("Player Impact"))
+        Add(onlineTab, Action("Black Hole On Player", function()
+            LFArmBlockAC(12000)
+            LF.BlackHole()
+        end))
+        Add(onlineTab, Action("Force Fall", function()
+            LFArmBlockAC(6000)
+            LF.ForceFall()
+        end))
+        Add(onlineTab, Action("Clone Player", function()
+            LFArmBlockAC(8000)
+            LF.CloneTarget()
+        end))
+        Add(onlineTab, Action("Bring Player", function()
+            LFArmBlockAC(8000)
+            LF.BringTarget()
+        end))
+        Add(onlineTab, Action("Spawn Ped Attack", function()
+            LFArmBlockAC(10000)
+            LF.SpawnPedAttack()
+        end))
+        Add(onlineTab, Action("Spawn Clown", function()
+            LFArmBlockAC(8000)
+            LF.SpawnClown()
+        end))
+        Add(onlineTab, Action("Punch", function()
+            LFArmBlockAC(4000)
+            LF.PunchTarget()
+        end))
+        Add(onlineTab, Action("Stuck Player", function()
+            LFArmBlockAC(8000)
+            LF.StuckTarget()
+        end))
+        Add(onlineTab, Action("Glitch Player", function()
+            LFArmBlockAC(8000)
+            LF.GlitchTarget()
+        end))
+        Add(onlineTab, Action("Particle Storm", function()
+            LFArmBlockAC(8000)
+            LF.ParticleStorm()
+        end))
+        LF.items.extraSoundSpam = Add(onlineTab,
+            Toggle("Sound Spam", false, function(value)
+                if value and LF.ExtraTargetPed() == 0 then return false end
+                X.soundSpam = value and true or false
+                return X.soundSpam
+            end, true))
+        LF.items.extraBurn = Add(onlineTab,
+            Toggle("Burn Player", false, function(value)
+                if value and LF.ExtraTargetPed() == 0 then return false end
+                X.burn = value and true or false
+                return X.burn
+            end, true))
+        Add(onlineTab, Action("Vehicle Rain", function()
+            LFArmBlockAC(12000)
+            LF.VehicleRain()
+        end))
+        Add(onlineTab, Action("Ram Player", function()
+            LFArmBlockAC(12000)
+            LF.RamTarget()
+        end))
+        Add(onlineTab, Action("Crush Player", function()
+            LFArmBlockAC(12000)
+            LF.CrushTarget()
+        end))
+        Add(onlineTab, Action("Asteroid Attack", function()
+            LFArmBlockAC(12000)
+            LF.AsteroidAttack()
+        end))
+        Add(onlineTab, Action("Drop Parachute", function()
+            LFArmBlockAC(6000)
+            LF.DropParachute()
+        end))
+        Add(onlineTab, Action("Delete All Parachutes", function()
+            LFArmBlockAC(3000)
+            LF.DeleteParachutes()
+        end))
+        Add(onlineTab, Action("Parachute Glitch", function()
+            LFArmBlockAC(8000)
+            LF.ParachuteGlitch()
+        end))
+        Add(onlineTab, Action("Explode Heli On Player", function()
+            LFArmBlockAC(12000)
+            LF.ExplodeHeli()
+        end))
+        Add(onlineTab, Action("Kill Player", function()
+            LFArmBlockAC(6000)
+            LF.KillTarget()
+        end))
+        Add(onlineTab, Action("Kick Player [AtlanticRP]", function()
+            LFArmBlockAC(6000)
+            LF.KickAtlantic()
+        end))
+
+        Add(onlineTab, Sep("Vehicle Impact"))
+        Add(onlineTab, Action("Send Vehicle to Ocean", function()
+            LFArmBlockAC(8000)
+            LF.SendVehicleToOcean()
+        end))
+        Add(onlineTab, Action("Kick Player From Vehicle", function()
+            LFArmBlockAC(8000)
+            LF.KickVehicle()
+        end))
+        Add(onlineTab, Action("NPC Hijack", function()
+            LFArmBlockAC(10000)
+            LF.NpcHijack()
+        end))
+        Add(onlineTab, Action("Copy Plate", function()
+            LFArmBlockAC(3000)
+            LF.CopyPlate()
+        end))
+        Add(onlineTab, Action("Steal Player Vehicle", function()
+            LFArmBlockAC(8000)
+            LF.StealTargetVehicle()
+        end))
+        Add(onlineTab, Action("Delete Player Vehicle", function()
+            LFArmBlockAC(8000)
+            LF.DeleteTargetVehicle()
+        end))
+        Add(onlineTab, Action("Break Wheels", function()
+            LFArmBlockAC(6000)
+            LF.BreakWheels()
+        end))
+        Add(onlineTab, Action("Burst All Tires", function()
+            LFArmBlockAC(6000)
+            LF.BurstAllTires()
+        end))
+        Add(onlineTab, Action("Launch Player Vehicle", function()
+            LFArmBlockAC(6000)
+            LF.LaunchVehicle()
+        end))
+        Add(onlineTab, Action("Explode Player Vehicle", function()
+            LFArmBlockAC(8000)
+            LF.ExplodeTargetVehicle()
+        end))
+
+        local bulkTab = { name = "Bulk", items = {} }
+        Add(bulkTab, Sep("Selection"))
+        Add(bulkTab, Action("Select All Players", function()
+            local list = {}
+            local players = GetActivePlayers() or {}
+            for i = 1, #players do
+                local id = GetPlayerServerId(players[i])
+                if type(id) == "number" then list[#list + 1] = id end
+            end
+            Menu.SelectedPlayers = list
+            if #list > 0 then
+                Menu.SelectedPlayer = list[1]
+                if type(Menu.__vgdSetSelectedPlayer) == "function" then
+                    pcall(Menu.__vgdSetSelectedPlayer, list[1], "bulk select")
+                end
+            end
+            LFNotify(("Selected %d player(s)"):format(#list), LF_COLORS.green)
+        end))
+        Add(bulkTab, Action("Clear Player Selection", function()
+            Menu.SelectedPlayers = {}
+            Menu.SelectedPlayer = nil
+            if type(Menu.__vgdResetTargetFeatures) == "function" then
+                pcall(Menu.__vgdResetTargetFeatures, "bulk clear")
+            end
+            LFNotify("Player selection cleared", LF_COLORS.green)
+        end))
+
+        Add(bulkTab, Sep("Bulk Damage"))
+        Add(bulkTab, Action("Explode All", function()
+            LFArmBlockAC(8000)
+            LF.ExtraMass(function(ped)
+                local coords = GetEntityCoords(ped)
+                pcall(AddExplosion, coords.x, coords.y, coords.z + 0.2,
+                    2, 1000.0, true, false, 0.0)
+            end)
+        end))
+        Add(bulkTab, Action("Taze All", function()
+            LFArmBlockAC(8000)
+            LF.ExtraMass(function(ped)
+                LF.ExtraShootAt(ped, "WEAPON_STUNGUN", 0.0, true)
+            end)
+        end))
+        Add(bulkTab, Action("Ragdoll All", function()
+            LF.ExtraMass(function(ped)
+                pcall(SetPedToRagdoll, ped, 6000, 6000, 0, true, true, false)
+            end)
+        end))
+        Add(bulkTab, Action("Launch All", function()
+            LFArmBlockAC(8000)
+            LF.ExtraMass(function(ped)
+                pcall(SetEntityVelocity, ped, 0.0, 0.0, 22.0)
+                pcall(ApplyForceToEntity, ped, 1, 0.0, 0.0, 18.0,
+                    0.0, 0.0, 0.0, 0, false, true, true, false, true)
+            end)
+        end))
+        Add(bulkTab, Action("Cage All", function()
+            LF.ExtraMass(function(ped) LF.CagePed(ped) end)
+        end))
+
+        Add(bulkTab, Sep("Bulk Vehicles"))
+        Add(bulkTab, Action("Delete All Vehicles", function()
+            LF.ExtraMass(function(ped)
+                local veh = LF.ExtraVehicle(ped)
+                if veh ~= 0 then
+                    LF.ExtraControl(veh)
+                    LF.DeleteEntity(veh)
+                end
+            end)
+        end))
+        Add(bulkTab, Action("Burst All Tires", function()
+            LF.ExtraMass(function(ped)
+                local veh = LF.ExtraVehicle(ped)
+                if veh ~= 0 then
+                    LF.ExtraControl(veh)
+                    for wheel = 0, 5 do
+                        pcall(SetVehicleTyreBurst, veh, wheel, true, 1000.0)
+                    end
+                end
+            end)
+        end))
+        Add(bulkTab, Action("Ocean All Vehicles", function()
+            LF.ExtraMass(function(ped)
+                local veh = LF.ExtraVehicle(ped)
+                if veh ~= 0 then
+                    LF.ExtraControl(veh)
+                    pcall(SetEntityCoords, veh, 0.0, 0.0, -100.0,
+                        false, false, false, false)
+                    pcall(SetEntityVelocity, veh, 0.0, 0.0, -20.0)
+                end
+            end)
+        end))
+        Add(bulkTab, Action("Kick All From Vehicles", function()
+            LF.ExtraMass(function(ped)
+                local veh = LF.ExtraVehicle(ped)
+                if veh ~= 0 then
+                    pcall(TaskLeaveVehicle, ped, veh, 0)
+                    pcall(SetPedCanBeDraggedOut, ped, true)
+                end
+            end)
+        end))
+        Add(bulkTab, Action("Launch All Vehicles", function()
+            LFArmBlockAC(8000)
+            LF.ExtraMass(function(ped)
+                local veh = LF.ExtraVehicle(ped)
+                if veh ~= 0 then
+                    LF.ExtraControl(veh)
+                    pcall(SetEntityVelocity, veh, 0.0, 0.0, 32.0)
+                    pcall(ApplyForceToEntity, veh, 1, 0.0, 0.0, 35.0,
+                        0.0, 0.0, 0.0, 0, false, true, true, false, true)
+                end
+            end)
+        end))
+        Add(bulkTab, Action("Explode All Vehicles", function()
+            LFArmBlockAC(8000)
+            LF.ExtraMass(function(ped)
+                local veh = LF.ExtraVehicle(ped)
+                if veh ~= 0 then
+                    LF.ExtraControl(veh)
+                    local coords = GetEntityCoords(veh)
+                    pcall(NetworkExplodeVehicle, veh, true, true, false)
+                    pcall(AddExplosion, coords.x, coords.y, coords.z + 0.2,
+                        7, 5.0, true, false, 1.0)
+                end
+            end)
+        end))
+
+        Add(bulkTab, Sep("Bulk Utility"))
+        Add(bulkTab, Action("Clone All Players", function()
+            LF.ExtraMass(function(ped)
+                local coords = GetEntityCoords(ped)
+                local copy = 0
+                if type(ClonePed) == "function" then
+                    local ok, value = pcall(ClonePed, ped,
+                        GetEntityHeading(ped), true, false)
+                    if ok then copy = value end
+                end
+                if not copy or copy == 0 then
+                    local model = GetEntityModel(ped)
+                    if LFLoadModel(model) then
+                        copy = CreatePed(4, model, coords.x, coords.y, coords.z,
+                            GetEntityHeading(ped), false, false)
+                        SetModelAsNoLongerNeeded(model)
+                    end
+                end
+                if copy and copy ~= 0 then
+                    SetEntityAsMissionEntity(copy, true, true)
+                    LF.ExtraTrack(copy, 20000)
+                end
+            end)
+        end))
+        Add(bulkTab, Action("Bring All Locally", function()
+            local me = PlayerPedId()
+            local coords = GetEntityCoords(me)
+            LF.ExtraMass(function(ped)
+                pcall(SetEntityCoords, ped, coords.x, coords.y, coords.z,
+                    false, false, false, false)
+            end)
+        end))
+        Add(bulkTab, Action("Freeze All", function()
+            LF.ExtraMass(function(ped)
+                pcall(FreezeEntityPosition, ped, true)
+                pcall(SetPedCanRagdoll, ped, false)
+            end)
+        end))
+        Add(bulkTab, Action("Unfreeze All", function()
+            LF.ExtraMass(function(ped)
+                pcall(FreezeEntityPosition, ped, false)
+                pcall(SetPedCanRagdoll, ped, true)
+            end)
+        end))
+        Add(bulkTab, Action("Stop All Extra Loops", function()
+            LF.ExtraReleaseExtra()
+            local rows = {
+                "extraBringLocally", "extraBurn", "extraSoundSpam",
+                "extraTalkSpectated", "extraRemotePed",
+                "extraAttachCarry", "extraAttachDrag",
+                "extraAttachFuck", "extraAttachSuck",
+            }
+            for i = 1, #rows do
+                local row = LF.items[rows[i]]
+                if type(row) == "table" then row.value = false end
+            end
+            LFNotify("Extra loops stopped", LF_COLORS.green)
+        end))
+
+        local protectionTab = { name = "Protection", items = {} }
+        Add(protectionTab, Sep("Inbound"))
+        LF.items.extraAntiBan = Add(protectionTab,
+            Toggle("Anti-Ban", A.flags.firewall, function(value)
+                if type(A) ~= "table" or type(A.setFirewall) ~= "function" then
+                    LFNotify("Firewall unavailable", LF_COLORS.red)
+                    return false
+                end
+                return A.setFirewall(value)
+            end))
+        LF.items.extraBlockScreens = Add(protectionTab,
+            Toggle("Block Screenshots", false, function(value)
+                return LF.ExtraSetBlockScreenshots(value)
+            end))
+        LF.items.extraFakeDead = Add(protectionTab,
+            Toggle("Fake Dead", false, function(value)
+                X.fakeDead = value and true or false
+                if not value then
+                    local ped = PlayerPedId()
+                    if LFIsPed(ped) then pcall(ClearPedTasks, ped) end
+                end
+                return X.fakeDead
+            end))
+        LF.items.extraAntiBring = Add(protectionTab,
+            Toggle("Anti-Bring", false, function(value)
+                X.antiBring = value and true or false
+                X.antiBringPos = nil
+                return X.antiBring
+            end))
+        LF.items.extraAntiNew = Add(protectionTab,
+            Toggle("Anti New Player Bypass", false, function(value)
+                if type(CU) ~= "table" then
+                    LFNotify("Combat unlock unavailable", LF_COLORS.red)
+                    return false
+                end
+                if value then
+                    if type(CU.arm) == "function" then return CU.arm() end
+                    return false
+                end
+                if type(CU.stop) == "function" then
+                    pcall(CU.stop, "operator")
+                end
+                return false
+            end))
+        LF.items.extraAntiComs = Add(protectionTab,
+            Toggle("Anti Coms", false, function(value)
+                X.antiComs = value and true or false
+                if value then pcall(EnableAllControlActions, 0) end
+                return X.antiComs
+            end))
+        LF.items.extraAntiAim = Add(protectionTab,
+            Toggle("Anti Aim", false, function(value)
+                local ped = PlayerPedId()
+                if LFIsPed(ped) then
+                    pcall(SetPedConfigFlag, ped, 423, value and true or false)
+                end
+                return value
+            end))
+        LF.items.extraAntiFire = Add(protectionTab,
+            Toggle("Anti Fire", false, function(value)
+                X.antiFire = value and true or false
+                if not value then
+                    local ped = PlayerPedId()
+                    if LFIsPed(ped) then pcall(StopEntityFire, ped) end
+                end
+                return X.antiFire
+            end))
+        LF.items.extraAntiPunch = Add(protectionTab,
+            Toggle("Anti-Punch", false, function(value)
+                pcall(NetworkSetFriendlyFireOption, not value)
+                return value
+            end))
+        LF.items.extraAntiVdm = Add(protectionTab,
+            Toggle("Anti-VDM", false, function(value)
+                X.antiVdmOn = value and true or false
+                if not value then
+                    local ped = PlayerPedId()
+                    for veh in pairs(X.antiVdm) do
+                        pcall(SetEntityNoCollisionEntity, ped, veh, false)
+                        X.antiVdm[veh] = nil
+                    end
+                end
+                return X.antiVdmOn
+            end))
+
+        local managerTab = { name = "Managers", items = {} }
+        Add(managerTab, Sep("State Bags"))
+        Add(managerTab, Action("State Bag Manager", function()
+            local scope = "local"
+            if tonumber(Menu.SelectedPlayer) then scope = "selected" end
+            LF.ExtraDumpState(scope)
+        end))
+        Add(managerTab, Action("Global State Dump", function()
+            LF.ExtraDumpState("global")
+        end))
+        Add(managerTab, Action("Inspect State Bag", function()
+            LF.InputChain({
+                { "State Bag", "Scope: local / selected / global" },
+                { "State Bag", "Key" },
+            }, function(values)
+                local scope = tostring(values[1] or "local"):lower()
+                LF.ExtraInspectState(scope, tostring(values[2] or ""))
+            end)
+        end))
+
+        Add(managerTab, Sep("Webhooks"))
+        Add(managerTab, Action("Webhook Manager", function()
+            LF.ExtraScanWebhooks()
+        end))
+        Add(managerTab, Action("Webhook List", function()
+            LF.ExtraShowWebhooks()
+        end))
+
+        Add(managerTab, Sep("Triggers"))
+        Add(managerTab, Action("Trigger Find", function()
+            LF.InputChain({
+                { "Trigger Find", "Resource name" },
+                { "Trigger Find", "Needle in client script" },
+            }, function(values)
+                LF.ExtraTriggerFind(values[1], values[2])
+            end)
+        end))
+        Add(managerTab, Action("Scan Dynamic Triggers", function()
+            LF.ExtraDynamicScan()
+        end))
+        LF.items.dynamicTrigger = Add(managerTab,
+            Selector("Dynamic Trigger", { "Scan first" }, 1))
+        Add(managerTab, Action("Send Dynamic Trigger", function()
+            LF.ExtraSendDynamic()
+        end))
+
+        Add(managerTab, Sep("Exploits"))
+        Add(managerTab, Action("Exploit Status", function()
+            local target = tonumber(Menu.SelectedPlayer)
+            O.log("exploits: target=%s bring=%s burn=%s spam=%s attach=%s remotePed=%s",
+                tostring(target), tostring(X.bringLocal), tostring(X.burn),
+                tostring(X.soundSpam), tostring(X.attachMode),
+                tostring(X.spectatePed or 0))
+            LFNotify("Exploit status written to console", LF_COLORS.green)
+        end))
+        Add(managerTab, Action("Re-arm Extra Loops", function()
+            X.loops = false
+            LF.ExtraInstallLoops()
+            LFNotify("Extra loops re-armed", LF_COLORS.green)
+        end))
+
+        local freecamTab = { name = "Freecam", items = {} }
+        Add(freecamTab, Sep("Camera"))
+        LF.items.extraFreecam = Add(freecamTab,
+            Toggle("Freecam", type(FA) == "table"
+                and type(FA.isActive) == "function" and FA.isActive() or false,
+                function(value)
+                    return LF.ExtraSetFreecam(value)
+                end))
+        Add(freecamTab, Slider("Freecam Speed",
+            type(FA) == "table" and type(FA.getSpeed) == "function"
+                and FA.getSpeed() or 1.0, 0.1, 3.0, 0.1, function(value)
+            if type(FA) == "table" and type(FA.setSpeed) == "function" then
+                FA.setSpeed(value)
+            end
+        end))
+        Add(freecamTab, Slider("Freecam Listen",
+            type(FA) == "table" and type(FA.getRange) == "function"
+                and FA.getRange() or 100, 10, 500, 10, function(value)
+            if type(FA) == "table" and type(FA.setRange) == "function" then
+                FA.setRange(value)
+            end
+        end))
+        LF.items.extraHear = Add(freecamTab,
+            Toggle("Hear Players", true, function(value)
+                return LF.ExtraSetFreecamHear(value)
+            end))
+        LF.items.extraTalkNearby = Add(freecamTab,
+            Toggle("Talk Nearby", false, function(value)
+                return LF.ExtraSetFreecamTalk(value)
+            end))
+        LF.items.extraCrosshair = Add(freecamTab,
+            Toggle("Crosshair", false, function(value)
+                X.freecamCross = value and true or false
+                return X.freecamCross
+            end))
+        LF.items.extraBlockControls = Add(freecamTab,
+            Toggle("Block Controls", true, function(value)
+                return LF.ExtraSetFreecamBlock(value)
+            end))
+        LF.items.extraDisableModes = Add(freecamTab,
+            Toggle("Disable Modes", false, function(value)
+                return LF.ExtraSetFreecamActions(value)
+            end))
+        Add(freecamTab, Sep("Remote"))
+        Add(freecamTab, Action("Remote Control Car", function()
+            LFArmBlockAC(12000)
+            LFRunMenuAction("ActionRemoteVehicle", true)
+        end))
+        LF.items.extraRemotePed = Add(freecamTab,
+            Toggle("Remote Control Ped", false, function(value)
+                return LF.ExtraSetRemotePed(value)
+            end, true))
+        Add(freecamTab, Action("Exit Freecam", function()
+            LF.ExtraSetFreecam(false)
+        end))
+
+        local settings = nil
+        for _, category in ipairs(Menu.Categories or {}) do
+            if category.name == "Settings" then settings = category break end
+        end
+        if settings then
+            settings.hasTabs = true
+            settings.tabs = settings.tabs or {}
+            local interfaceTab = nil
+            for _, tab in ipairs(settings.tabs) do
+                if tab.name == "Interface" then interfaceTab = tab break end
+            end
+            if not interfaceTab then
+                interfaceTab = { name = "Interface", items = {} }
+                settings.tabs[#settings.tabs + 1] = interfaceTab
+            end
+            interfaceTab.items = interfaceTab.items or {}
+            local function AddI(item)
+                interfaceTab.items[#interfaceTab.items + 1] = item
+                return item
+            end
+            AddI({ name = "", isSeparator = true, separatorText = "Motion" })
+            AddI({ name = "Animations", type = "toggle",
+                value = Menu.Animations ~= false,
+                onClick = function(value)
+                    Menu.Animations = value and true or false
+                    return Menu.Animations
+                end })
+            AddI({ name = "Animation Speed", type = "slider",
+                value = Menu.AnimSpeed or 1.0, min = 0.5, max = 2.0, step = 0.1,
+                onClick = function(value)
+                    Menu.AnimSpeed = value
+                end })
+            AddI({ name = "Slider Response", type = "slider",
+                value = math.floor((Menu.SmoothFactor or 0.2) * 100 + 0.5),
+                min = 5, max = 80, step = 1,
+                onClick = function(value)
+                    Menu.SmoothFactor = value / 100.0
+                end })
+            AddI({ name = "Button Response", type = "slider",
+                value = Menu.ButtonResponse or 50,
+                min = 1, max = 100, step = 1,
+                onClick = function(value)
+                    Menu.ButtonResponse = value
+                end })
+            AddI({ name = "Checkbox Response", type = "slider",
+                value = Menu.CheckboxResponse or 50,
+                min = 1, max = 100, step = 1,
+                onClick = function(value)
+                    Menu.CheckboxResponse = value
+                end })
+            AddI({ name = "", isSeparator = true, separatorText = "Input" })
+            AddI({ name = "Disable Controls", type = "toggle",
+                value = X.disableControls ~= false,
+                onClick = function(value)
+                    if type(LF.SetDisableControls) == "function" then
+                        return LF.SetDisableControls(value)
+                    end
+                    X.disableControls = value and true or false
+                    return X.disableControls
+                end })
+            AddI({ name = "Button Delay", type = "slider",
+                value = Menu.__vgdLfButtonDelay or 0,
+                min = 0, max = 500, step = 10,
+                onClick = function(value)
+                    Menu.__vgdLfButtonDelay = value
+                end })
+            AddI({ name = "", isSeparator = true, separatorText = "Surface" })
+            AddI({ name = "Notifications", type = "toggle",
+                value = X.notifications ~= false,
+                onClick = function(value)
+                    X.notifications = value and true or false
+                    return X.notifications
+                end })
+            AddI({ name = "Banner", type = "toggle", value = true,
+                onClick = function(value)
+                    return LF.ExtraSetBanner(value)
+                end })
+            AddI({ name = "Corner Radius", type = "slider",
+                value = Menu.CornerRadius or 6, min = 0, max = 20, step = 1,
+                onClick = function(value)
+                    Menu.CornerRadius = value
+                end })
+            AddI({ name = "Background Opacity", type = "slider",
+                value = math.floor((Menu.BackgroundOpacity or 1.0) * 100 + 0.5),
+                min = 50, max = 100, step = 1,
+                onClick = function(value)
+                    Menu.BackgroundOpacity = value / 100.0
+                end })
+            AddI({ name = "Menu X", type = "slider",
+                value = type(Menu.Position) == "table"
+                    and (Menu.Position.x or 0) or 0,
+                min = 0, max = 1920, step = 1,
+                onClick = function(value)
+                    if type(Menu.Position) == "table" then
+                        Menu.Position.x = value
+                    end
+                end })
+            AddI({ name = "", isSeparator = true, separatorText = "Binds" })
+            AddI({ name = "Show Binds List", type = "toggle",
+                value = Menu.ShowKeybinds == true,
+                onClick = function(value)
+                    Menu.ShowKeybinds = value and true or false
+                    return Menu.ShowKeybinds
+                end })
+            AddI({ name = "Bind Selected Feature", type = "action",
+                onClick = function() LF.ExtraBindSelected() end })
+            AddI({ name = "Show Feature Binds", type = "action",
+                onClick = function() LF.ExtraShowBinds() end })
+            AddI({ name = "Clear All Feature Binds", type = "action",
+                onClick = function() LF.ExtraClearBinds() end })
+            AddI({ name = "", isSeparator = true, separatorText = "Session" })
+            AddI({ name = "Player Count Gate", type = "slider",
+                value = Menu.__vgdLfPlayerGate or 0,
+                min = 0, max = 128, step = 1,
+                onClick = function(value)
+                    Menu.__vgdLfPlayerGate = value
+                end })
+            AddI({ name = "AntiCheat Scan", type = "action",
+                onClick = function() LF.ExtraScanAc() end })
+            AddI({ name = "Fake Ban", type = "action",
+                onClick = function() LF.ExtraFakeBan() end })
+            AddI({ name = "Unload Menu", type = "action",
+                onClick = function() LF.ExtraUnload() end })
+            AddI({ name = "Quit Game", type = "action",
+                onClick = function() LF.ExtraQuit() end })
+            if type(LF.SetDisableControls) == "function" then
+                pcall(LF.SetDisableControls, X.disableControls ~= false)
+            end
+        end
+
         -- Online > Troll is the live selected-player surface. Several base
         -- rows are selector callbacks that stay silent on this library build;
         -- the Lumia rows call the same Menu.Action* functions directly. Mount
@@ -56096,7 +59913,7 @@ local function installLumiaFeatures()
             if not troll then return false end
             troll.items = troll.items or {}
 
-            local replaced = {
+            local replaceBase = {
                 ["Shoot Player"] = true,
                 ["Ped Flood"] = true,
                 ["Launch Player"] = true,
@@ -56104,11 +59921,24 @@ local function installLumiaFeatures()
                 ["Bug Player"] = true,
                 ["Airstrike"] = true,
             }
+            local sourceNames = {}
+            for _, item in ipairs(sourceTab.items or {}) do
+                if type(item.name) == "string" and not item.isSeparator then
+                    sourceNames[item.name] = true
+                end
+            end
             for i = #troll.items, 1, -1 do
                 local item = troll.items[i]
-                if type(item.name) == "string" and replaced[item.name] then
+                if type(item.name) == "string"
+                    and (replaceBase[item.name] or sourceNames[item.name]) then
                     table.remove(troll.items, i)
                 end
+            end
+
+            local existing = {}
+            for i = 1, #troll.items do
+                local name = troll.items[i].name
+                if type(name) == "string" then existing[name] = true end
             end
 
             local insertAt = #troll.items + 1
@@ -56127,8 +59957,15 @@ local function installLumiaFeatures()
                 insertAt = insertAt + 1
             end
 
-            for i = #sourceTab.items, 1, -1 do
-                table.insert(troll.items, insertAt, sourceTab.items[i])
+            for i = 1, #(sourceTab.items or {}) do
+                local item = sourceTab.items[i]
+                local name = type(item.name) == "string" and item.name or nil
+                if not item.isSeparator and name
+                    and not existing[name] then
+                    table.insert(troll.items, insertAt, item)
+                    insertAt = insertAt + 1
+                    existing[name] = true
+                end
             end
             return true
         end
@@ -56162,12 +59999,15 @@ local function installLumiaFeatures()
         local category = {
             name = "Lumia",
             hasTabs = true,
-            tabs = { selfTab, vehicleTab, weaponTab, onlineTab, serverTab, miscTab },
+            tabs = { selfTab, vehicleTab, weaponTab, onlineTab, serverTab,
+                miscTab, bulkTab, protectionTab, managerTab, freecamTab },
         }
         LF.category = category
         addCategory(category)
         Menu.__vgdEnforceLumiaSurface()
         LFMergeIntoOnline(onlineTab)
+        Menu.__vgdLumia = LF
+        LF.ExtraInstallLoops()
         return true
     end
 
@@ -56197,6 +60037,7 @@ local function installLumiaFeatures()
             pcall(LF.ClearHitmen)
             pcall(LF.ClearTracked, LF.attachedObjects)
             pcall(LF.ClearTracked, LF.lagEntities)
+            pcall(LF.ExtraStopTarget)
             local function off(row)
                 if type(row) == "table" then row.value = false end
             end
@@ -56204,6 +60045,15 @@ local function installLumiaFeatures()
             off(LF.items.hitman)
             off(LF.items.explosionLoop)
             off(LF.items.freezeSelected)
+            off(LF.items.extraTalkSpectated)
+            off(LF.items.extraBringLocally)
+            off(LF.items.extraSoundSpam)
+            off(LF.items.extraBurn)
+            off(LF.items.extraAttachCarry)
+            off(LF.items.extraAttachDrag)
+            off(LF.items.extraAttachFuck)
+            off(LF.items.extraAttachSuck)
+            off(LF.items.extraRemotePed)
         end)
     end
 
@@ -56224,9 +60074,6 @@ end
 -- calls beyond the scheduler itself. Menu.OnRender is chained, not replaced,
 -- and __vgdSentinelActive only suppresses the library's closed-menu frame reset
 -- while something is actually drawn.
---
--- Observation only. Any later action aimed at another player must use the
--- network path in AGENTS.md §0.4; a local write is not a remote feature.
 -- ---------------------------------------------------------------------------
 local function installSentinel()
     if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then return false end
