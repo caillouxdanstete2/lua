@@ -468,18 +468,11 @@ do
     LibraryCode = replacePlain(
         LibraryCode,
         "    if isSelected then\n        if Menu.SelectorY == 0 then",
-        [[    local _plateX = x + 6
-    local _plateW = width - 12
-    local _plateH = itemHeight - 8
-    local _plateY = itemY + math.floor((itemHeight - _plateH) / 2)
-    local _pe = Menu.Colors.PlateEdge or { r = 34, g = 34, b = 37 }
-    local _pi = Menu.Colors.Plate or { r = 18, g = 18, b = 20 }
+        [[    local _pi = Menu.Colors.Plate or { r = 18, g = 18, b = 20 }
     if Susano and Susano.DrawRectFilled then
-        Susano.DrawRectFilled(_plateX, _plateY, _plateW, _plateH, _pe.r / 255.0, _pe.g / 255.0, _pe.b / 255.0, 0.99, 5)
-        Susano.DrawRectFilled(_plateX + 1, _plateY + 1, _plateW - 2, _plateH - 2, _pi.r / 255.0, _pi.g / 255.0, _pi.b / 255.0, 1.0, 4)
+        Susano.DrawRectFilled(x, itemY, width, itemHeight, _pi.r / 255.0, _pi.g / 255.0, _pi.b / 255.0, 1.0, 0)
     else
-        Menu.DrawRoundedRect(_plateX, _plateY, _plateW, _plateH, _pe.r, _pe.g, _pe.b, 252, 5)
-        Menu.DrawRoundedRect(_plateX + 1, _plateY + 1, _plateW - 2, _plateH - 2, _pi.r, _pi.g, _pi.b, 255, 4)
+        Menu.DrawRect(x, itemY, width, itemHeight, _pi.r, _pi.g, _pi.b, 255)
     end
 
     if isSelected then
@@ -521,18 +514,11 @@ do
         "            local itemY = startY + (displayIndex - 1) * itemHeight\n\n            if isSelected then",
         [[            local itemY = startY + (displayIndex - 1) * itemHeight
 
-            local _plateX = x + 6
-            local _plateW = width - 12
-            local _plateH = itemHeight - 8
-            local _plateY = itemY + math.floor((itemHeight - _plateH) / 2)
-            local _pe = Menu.Colors.PlateEdge or { r = 34, g = 34, b = 37 }
             local _pi = Menu.Colors.Plate or { r = 18, g = 18, b = 20 }
             if Susano and Susano.DrawRectFilled then
-                Susano.DrawRectFilled(_plateX, _plateY, _plateW, _plateH, _pe.r / 255.0, _pe.g / 255.0, _pe.b / 255.0, 0.99, 5)
-                Susano.DrawRectFilled(_plateX + 1, _plateY + 1, _plateW - 2, _plateH - 2, _pi.r / 255.0, _pi.g / 255.0, _pi.b / 255.0, 1.0, 4)
+                Susano.DrawRectFilled(x, itemY, width, itemHeight, _pi.r / 255.0, _pi.g / 255.0, _pi.b / 255.0, 1.0, 0)
             else
-                Menu.DrawRoundedRect(_plateX, _plateY, _plateW, _plateH, _pe.r, _pe.g, _pe.b, 252, 5)
-                Menu.DrawRoundedRect(_plateX + 1, _plateY + 1, _plateW - 2, _plateH - 2, _pi.r, _pi.g, _pi.b, 255, 4)
+                Menu.DrawRect(x, itemY, width, itemHeight, _pi.r, _pi.g, _pi.b, 255)
             end
 
             if isSelected then]]
@@ -563,47 +549,7 @@ do
                     Menu.DrawRoundedRect(selX, selY, selW, selH, 55, 55, 55, 250, selRadius)
                     Menu.DrawRoundedRect(selX + 1, selY + 1, selW - 2, selH - 2, math.floor(baseR * 255), math.floor(baseG * 255), math.floor(baseB * 255), 217, selRadius)
                 end]],
-        [[                local _se = Menu.Colors.SelectedEdge or { r = 82, g = 82, b = 87 }
-                local _sp = Menu.Colors.SelectedPlate or { r = 26, g = 26, b = 31 }
-                local _ne = Menu.Colors.Neon or _se
-                local _neR, _neG, _neB = _ne.r / 255.0, _ne.g / 255.0, _ne.b / 255.0
-
-                -- The main-menu category uses the same neon language as the
-                -- item rows: a dark glass plate, a 1 px neon rim, a soft outer
-                -- bloom and a bottom underglow. No accent fill.
-                local floatPad = 6
-                local selX = x + floatPad
-                local selW = width - (floatPad * 2)
-                local selH = itemHeight - 8
-                local selY = drawY + math.floor((itemHeight - selH) / 2)
-                local selRadius = 5
-                local _scale = Menu.Scale or 1.0
-                local edge = math.max(1, math.floor(1 * _scale))
-                local glow = math.max(2, math.floor(2 * _scale))
-                local washH = math.max(4, math.floor(selH * 0.30))
-                if Susano and Susano.DrawRectFilled then
-                    Susano.DrawRectFilled(selX - glow * 2, selY - glow * 2, selW + glow * 4, selH + glow * 4, _neR, _neG, _neB, 0.04, selRadius + glow * 2)
-                    Susano.DrawRectFilled(selX - glow, selY - glow, selW + glow * 2, selH + glow * 2, _neR, _neG, _neB, 0.09, selRadius + glow)
-                    Susano.DrawRectFilled(selX, selY, selW, selH, _neR, _neG, _neB, 0.92, selRadius)
-                    Susano.DrawRectFilled(selX + edge, selY + edge, selW - edge * 2, selH - edge * 2, _sp.r / 255.0, _sp.g / 255.0, _sp.b / 255.0, 1.0, math.max(0, selRadius - edge))
-                    Susano.DrawRectFilled(selX + edge, selY + selH - washH, selW - edge * 2, washH, _neR, _neG, _neB, 0.10, math.max(0, selRadius - edge))
-                    Susano.DrawRectFilled(selX + edge, selY + selH - math.floor(washH * 0.55), selW - edge * 2, math.floor(washH * 0.55), _neR, _neG, _neB, 0.14, math.max(0, selRadius - edge))
-                    Susano.DrawRectFilled(selX + edge, selY + selH - edge - 1, selW - edge * 2, math.max(2, math.floor(2 * _scale)), _neR, _neG, _neB, 0.88, 0)
-                    Susano.DrawRectFilled(selX + 2 * _scale, selY + selH, selW - 4 * _scale, 2 * _scale, _neR, _neG, _neB, 0.34, 0)
-                    Susano.DrawRectFilled(selX + 4 * _scale, selY + selH + 2 * _scale, selW - 8 * _scale, 3 * _scale, _neR, _neG, _neB, 0.17, 0)
-                    Susano.DrawRectFilled(selX + 6 * _scale, selY + selH + 4 * _scale, selW - 12 * _scale, 4 * _scale, _neR, _neG, _neB, 0.08, 0)
-                else
-                    Menu.DrawRoundedRect(selX - glow * 2, selY - glow * 2, selW + glow * 4, selH + glow * 4, _ne.r, _ne.g, _ne.b, 10, selRadius + glow * 2)
-                    Menu.DrawRoundedRect(selX - glow, selY - glow, selW + glow * 2, selH + glow * 2, _ne.r, _ne.g, _ne.b, 23, selRadius + glow)
-                    Menu.DrawRoundedRect(selX, selY, selW, selH, _ne.r, _ne.g, _ne.b, 235, selRadius)
-                    Menu.DrawRoundedRect(selX + edge, selY + edge, selW - edge * 2, selH - edge * 2, _sp.r, _sp.g, _sp.b, 255, math.max(0, selRadius - edge))
-                    Menu.DrawRoundedRect(selX + edge, selY + selH - washH, selW - edge * 2, washH, _ne.r, _ne.g, _ne.b, 26, math.max(0, selRadius - edge))
-                    Menu.DrawRoundedRect(selX + edge, selY + selH - math.floor(washH * 0.55), selW - edge * 2, math.floor(washH * 0.55), _ne.r, _ne.g, _ne.b, 36, math.max(0, selRadius - edge))
-                    Menu.DrawRoundedRect(selX + edge, selY + selH - edge - 1, selW - edge * 2, math.max(2, math.floor(2 * _scale)), _ne.r, _ne.g, _ne.b, 224, 0)
-                    Menu.DrawRoundedRect(selX + 2 * _scale, selY + selH, selW - 4 * _scale, 2 * _scale, _ne.r, _ne.g, _ne.b, 87, 0)
-                    Menu.DrawRoundedRect(selX + 4 * _scale, selY + selH + 2 * _scale, selW - 8 * _scale, 3 * _scale, _ne.r, _ne.g, _ne.b, 43, 0)
-                    Menu.DrawRoundedRect(selX + 6 * _scale, selY + selH + 4 * _scale, selW - 12 * _scale, 4 * _scale, _ne.r, _ne.g, _ne.b, 20, 0)
-                end]]
+        [[                Menu.__vgdDrawSelection(x, drawY, width, itemHeight)]]
     )
 
     LibraryCode = replacePlain(
@@ -1327,14 +1273,10 @@ function Menu.__vgdDrawSelection(x, y, width, itemHeight)
     if width <= 0 or itemHeight <= 0 then return end
 
     local plate = (Menu.Colors and Menu.Colors.Plate) or { r = 18, g = 18, b = 20 }
-    local neon = (Menu.Colors and
-        (Menu.Colors.SelectionRim or Menu.Colors.Neon or Menu.Colors.SelectedEdge))
-        or { r = 245, g = 246, b = 250 }
+    local neon = (Menu.Colors and Menu.Colors.SelectionNeon) or { r = 20, g = 145, b = 255 }
+    local deep = (Menu.Colors and Menu.Colors.SelectionDeep) or { r = 0, g = 55, b = 145 }
+    local core = (Menu.Colors and Menu.Colors.SelectionCore) or { r = 190, g = 235, b = 255 }
     local pr, pg, pb = plate.r / 255.0, plate.g / 255.0, plate.b / 255.0
-    local nr, ng, nb = neon.r / 255.0, neon.g / 255.0, neon.b / 255.0
-    local coreR = math.min(1, nr + 0.35)
-    local coreG = math.min(1, ng + 0.35)
-    local coreB = math.min(1, nb + 0.35)
     local edge = math.max(1, math.floor(1 * scale))
 
     local function fill(px, py, pw, ph, cr, cg, cb, ca, rad)
@@ -1352,25 +1294,44 @@ function Menu.__vgdDrawSelection(x, y, width, itemHeight)
     -- selected line stays part of the list instead of becoming a card.
     fill(x, y, width, itemHeight, pr, pg, pb, 1.0, 0)
 
+    local function fade(px, py, pw, ph, cr, cg, cb, ca, fadeWidth)
+        if pw <= 0 or ph <= 0 or ca <= 0 then return end
+        local segments = 18
+        local segW = pw / segments
+        local fw = math.max(0.04, math.min(0.45, fadeWidth or 0.18))
+        for i = 0, segments - 1 do
+            local t = (i + 0.5) / segments
+            local edgeFade = math.min(1, t / fw, (1 - t) / fw)
+            edgeFade = edgeFade * edgeFade * (3 - 2 * edgeFade)
+            local a = ca * (0.03 + 0.97 * edgeFade)
+            fill(px + i * segW, py, segW + 0.6, ph, cr, cg, cb, a, 0)
+        end
+    end
+
+    -- The first image reads as a thick blue emission, not a 1 px rule:
+    -- deep-blue outer shells, saturated blue inner shells, then a pale core.
     local bloom = {
-        { h = 14, a = 0.030, spread = 5 },
-        { h = 9,  a = 0.060, spread = 3 },
-        { h = 5,  a = 0.120, spread = 2 },
-        { h = 3,  a = 0.240, spread = 1 },
+        { h = 24, a = 0.020, spread = 8, c = deep },
+        { h = 18, a = 0.040, spread = 6, c = deep },
+        { h = 13, a = 0.070, spread = 4, c = neon },
+        { h = 9,  a = 0.120, spread = 3, c = neon },
+        { h = 6,  a = 0.190, spread = 2, c = neon },
+        { h = 3,  a = 0.300, spread = 1, c = neon },
     }
 
     local function drawLine(lineY)
-        -- Widest, faintest shell first; the thin core is drawn last so it
-        -- keeps its full intensity instead of being washed out by the bloom.
         for i = #bloom, 1, -1 do
             local step = bloom[i]
             local h = math.max(edge, math.floor(step.h * scale))
             local spread = math.max(0, math.floor(step.spread * scale))
-            fill(x - spread, lineY + edge * 0.5 - h * 0.5,
-                width + spread * 2, h,
-                nr, ng, nb, step.a, math.floor(h * 0.5))
+            local py = lineY + edge * 0.5 - h * 0.5
+            fade(x - spread, py, width + spread * 2, h,
+                step.c.r / 255.0, step.c.g / 255.0, step.c.b / 255.0,
+                step.a, 0.20)
         end
-        fill(x, lineY, width, edge, coreR, coreG, coreB, 1.0, 0)
+        fade(x, lineY, width, edge,
+            core.r / 255.0, core.g / 255.0, core.b / 255.0,
+            1.0, 0.12)
     end
 
     drawLine(y)
@@ -4516,30 +4477,19 @@ if type(originalDrawCategories) == "function" then
                 end
             end
 
+            local visibleRows = math.max(0, math.min(maxVisible, totalCategories - Menu.CategoryScrollOffset))
+            if visibleRows > 0 then
+                local _pi = Menu.Colors.Plate or { r = 18, g = 18, b = 20 }
+                fill(x, startY, width, visibleRows * itemHeight,
+                    _pi.r / 255.0, _pi.g / 255.0, _pi.b / 255.0, 1.0, 0)
+            end
+
             for displayIndex = 1, math.min(maxVisible, totalCategories) do
                 local categoryIndex = displayIndex + Menu.CategoryScrollOffset + 1
                 if categoryIndex <= #Menu.Categories then
                     local category = Menu.Categories[categoryIndex]
                     local isSelected = (categoryIndex == Menu.CurrentCategory)
                     local itemY = startY + (displayIndex - 1) * itemHeight
-
-                    -- Every row sits on the same theme plate; selection only
-                    -- changes the material (dark glass, neon rim, underglow).
-                    if not isSelected then
-                        local _plateH = itemHeight - math.floor(8 * scale)
-                        local _plateX = x + math.floor(6 * scale)
-                        local _plateW = width - math.floor(12 * scale)
-                        local _plateY = itemY + math.floor((itemHeight - _plateH) * 0.5)
-                        local _plateR = math.floor(5 * scale)
-                        local _pe = Menu.Colors.PlateEdge or { r = 34, g = 34, b = 37 }
-                        local _pi = Menu.Colors.Plate or { r = 18, g = 18, b = 20 }
-                        if _plateW > 2 and _plateH > 2 then
-                            fill(_plateX, _plateY, _plateW, _plateH,
-                                _pe.r / 255.0, _pe.g / 255.0, _pe.b / 255.0, 1.0, _plateR)
-                            fill(_plateX + 1, _plateY + 1, _plateW - 2, _plateH - 2,
-                                _pi.r / 255.0, _pi.g / 255.0, _pi.b / 255.0, 1.0, math.max(1, _plateR - 1))
-                        end
-                    end
 
                     if isSelected then
                         if Menu.CategorySelectorY == 0 then
