@@ -512,7 +512,7 @@ do
             Menu.DrawRoundedRect(selX, selY, selW, selH, 55, 55, 55, 250, selRadius)
             Menu.DrawRoundedRect(selX + 1, selY + 1, selW - 2, selH - 2, math.floor(baseR * 255), math.floor(baseG * 255), math.floor(baseB * 255), 217, selRadius)
         end]],
-        [[        Menu.__vgdDrawSelection(x, drawY, width, itemHeight, 6, 8, 5)]]
+        [[        Menu.__vgdDrawSelection(x, drawY, width, itemHeight)]]
     )
 
     -- Main-menu category row plate, same material as the item rows.
@@ -1170,7 +1170,7 @@ end
 
 local Menu = chunk()
 
-function Menu.__vgdDrawSelection(x, y, width, itemHeight, pad, heightInset, radius, intensity, glowScale)
+function Menu.__vgdDrawTabSelection(x, y, width, itemHeight, pad, heightInset, radius, intensity, glowScale)
     local scale = Menu.Scale or 1.0
     pad = math.max(0, math.floor((pad or 6) * scale))
     heightInset = math.max(0, math.floor((heightInset or 8) * scale))
@@ -1209,7 +1209,7 @@ function Menu.__vgdDrawSelection(x, y, width, itemHeight, pad, heightInset, radi
         end
     end
 
-    -- The selected row is a light source, not a bordered rectangle. Five
+    -- The selected tab is a light source, not a bordered rectangle. Five
     -- expanding shells build a soft outer halo; the innermost shell is the
     -- brightest and the falloff stays below the surrounding row contrast.
     local h1 = math.max(1, math.floor(halo * 3))
@@ -1320,6 +1320,61 @@ function Menu.__vgdDrawSelection(x, y, width, itemHeight, pad, heightInset, radi
         selY + selH + math.max(2, math.floor(2 * scale)),
         selW - math.max(8, math.floor(12 * scale)), math.max(3, math.floor(3 * scale)),
         rr, rg, rb, 0.10 * alpha, 0)
+end
+
+function Menu.__vgdDrawSelection(x, y, width, itemHeight)
+    local scale = Menu.Scale or 1.0
+    if width <= 0 or itemHeight <= 0 then return end
+
+    local plate = (Menu.Colors and Menu.Colors.Plate) or { r = 18, g = 18, b = 20 }
+    local neon = (Menu.Colors and
+        (Menu.Colors.SelectionRim or Menu.Colors.Neon or Menu.Colors.SelectedEdge))
+        or { r = 245, g = 246, b = 250 }
+    local pr, pg, pb = plate.r / 255.0, plate.g / 255.0, plate.b / 255.0
+    local nr, ng, nb = neon.r / 255.0, neon.g / 255.0, neon.b / 255.0
+    local coreR = math.min(1, nr + 0.35)
+    local coreG = math.min(1, ng + 0.35)
+    local coreB = math.min(1, nb + 0.35)
+    local edge = math.max(1, math.floor(1 * scale))
+
+    local function fill(px, py, pw, ph, cr, cg, cb, ca, rad)
+        if pw <= 0 or ph <= 0 or ca <= 0 then return end
+        if Susano and Susano.DrawRectFilled then
+            Susano.DrawRectFilled(px, py, pw, ph, cr, cg, cb, ca, rad or 0)
+        else
+            Menu.DrawRoundedRect(px, py, pw, ph,
+                math.floor(cr * 255), math.floor(cg * 255), math.floor(cb * 255),
+                math.floor(ca * 255), rad or 0)
+        end
+    end
+
+    -- One flat dark row. No radius, no border, no inner gradient: the
+    -- selected line stays part of the list instead of becoming a card.
+    fill(x, y, width, itemHeight, pr, pg, pb, 1.0, 0)
+
+    local bloom = {
+        { h = 14, a = 0.030, spread = 5 },
+        { h = 9,  a = 0.060, spread = 3 },
+        { h = 5,  a = 0.120, spread = 2 },
+        { h = 3,  a = 0.240, spread = 1 },
+    }
+
+    local function drawLine(lineY)
+        -- Widest, faintest shell first; the thin core is drawn last so it
+        -- keeps its full intensity instead of being washed out by the bloom.
+        for i = #bloom, 1, -1 do
+            local step = bloom[i]
+            local h = math.max(edge, math.floor(step.h * scale))
+            local spread = math.max(0, math.floor(step.spread * scale))
+            fill(x - spread, lineY + edge * 0.5 - h * 0.5,
+                width + spread * 2, h,
+                nr, ng, nb, step.a, math.floor(h * 0.5))
+        end
+        fill(x, lineY, width, edge, coreR, coreG, coreB, 1.0, 0)
+    end
+
+    drawLine(y)
+    drawLine(y + itemHeight - edge)
 end
 
 -- ============================================
@@ -4379,7 +4434,7 @@ function Menu.DrawTabs(category, x, startY, width, tabHeight)
     if px < x then px = x end
     if px + pw > x + stripW then pw = x + stripW - px end
     if pw > 2 and ph > 2 then
-        Menu.__vgdDrawSelection(px, py, pw, ph, 0, 0, 0, 0.9, 0.5)
+        Menu.__vgdDrawTabSelection(px, py, pw, ph, 0, 0, 0, 0.9, 0.5)
     end
 
     for i, tab in ipairs(category.tabs) do
@@ -4496,7 +4551,7 @@ if type(originalDrawCategories) == "function" then
                             Menu.CategorySelectorY = itemY
                         end
 
-                        Menu.__vgdDrawSelection(x, Menu.CategorySelectorY, width, itemHeight, 6, 8, 5)
+                        Menu.__vgdDrawSelection(x, Menu.CategorySelectorY, width, itemHeight)
                     end
 
                     local label = (Menu.CategoryLabels and Menu.CategoryLabels[category.name]) or category.name
