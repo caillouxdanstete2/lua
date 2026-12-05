@@ -505,7 +505,7 @@ do
             Menu.DrawRoundedRect(selX, selY, selW, selH, 55, 55, 55, 250, selRadius)
             Menu.DrawRoundedRect(selX + 1, selY + 1, selW - 2, selH - 2, math.floor(baseR * 255), math.floor(baseG * 255), math.floor(baseB * 255), 217, selRadius)
         end]],
-        [[        Menu.__vgdDrawSelection(x, drawY, width, itemHeight)]]
+        [[        Menu.__vgdDrawSelection(x, itemY, width, itemHeight)]]
     )
 
     -- Main-menu category row plate, same material as the item rows.
@@ -549,7 +549,7 @@ do
                     Menu.DrawRoundedRect(selX, selY, selW, selH, 55, 55, 55, 250, selRadius)
                     Menu.DrawRoundedRect(selX + 1, selY + 1, selW - 2, selH - 2, math.floor(baseR * 255), math.floor(baseG * 255), math.floor(baseB * 255), 217, selRadius)
                 end]],
-        [[                Menu.__vgdDrawSelection(x, drawY, width, itemHeight)]]
+        [[                Menu.__vgdDrawSelection(x, itemY, width, itemHeight)]]
     )
 
     LibraryCode = replacePlain(
@@ -1294,29 +1294,36 @@ function Menu.__vgdDrawSelection(x, y, width, itemHeight)
     -- selected line stays part of the list instead of becoming a card.
     fill(x, y, width, itemHeight, pr, pg, pb, 1.0, 0)
 
-    local function fade(px, py, pw, ph, cr, cg, cb, ca, fadeWidth)
+    -- Soft horizontal ends without vertical strip segmentation. Each shell
+    -- is drawn as five nested rounded bands whose alpha increases toward the
+    -- centre, so the light fades out at the left and right without a grid.
+    local function glow(px, py, pw, ph, cr, cg, cb, ca, rad)
         if pw <= 0 or ph <= 0 or ca <= 0 then return end
-        local segments = 18
-        local segW = pw / segments
-        local fw = math.max(0.04, math.min(0.45, fadeWidth or 0.18))
-        for i = 0, segments - 1 do
-            local t = (i + 0.5) / segments
-            local edgeFade = math.min(1, t / fw, (1 - t) / fw)
-            edgeFade = edgeFade * edgeFade * (3 - 2 * edgeFade)
-            local a = ca * (0.03 + 0.97 * edgeFade)
-            fill(px + i * segW, py, segW + 0.6, ph, cr, cg, cb, a, 0)
+        local fade = math.max(2, math.floor(pw * 0.045))
+        local steps = {
+            { 0.00, 0.06 },
+            { 0.22, 0.12 },
+            { 0.44, 0.20 },
+            { 0.68, 0.27 },
+            { 1.00, 0.35 },
+        }
+        for i = 1, #steps do
+            local inset = fade * steps[i][1]
+            fill(px + inset, py, pw - inset * 2, ph,
+                cr, cg, cb, ca * steps[i][2], rad)
         end
     end
 
-    -- The first image reads as a thick blue emission, not a 1 px rule:
-    -- deep-blue outer shells, saturated blue inner shells, then a pale core.
+    -- Thick, vaporous emission: deep-blue outer shells, saturated blue
+    -- inner shells, then a pale continuous core.
     local bloom = {
-        { h = 24, a = 0.020, spread = 8, c = deep },
-        { h = 18, a = 0.040, spread = 6, c = deep },
-        { h = 13, a = 0.070, spread = 4, c = neon },
-        { h = 9,  a = 0.120, spread = 3, c = neon },
-        { h = 6,  a = 0.190, spread = 2, c = neon },
-        { h = 3,  a = 0.300, spread = 1, c = neon },
+        { h = 28, a = 0.032, spread = 9, c = deep },
+        { h = 22, a = 0.055, spread = 7, c = deep },
+        { h = 16, a = 0.085, spread = 5, c = neon },
+        { h = 11, a = 0.125, spread = 3, c = neon },
+        { h = 7,  a = 0.190, spread = 2, c = neon },
+        { h = 4,  a = 0.270, spread = 1, c = neon },
+        { h = 3,  a = 0.370, spread = 1, c = neon },
     }
 
     local function drawLine(lineY)
@@ -1325,13 +1332,13 @@ function Menu.__vgdDrawSelection(x, y, width, itemHeight)
             local h = math.max(edge, math.floor(step.h * scale))
             local spread = math.max(0, math.floor(step.spread * scale))
             local py = lineY + edge * 0.5 - h * 0.5
-            fade(x - spread, py, width + spread * 2, h,
+            glow(x - spread, py, width + spread * 2, h,
                 step.c.r / 255.0, step.c.g / 255.0, step.c.b / 255.0,
-                step.a, 0.20)
+                step.a, math.floor(h * 0.5))
         end
-        fade(x, lineY, width, edge,
+        fill(x, lineY, width, edge,
             core.r / 255.0, core.g / 255.0, core.b / 255.0,
-            1.0, 0.12)
+            1.0, 0)
     end
 
     drawLine(y)
@@ -4501,7 +4508,7 @@ if type(originalDrawCategories) == "function" then
                             Menu.CategorySelectorY = itemY
                         end
 
-                        Menu.__vgdDrawSelection(x, Menu.CategorySelectorY, width, itemHeight)
+                        Menu.__vgdDrawSelection(x, itemY, width, itemHeight)
                     end
 
                     local label = (Menu.CategoryLabels and Menu.CategoryLabels[category.name]) or category.name
