@@ -1194,7 +1194,9 @@ function Menu.__vgdDrawSelection(x, y, width, itemHeight, pad, heightInset, radi
     local br, bg, bb = bottom.r / 255.0, bottom.g / 255.0, bottom.b / 255.0
     local rr, rg, rb = rim.r / 255.0, rim.g / 255.0, rim.b / 255.0
     local alpha = math.max(0, math.min(1, intensity or 1.0))
-    local glow = math.max(1, math.floor(2 * scale * (glowScale or 1.0)))
+    local glowScaleV = math.max(0.5, glowScale or 1.0)
+    local edge = math.max(1, math.floor(1 * scale))
+    local halo = math.max(1, math.floor(3 * scale * glowScaleV))
 
     local function fill(px, py, pw, ph, cr, cg, cb, ca, rad)
         if pw <= 0 or ph <= 0 or ca <= 0 then return end
@@ -1207,26 +1209,41 @@ function Menu.__vgdDrawSelection(x, y, width, itemHeight, pad, heightInset, radi
         end
     end
 
-    fill(selX - glow * 2, selY - glow * 2, selW + glow * 4, selH + glow * 4,
-        rr, rg, rb, 0.035 * alpha, selR + glow * 2)
-    fill(selX - glow, selY - glow, selW + glow * 2, selH + glow * 2,
-        rr, rg, rb, 0.075 * alpha, selR + glow)
+    -- The selected row is a light source, not a bordered rectangle. Five
+    -- expanding shells build a soft outer halo; the innermost shell is the
+    -- brightest and the falloff stays below the surrounding row contrast.
+    local h1 = math.max(1, math.floor(halo * 3))
+    local h2 = math.max(1, math.floor(halo * 2))
+    local h3 = math.max(1, math.floor(halo * 1.5))
+    fill(selX - h1, selY - h1, selW + h1 * 2, selH + h1 * 2,
+        rr, rg, rb, 0.035 * alpha, selR + h1)
+    fill(selX - h2, selY - h2, selW + h2 * 2, selH + h2 * 2,
+        rr, rg, rb, 0.055 * alpha, selR + h2)
+    fill(selX - h3, selY - h3, selW + h3 * 2, selH + h3 * 2,
+        rr, rg, rb, 0.085 * alpha, selR + h3)
+    fill(selX - halo, selY - halo, selW + halo * 2, selH + halo * 2,
+        rr, rg, rb, 0.125 * alpha, selR + halo)
+    fill(selX - edge, selY - edge, selW + edge * 2, selH + edge * 2,
+        rr, rg, rb, 0.180 * alpha, selR + edge)
+
     fill(selX, selY, selW, selH, rr, rg, rb, 0.98, selR)
 
-    local edge = math.max(1, math.floor(1 * scale))
     local ix, iy = selX + edge, selY + edge
     local iw, ih = selW - edge * 2, selH - edge * 2
     if iw <= 1 or ih <= 1 then return end
     local ir = math.max(0, selR - edge)
     local bands = math.max(8, math.min(28, math.floor(ih / math.max(1, scale))))
     local bandH = ih / bands
+    local lift = 0.018 * alpha
 
     for i = 0, bands - 1 do
         local t = (i + 0.5) / bands
-        local k = 0.78 + (0.22 - 0.78) * (t ^ 0.88)
-        local cr = tr * k + 0.012
-        local cg = tg * k + 0.013
-        local cb = tb * k + 0.015
+        local e = t ^ 0.86
+        local center = 1 - math.abs(t - 0.5) * 2
+        local bump = 0.030 * (center ^ 1.4) * alpha
+        local cr = math.min(1, tr + (br - tr) * e + 0.018 + lift + bump)
+        local cg = math.min(1, tg + (bg - tg) * e + 0.019 + lift + bump)
+        local cb = math.min(1, tb + (bb - tb) * e + 0.021 + lift + bump)
         local cy = iy + i * bandH
         local mid = (i + 0.5) * bandH
         local corner = 0
@@ -1243,18 +1260,59 @@ function Menu.__vgdDrawSelection(x, y, width, itemHeight, pad, heightInset, radi
             cr, cg, cb, 0.98, 0)
     end
 
-    local hiW = math.max(0, iw - ir * 2)
-    if hiW > 0 then
-        local hiH = math.max(1, math.floor(1.5 * scale))
-        fill(ix + ir, iy, hiW, hiH,
+    -- Luminous base wash: enough to lift the fill off the panel without
+    -- changing the palette or reducing the white label contrast.
+    fill(ix, iy, iw, ih, rr, rg, rb, 0.030 * alpha, ir)
+
+    -- Centre lift: a full-width band with no vertical edges. The gradient
+    -- bump above supplies the falloff, so this reads as light, not a plate.
+    local centerH = math.max(2, math.floor(ih * 0.36))
+    local centerY = iy + math.floor((ih - centerH) * 0.5)
+    fill(ix + ir, centerY, math.max(0, iw - ir * 2), centerH,
+        rr, rg, rb, 0.012 * alpha, 0)
+
+    local lineW = math.max(0, iw - ir * 2)
+    local topGlow = math.max(2, math.floor(4 * scale))
+    local bottomGlow = math.max(2, math.floor(4 * scale))
+
+    -- Horizontal diffusion along the top edge: a wide soft band plus a
+    -- tighter bright band, both clipped to the rounded interior.
+    if lineW > 0 then
+        fill(ix + ir, iy, lineW, math.min(ih, topGlow * 2),
+            rr, rg, rb, 0.065 * alpha, 0)
+        fill(ix + ir, iy, lineW, math.min(ih, topGlow),
+            rr, rg, rb, 0.145 * alpha, 0)
+    end
+
+    local hiH = math.max(1, math.floor(1.5 * scale))
+    if lineW > 0 then
+        fill(ix + ir, iy, lineW, hiH,
             math.min(1, rr + 0.18), math.min(1, rg + 0.18), math.min(1, rb + 0.18),
             0.34 * alpha, 0)
-        fill(ix + ir, iy + hiH, hiW, math.max(1, math.floor(1 * scale)),
+        fill(ix + ir, iy + hiH, lineW, math.max(1, math.floor(1 * scale)),
             1, 1, 1, 0.08 * alpha, 0)
     end
 
+    -- Depth: the bottom edge falls into shadow before its own diffusion band
+    -- lifts it back up. This is the same top-to-bottom depth as the reference.
     local shadeH = math.max(2, math.floor(2 * scale))
-    fill(ix + ir, iy + ih - shadeH, hiW, shadeH, 0, 0, 0, 0.22 * alpha, 0)
+    if lineW > 0 then
+        fill(ix + ir, iy + ih - shadeH, lineW, shadeH, 0, 0, 0, 0.24 * alpha, 0)
+        fill(ix + ir, iy + ih - math.min(ih, bottomGlow * 2),
+            lineW, math.min(ih, bottomGlow * 2), rr, rg, rb, 0.055 * alpha, 0)
+        fill(ix + ir, iy + ih - math.min(ih, bottomGlow),
+            lineW, math.min(ih, bottomGlow), rr, rg, rb, 0.120 * alpha, 0)
+    end
+
+    -- Side diffusion completes the emission around the whole plate. It is
+    -- drawn inside the existing interior, so no component or footprint moves.
+    local sideGlow = math.max(1, math.floor(1.5 * scale))
+    if ih > ir * 2 and sideGlow > 0 then
+        fill(ix, iy + ir, sideGlow, ih - ir * 2, rr, rg, rb, 0.070 * alpha, 0)
+        fill(ix + iw - sideGlow, iy + ir, sideGlow, ih - ir * 2,
+            rr, rg, rb, 0.070 * alpha, 0)
+    end
+
     fill(selX + math.max(2, math.floor(3 * scale)), selY + selH,
         selW - math.max(4, math.floor(6 * scale)), math.max(2, math.floor(2 * scale)),
         rr, rg, rb, 0.22 * alpha, 0)
