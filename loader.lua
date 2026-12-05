@@ -1215,7 +1215,7 @@ function Menu.DrawScrollbar(x, startY, visibleHeight, selectedIndex, totalItems,
 
     local barY = startY
     local barH = visibleHeight
-    local arrowH = math.max(math.floor(20 * scale), math.floor(scrollbarWidth * 1.45))
+    local arrowH = math.floor(16 * scale)
     local trackY = barY + arrowH + 1
     local trackH = barH - (arrowH * 2) - 2
     if trackH < 10 then return end
@@ -1242,30 +1242,26 @@ function Menu.DrawScrollbar(x, startY, visibleHeight, selectedIndex, totalItems,
     fill(scrollbarX + 2, barY + 1, scrollbarWidth - 4, math.max(1, math.floor(1 * scale)),
         1.0, 1.0, 1.0, 0.10, 0)
 
-    -- The library arrows were a 56 px triangle inside a 128 px canvas, drawn
-    -- at track width with alpha 0.75: on screen the cap was a six-pixel speck.
-    -- The caps are vector triangles now: pure white, full alpha, sized just
-    -- past the track, with a two-pass white emission behind them. No asset
-    -- dependency and no transparent padding to shrink the mark.
+    -- The library arrows were a 56 px triangle inside a 128 px canvas. Same
+    -- on-screen footprint as the original cap, but pure white at full alpha
+    -- instead of the grey 0.75-alpha texture, with one faint emission pass so
+    -- the mark lifts off the black rail.
     local capCenterX = scrollbarX + scrollbarWidth * 0.5
-    local triW = math.max(10 * scale, scrollbarWidth * 1.05)
-    local triH = triW * 0.52
-    local rows = math.max(8, math.ceil(triH * 2))
+    local triW = scrollbarWidth * (56.0 / 128.0)
+    local triH = triW * (30.0 / 56.0)
+    local rows = math.max(5, math.ceil(triH * 2))
     local rowH = triH / rows
 
     local function drawTriangle(cy, up)
         local top = cy - triH * 0.5
-        for pass = 1, 2 do
-            local grow = (pass == 1) and (3.0 * scale) or (1.5 * scale)
-            local alpha = (pass == 1) and 0.10 or 0.18
-            for row = 0, rows - 1 do
-                local t = (row + 0.5) / rows
-                local weight = up and t or (1.0 - t)
-                local w = (triW + grow * 2) * weight
-                if w > 0 then
-                    fill(capCenterX - w * 0.5, top - grow * 0.25 + row * rowH,
-                        w, rowH + 0.4, 1.0, 1.0, 1.0, alpha, 0)
-                end
+        local grow = 1.2 * scale
+        for row = 0, rows - 1 do
+            local t = (row + 0.5) / rows
+            local weight = up and t or (1.0 - t)
+            local w = (triW + grow * 2) * weight
+            if w > 0 then
+                fill(capCenterX - w * 0.5, top - grow * 0.2 + row * rowH,
+                    w, rowH + 0.4, 1.0, 1.0, 1.0, 0.16, 0)
             end
         end
         for row = 0, rows - 1 do
@@ -4192,7 +4188,6 @@ Menu.Categories = {
             { name = "", isSeparator = true, separatorText = "Attacks" },
             { name = "Ban Player", type = "toggle", value = false, risk = true},
             { name = "Shoot Player", type = "action", risk = true},
-            { name = "Ped Flood", type = "action", risk = true},
             { name = "Babayaga", type = "toggle", value = false, risk = true, targetBound = true, onClick = function(value)
                 Menu.ActionBabayaga(value)
             end },
@@ -4235,14 +4230,15 @@ Menu.Categories = {
             { name = "Crush", type = "selector", options = {"Rain", "Drop", "Ram"}, selected = 1 },
             { name = "Black Hole", type = "toggle", value = false, targetBound = true },
             { name = "Crash Method", type = "action" },
-            { name = "Airstrike", type = "action" },
-            { name = "Assault Driver", type = "action" },
             
             { name = "", isSeparator = true, separatorText = "Attach Animations" },
             { name = "Twerk", type = "toggle", value = false, targetBound = true },
             { name = "Baise", type = "toggle", value = false, targetBound = true },
             { name = "Branlette", type = "toggle", value = false, targetBound = true },
-            { name = "PiggyBack", type = "toggle", value = false, targetBound = true }
+            { name = "PiggyBack", type = "toggle", value = false, targetBound = true },
+            { name = "Porter", type = "toggle", value = false, targetBound = true, onClick = function(value)
+                return Menu.VgdPorterToggle(value)
+            end }
         }},
         { name = "Vehicle", items = {
             { name = "", isSeparator = true, separatorText = "Bugs" },
@@ -4611,13 +4607,23 @@ function Menu.DrawTabs(category, x, startY, width, tabHeight)
     local pw = Menu.TabSelectorWidth
     if px < x then px = x end
     if px + pw > x + stripW then pw = x + stripW - px end
-    if pw > 1 and tabHeight > 1 then
+    -- The plate keeps the full cell width but no longer owns the whole band:
+    -- a symmetric vertical inset trims its height so the strip reads slimmer
+    -- than a header while the red key stays edge-to-edge horizontally.
+    local insetY = math.floor(6 * scale)
+    local py = startY + insetY
+    local ph = tabHeight - insetY * 2
+    if ph < 2 then
+        py = startY
+        ph = tabHeight
+    end
+    if pw > 1 and ph > 1 then
         -- Crimson plate: bright top falling into a deep lacquer bottom, with
         -- a lit top edge and a dark bottom lip so the cell reads as a key.
         local top = { 0.745, 0.094, 0.188 }
         local bottom = { 0.439, 0.047, 0.110 }
         if Susano and type(Susano.DrawRectGradient) == "function" then
-            Susano.DrawRectGradient(px, startY, pw, tabHeight,
+            Susano.DrawRectGradient(px, py, pw, ph,
                 top[1], top[2], top[3], 1.0,
                 top[1], top[2], top[3], 1.0,
                 bottom[1], bottom[2], bottom[3], 1.0,
@@ -4625,20 +4631,20 @@ function Menu.DrawTabs(category, x, startY, width, tabHeight)
                 0)
         else
             local bands = math.max(8, math.min(18,
-                math.floor(tabHeight / math.max(1, 2 * scale))))
-            local bandH = tabHeight / bands
+                math.floor(ph / math.max(1, 2 * scale))))
+            local bandH = ph / bands
             for band = 0, bands - 1 do
                 local t = (band + 0.5) / bands
                 local e = t ^ 0.9
                 local cr = top[1] + (bottom[1] - top[1]) * e
                 local cg = top[2] + (bottom[2] - top[2]) * e
                 local cb = top[3] + (bottom[3] - top[3]) * e
-                fill(px, startY + band * bandH, pw, bandH + 0.5, cr, cg, cb, 1.0, 0)
+                fill(px, py + band * bandH, pw, bandH + 0.5, cr, cg, cb, 1.0, 0)
             end
         end
         local edgeH = math.max(1, math.floor(1 * scale))
-        fill(px, startY, pw, edgeH, 1.0, 0.46, 0.52, 0.45, 0)
-        fill(px, startY + tabHeight - edgeH, pw, edgeH, 0.23, 0.01, 0.045, 0.65, 0)
+        fill(px, py, pw, edgeH, 1.0, 0.46, 0.52, 0.45, 0)
+        fill(px, py + ph - edgeH, pw, edgeH, 0.23, 0.01, 0.045, 0.65, 0)
     end
 
     for i, tab in ipairs(category.tabs) do
@@ -16873,6 +16879,9 @@ function Menu.BabayagaStart(serverId)
                         false, false, false)
                     pcall(SetEntityHeading, me, GetEntityHeading(ped))
                 end
+                if type(ClearPedTasks) == "function" then
+                    pcall(ClearPedTasks, ped)
+                end
                 pulseStealthAttack()
                 if type(TaskStealthKill) == "function" then
                     pcall(TaskStealthKill, me, ped,
@@ -16937,6 +16946,9 @@ function Menu.BabayagaStart(serverId)
             end
 
             if not cancelled then Wait(350) end
+            if DoesEntityExist(ped) and type(SetPedConfigFlag) == "function" then
+                pcall(SetPedConfigFlag, ped, 114, false)
+            end
             if armedSelf then restoreSelf() end
             rawset(_G, loopKey, false)
         end)
@@ -52799,8 +52811,6 @@ local function installLumiaFeatures()
         ramCooldownAt = 0,
         ramVehicle = 0,
         ramDriver = 0,
-        massTazeLoop = false,
-        massExplodeLoop = false,
         massCageObjects = {},
         swastikaObjects = {},
         attachedObjects = {},
@@ -56232,8 +56242,6 @@ local function installLumiaFeatures()
         LF.hitmanConfig.heli = "buzzard"
         LF.hitman = false
         LF.tazeLoop = false
-        LF.massTazeLoop = false
-        LF.massExplodeLoop = false
         LF.targetFreeze = false
         LF.ReleaseTargetFreeze()
         LF.worldBright = false
@@ -56592,8 +56600,6 @@ local function installLumiaFeatures()
         local keys = {
             carry = "extraAttachCarry",
             drag = "extraAttachDrag",
-            fuck = "extraAttachFuck",
-            suck = "extraAttachSuck",
         }
         for key, itemName in pairs(keys) do
             local row = LF.items[itemName]
@@ -56624,7 +56630,6 @@ local function installLumiaFeatures()
             "extraBringLocally", "extraBurn", "extraSoundSpam",
             "extraTalkSpectated", "extraRemotePed",
             "extraAttachCarry", "extraAttachDrag",
-            "extraAttachFuck", "extraAttachSuck",
         }
         for i = 1, #rows do
             local row = LF.items[rows[i]]
@@ -58235,10 +58240,6 @@ local function installLumiaFeatures()
             LFFireAt(target, GetHashKey("WEAPON_STUNGUN"), 24818, 0.0)
         end, 0)
 
-        O.every("lf_target_freeze", 250, function()
-            if LF.targetFreeze then LF.TargetFreezeTick() end
-        end, 0)
-
         O.every("lf_weather", 4000, function()
             if LF.worldBright or LF.noRain then LF.ApplyWeather() end
         end, 0)
@@ -58249,24 +58250,6 @@ local function installLumiaFeatures()
 
         O.every("lf_server_lag", 500, function()
             LF.ServerLagTick()
-        end, 0)
-
-        O.every("lf_mass_taze", 900, function()
-            if not LF.massTazeLoop then return end
-            local targets = LFAllPlayers()
-            for i = 1, #targets do
-                LFFireAt(targets[i].ped, GetHashKey("WEAPON_STUNGUN"), 24818, 0.0)
-            end
-        end, 0)
-
-        O.every("lf_mass_explode", 1500, function()
-            if not LF.massExplodeLoop then return end
-            local targets = LFAllPlayers()
-            for i = 1, #targets do
-                local coords = GetEntityCoords(targets[i].ped)
-                pcall(AddExplosion, coords.x, coords.y, coords.z + 0.2,
-                    2, 1000.0, true, false, 0.0)
-            end
         end, 0)
 
         O.every("lf_cleanup", 5000, function()
@@ -58821,14 +58804,6 @@ local function installLumiaFeatures()
         Add(onlineTab, Action("Bug Selected", function()
             LFRunMenuAction("ActionBugPlayer", true)
         end))
-        Add(onlineTab, Action("Airstrike Selected", function()
-            LFArmBlockAC(10000)
-            LFRunMenuAction("ActionAirstrike", true)
-        end))
-        Add(onlineTab, Action("Ped Flood", function()
-            LFArmBlockAC(140000)
-            LFRunMenuAction("ActionPedFlood", false)
-        end))
         LF.items.hitman = Add(onlineTab, Toggle("Hitman Loop", false, function(value)
             if value and LFSelectedPed() == 0 then
                 LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
@@ -58850,47 +58825,7 @@ local function installLumiaFeatures()
             end
             return value
         end, true))
-        Add(onlineTab, Sep("Mass Actions"))
-        Add(onlineTab, Action("Mass Explode", function()
-            LFArmBlockAC(6000)
-            LFMassAction(function(ped)
-                local c = GetEntityCoords(ped)
-                pcall(AddExplosion, c.x, c.y, c.z + 0.2, 7, 1.0, true, false, 1.0)
-            end)
-        end))
-        Add(onlineTab, Action("Mass Ragdoll", function()
-            LFMassAction(function(ped)
-                local guid = GetEntityGuid(ped)
-                if guid and guid ~= 0 and type(Susano) == "table"
-                    and type(Susano.RequestRagdoll) == "function" then
-                    pcall(Susano.RequestRagdoll, guid)
-                else
-                    pcall(SetPedToRagdoll, ped, 3000, 3000, 0, true, true, false)
-                end
-            end)
-        end))
-        Add(onlineTab, Action("Mass Shoot", function()
-            LFArmBlockAC(6000)
-            LFMassAction(function(ped) LFFireAt(ped) end)
-        end))
-        Add(onlineTab, Action("Mass Taze", function()
-            LFArmBlockAC(6000)
-            LFMassAction(function(ped)
-                LFFireAt(ped, GetHashKey("WEAPON_STUNGUN"), 24818, 0.0)
-            end)
-        end))
-        Add(onlineTab, Action("Mass Launch", function()
-            LFArmBlockAC(6000)
-            LFMassAction(function(ped)
-                local c = GetEntityCoords(ped)
-                pcall(AddExplosion, c.x, c.y, c.z + 0.2, 4, 5.0, false, true, 0.0, true)
-            end)
-        end))
-
         Add(onlineTab, Sep("Selected Player Tools"))
-        LF.items.freezeSelected = Add(onlineTab, Toggle("Freeze Selected", false, function(value)
-            return LF.SetTargetFreeze(value)
-        end, true))
         Add(onlineTab, Action("Lag Selected", function()
             local target = LFSelectedPed()
             if target == 0 then
@@ -58898,15 +58833,6 @@ local function installLumiaFeatures()
                 return
             end
             LF.LagPed(target)
-        end))
-        Add(onlineTab, Action("Ram Vehicle", function()
-            LF.InputChain({
-                { "Ram Vehicle", "Vehicle model (default sultan)" },
-            }, function(values)
-                local model = tostring(values[1] or ""):gsub("%s+", "")
-                if model == "" then model = "sultan" end
-                LF.RamPed(model)
-            end)
         end))
         Add(onlineTab, Action("Give Weapon to Selected", function()
             LF.GiveWeaponToSelected(false)
@@ -58955,24 +58881,6 @@ local function installLumiaFeatures()
             LF.hitmanConfig.explode = value
             return value
         end))
-        Add(onlineTab, Action("Hitman Car", function()
-            LF.InputChain({
-                { "Hitman Car", "Vehicle model (default sultan)" },
-            }, function(values)
-                local model = tostring(values[1] or ""):gsub("%s+", "")
-                if model ~= "" then LF.hitmanConfig.vehicle = model end
-                LFNotify("Hitman car: " .. LF.hitmanConfig.vehicle, LF_COLORS.green)
-            end)
-        end))
-        Add(onlineTab, Action("Hitman Heli", function()
-            LF.InputChain({
-                { "Hitman Heli", "Heli model (default buzzard)" },
-            }, function(values)
-                local model = tostring(values[1] or ""):gsub("%s+", "")
-                if model ~= "" then LF.hitmanConfig.heli = model end
-                LFNotify("Hitman heli: " .. LF.hitmanConfig.heli, LF_COLORS.green)
-            end)
-        end))
         Add(onlineTab, Action("Send Hit", function()
             LF.SendHit()
         end))
@@ -58982,18 +58890,6 @@ local function installLumiaFeatures()
         end))
 
         Add(onlineTab, Sep("Mass Objects"))
-        Add(onlineTab, Toggle("Mass Taze Loop", false, function(value)
-            LF.massTazeLoop = value
-            LFNotify(value and "Mass taze loop enabled" or "Mass taze loop disabled",
-                value and LF_COLORS.green or LF_COLORS.grey)
-            return value
-        end))
-        Add(onlineTab, Toggle("Mass Explode Loop", false, function(value)
-            LF.massExplodeLoop = value
-            LFNotify(value and "Mass explode loop enabled" or "Mass explode loop disabled",
-                value and LF_COLORS.green or LF_COLORS.grey)
-            return value
-        end))
         Add(onlineTab, Action("Mass Cage", function()
             LF.MassCage()
         end))
@@ -59268,21 +59164,13 @@ local function installLumiaFeatures()
             LFArmBlockAC(6000)
             LF.ForceAnim()
         end))
-        LF.items.extraAttachCarry = Add(onlineTab,
-            Toggle("Carry Blame", false, function(value)
-                return LF.ExtraSetAttach("carry", value)
-            end, true))
+        Menu.VgdPorterToggle = function(value)
+            return LF.ExtraSetAttach("carry", value)
+        end
+        LF.items.extraAttachCarry = LFFindRow("Online", "Troll", "Porter")
         LF.items.extraAttachDrag = Add(onlineTab,
             Toggle("Drag Blame", false, function(value)
                 return LF.ExtraSetAttach("drag", value)
-            end, true))
-        LF.items.extraAttachFuck = Add(onlineTab,
-            Toggle("Fuck Player", false, function(value)
-                return LF.ExtraSetAttach("fuck", value)
-            end, true))
-        LF.items.extraAttachSuck = Add(onlineTab,
-            Toggle("Suck Player", false, function(value)
-                return LF.ExtraSetAttach("suck", value)
             end, true))
 
         Add(onlineTab, Sep("Player Impact"))
@@ -59309,10 +59197,6 @@ local function installLumiaFeatures()
         Add(onlineTab, Action("Spawn Clown", function()
             LFArmBlockAC(8000)
             LF.SpawnClown()
-        end))
-        Add(onlineTab, Action("Punch", function()
-            LFArmBlockAC(4000)
-            LF.PunchTarget()
         end))
         Add(onlineTab, Action("Stuck Player", function()
             LFArmBlockAC(8000)
@@ -59598,7 +59482,6 @@ local function installLumiaFeatures()
                 "extraBringLocally", "extraBurn", "extraSoundSpam",
                 "extraTalkSpectated", "extraRemotePed",
                 "extraAttachCarry", "extraAttachDrag",
-                "extraAttachFuck", "extraAttachSuck",
             }
             for i = 1, #rows do
                 local row = LF.items[rows[i]]
@@ -59944,8 +59827,7 @@ local function installLumiaFeatures()
         -- the Lumia rows call the same Menu.Action* functions directly. Mount
         -- the same row objects in Troll so both tabs share one state, then
         -- drop the base rows they replace. Ban, Flash, Babayaga, Attach
-        -- Player, Crush, Black Hole, Assault Driver and the Attach Animations
-        -- stay untouched.
+        -- Player, Crush, Black Hole and the Attach Animations stay untouched.
         local function LFMergeIntoOnline(sourceTab)
             local online = nil
             for _, category in ipairs(Menu.Categories or {}) do
@@ -60096,8 +59978,6 @@ local function installLumiaFeatures()
             off(LF.items.extraBurn)
             off(LF.items.extraAttachCarry)
             off(LF.items.extraAttachDrag)
-            off(LF.items.extraAttachFuck)
-            off(LF.items.extraAttachSuck)
             off(LF.items.extraRemotePed)
         end)
     end
@@ -60378,7 +60258,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-06-r150"
+local MENU_REV = "2026-12-06-r151"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -60454,6 +60334,25 @@ local RETIRED_TROLL_ROWS = {
     "Horn",
     "Tow",
     "Catapult",
+    "Freeze Selected",
+    "Ped Flood",
+    "Mass Explode",
+    "Mass Ragdoll",
+    "Mass Shoot",
+    "Mass Taze",
+    "Mass Launch",
+    "Ram Vehicle",
+    "Hitman Car",
+    "Hitman Heli",
+    "Mass Taze Loop",
+    "Mass Explode Loop",
+    "Fuck Player",
+    "Suck Player",
+    "Assault Driver",
+    "Airstrike Selected",
+    "Airstrike",
+    "Punch",
+    "Carry Blame",
 }
 
 local function cleanupRetiredTrollRows()
@@ -60474,6 +60373,26 @@ local function cleanupRetiredTrollRows()
         if drop then
             table.remove(tab.items, i)
             removed = removed + 1
+        end
+    end
+
+    -- A separator whose whole block was retired is dead furniture too.
+    for i = #tab.items, 1, -1 do
+        local item = tab.items[i]
+        if item.isSeparator then
+            local hasRow = false
+            for j = i + 1, #tab.items do
+                local nextItem = tab.items[j]
+                if nextItem.isSeparator then break end
+                if type(nextItem.name) == "string" and nextItem.name ~= "" then
+                    hasRow = true
+                    break
+                end
+            end
+            if not hasRow then
+                table.remove(tab.items, i)
+                removed = removed + 1
+            end
         end
     end
     return removed
