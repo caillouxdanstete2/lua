@@ -85,7 +85,7 @@ end
 
 -- Patch ResetFrame
 if string.find(LibraryCode, "Susano%.ResetFrame") then
-    LibraryCode = string.gsub(LibraryCode, "if Susano%.ResetFrame then", "if Susano.ResetFrame and not Menu.PreventResetFrame and not Menu.__vgdSentinelActive then")
+    LibraryCode = string.gsub(LibraryCode, "if Susano%.ResetFrame then", "if Susano.ResetFrame and not Menu.PreventResetFrame then")
 end
 
 -- Strip \r from HTTP content for consistent pattern matching
@@ -1097,7 +1097,7 @@ do
                     Susano.ResetFrame()
                 end
             end]],
-        [[            if wasVisible and not Menu.Visible and not Menu.ShowKeybinds and (not Menu.UiAnim or Menu.UiAnim <= 0.0001) and not Menu.PreventResetFrame and not Menu.__vgdSentinelActive then
+        [[            if wasVisible and not Menu.Visible and not Menu.ShowKeybinds and (not Menu.UiAnim or Menu.UiAnim <= 0.0001) and not Menu.PreventResetFrame then
                 if Susano and Susano.ResetFrame then
                     Susano.ResetFrame()
                 end
@@ -1193,36 +1193,39 @@ end
 
 local Menu = chunk()
 
-function Menu.__vgdDrawTabSelection(x, y, width, itemHeight, pad, heightInset, radius, intensity, glowScale)
+-- ============================================
+-- UI: scrollbar with lit white arrow caps
+-- ============================================
+-- Replaces the library renderer before the motion wrapper captures it, so
+-- the open/close fade still multiplies every primitive. Geometry, thumb
+-- smoothing and the context reset are unchanged; the arrow caps are drawn
+-- larger than the track, tinted pure white at full alpha over a soft white
+-- emission, and the thumb gets a glossy top highlight. The right-side
+-- setting still works: the 27_scrollbar wrapper shifts the X it passes,
+-- exactly as it did for the library renderer.
+function Menu.DrawScrollbar(x, startY, visibleHeight, selectedIndex, totalItems, isMainMenu, menuWidth)
+    if totalItems < 2 then return end
+
+    local scaledPos = Menu.GetScaledPosition()
     local scale = Menu.Scale or 1.0
-    pad = math.max(0, math.floor((pad or 6) * scale))
-    heightInset = math.max(0, math.floor((heightInset or 8) * scale))
-    local selX = x + pad
-    local selW = width - pad * 2
-    local selH = itemHeight - heightInset
-    local selY = y + math.floor((itemHeight - selH) * 0.5)
-    local selR = math.max(0, math.floor((radius or 5) * scale))
-    if selW <= 2 or selH <= 2 then return end
+    local scrollbarWidth = scaledPos.scrollbarWidth
+    local scrollbarPadding = scaledPos.scrollbarPadding
+    local width = menuWidth or scaledPos.width
+    local scrollbarX = x - scrollbarWidth - scrollbarPadding
 
-    local function color(name, fallback)
-        local value = Menu.Colors and Menu.Colors[name]
-        if type(value) == "table" and type(value.r) == "number" then return value end
-        return fallback
-    end
+    local barY = startY
+    local barH = visibleHeight
+    local arrowH = math.max(math.floor(20 * scale), math.floor(scrollbarWidth * 1.45))
+    local trackY = barY + arrowH + 1
+    local trackH = barH - (arrowH * 2) - 2
+    if trackH < 10 then return end
 
-    local top = color("SelectionTop", { r = 66, g = 66, b = 72 })
-    local bottom = color("SelectionBottom", { r = 20, g = 20, b = 24 })
-    local rim = color("SelectionRim", color("SelectedBg", { r = 245, g = 246, b = 250 }))
-    local tr, tg, tb = top.r / 255.0, top.g / 255.0, top.b / 255.0
-    local br, bg, bb = bottom.r / 255.0, bottom.g / 255.0, bottom.b / 255.0
-    local rr, rg, rb = rim.r / 255.0, rim.g / 255.0, rim.b / 255.0
-    local alpha = math.max(0, math.min(1, intensity or 1.0))
-    local glowScaleV = math.max(0.5, glowScale or 1.0)
-    local edge = math.max(1, math.floor(1 * scale))
-    local halo = math.max(1, math.floor(3 * scale * glowScaleV))
+    local bg = (Menu.Colors and Menu.Colors.SelectedBg) or { r = 245, g = 246, b = 250 }
+    local bgR, bgG, bgB = bg.r / 255.0, bg.g / 255.0, bg.b / 255.0
+    local barRadius = scrollbarWidth / 2
 
     local function fill(px, py, pw, ph, cr, cg, cb, ca, rad)
-        if pw <= 0 or ph <= 0 or ca <= 0 then return end
+        if pw <= 0 or ph <= 0 then return end
         if Susano and Susano.DrawRectFilled then
             Susano.DrawRectFilled(px, py, pw, ph, cr, cg, cb, ca, rad or 0)
         else
@@ -1232,121 +1235,87 @@ function Menu.__vgdDrawTabSelection(x, y, width, itemHeight, pad, heightInset, r
         end
     end
 
-    -- The selected tab is a light source, not a bordered rectangle. Four
-    -- expanding shells build a soft outer halo; the innermost shell is the
-    -- brightest and the falloff stays below the surrounding row contrast.
-    local h1 = math.max(1, math.floor(halo * 3))
-    local h2 = math.max(1, math.floor(halo * 2))
-    fill(selX - h1, selY - h1, selW + h1 * 2, selH + h1 * 2,
-        rr, rg, rb, 0.035 * alpha, selR + h1)
-    fill(selX - h2, selY - h2, selW + h2 * 2, selH + h2 * 2,
-        rr, rg, rb, 0.055 * alpha, selR + h2)
-    fill(selX - halo, selY - halo, selW + halo * 2, selH + halo * 2,
-        rr, rg, rb, 0.125 * alpha, selR + halo)
-    fill(selX - edge, selY - edge, selW + edge * 2, selH + edge * 2,
-        rr, rg, rb, 0.180 * alpha, selR + edge)
+    -- Track: the same two-layer capsule as the library, with a thin polished
+    -- highlight along the top lip so the rail reads as lacquer, not a hole.
+    fill(scrollbarX, barY, scrollbarWidth, barH, 0.216, 0.216, 0.216, 0.85, barRadius)
+    fill(scrollbarX + 1, barY + 1, scrollbarWidth - 2, barH - 2, 0.05, 0.05, 0.05, 0.92, barRadius)
+    fill(scrollbarX + 2, barY + 1, scrollbarWidth - 4, math.max(1, math.floor(1 * scale)),
+        1.0, 1.0, 1.0, 0.10, 0)
 
-    local ix, iy = selX + edge, selY + edge
-    local iw, ih = selW - edge * 2, selH - edge * 2
-    if iw <= 1 or ih <= 1 then return end
-    local ir = math.max(0, selR - edge)
+    -- The library arrows were a 56 px triangle inside a 128 px canvas, drawn
+    -- at track width with alpha 0.75: on screen the cap was a six-pixel speck.
+    -- The caps are vector triangles now: pure white, full alpha, sized just
+    -- past the track, with a two-pass white emission behind them. No asset
+    -- dependency and no transparent padding to shrink the mark.
+    local capCenterX = scrollbarX + scrollbarWidth * 0.5
+    local triW = math.max(10 * scale, scrollbarWidth * 1.05)
+    local triH = triW * 0.52
+    local rows = math.max(8, math.ceil(triH * 2))
+    local rowH = triH / rows
 
-    if Susano and type(Susano.DrawRectGradient) == "function" then
-        -- One four-corner gradient replaces the fill plus twelve horizontal
-        -- strips. The live plate is soft top-to-bottom and keeps its rounded
-        -- corners; the wash, sheen and side diffusion still land on top.
-        Susano.DrawRectGradient(selX, selY, selW, selH,
-            tr, tg, tb, 0.98,
-            tr, tg, tb, 0.98,
-            br, bg, bb, 0.98,
-            br, bg, bb, 0.98,
-            selR)
-    else
-        fill(selX, selY, selW, selH, rr, rg, rb, 0.98, selR)
-        local bands = math.max(8, math.min(12, math.floor(ih / math.max(1, scale))))
-        local bandH = ih / bands
-        local lift = 0.018 * alpha
-        for i = 0, bands - 1 do
-            local t = (i + 0.5) / bands
-            local e = t ^ 0.86
-            local center = 1 - math.abs(t - 0.5) * 2
-            local bump = 0.030 * (center ^ 1.4) * alpha
-            local cr = math.min(1, tr + (br - tr) * e + 0.018 + lift + bump)
-            local cg = math.min(1, tg + (bg - tg) * e + 0.019 + lift + bump)
-            local cb = math.min(1, tb + (bb - tb) * e + 0.021 + lift + bump)
-            local cy = iy + i * bandH
-            local mid = (i + 0.5) * bandH
-            local corner = 0
-            if ir > 0 then
-                if mid < ir then
-                    local dy = ir - mid
-                    corner = ir - math.sqrt(math.max(0, ir * ir - dy * dy))
-                elseif mid > ih - ir then
-                    local dy = mid - (ih - ir)
-                    corner = ir - math.sqrt(math.max(0, ir * ir - dy * dy))
+    local function drawTriangle(cy, up)
+        local top = cy - triH * 0.5
+        for pass = 1, 2 do
+            local grow = (pass == 1) and (3.0 * scale) or (1.5 * scale)
+            local alpha = (pass == 1) and 0.10 or 0.18
+            for row = 0, rows - 1 do
+                local t = (row + 0.5) / rows
+                local weight = up and t or (1.0 - t)
+                local w = (triW + grow * 2) * weight
+                if w > 0 then
+                    fill(capCenterX - w * 0.5, top - grow * 0.25 + row * rowH,
+                        w, rowH + 0.4, 1.0, 1.0, 1.0, alpha, 0)
                 end
             end
-            fill(ix + corner, cy, iw - corner * 2, bandH + 0.6,
-                cr, cg, cb, 0.98, 0)
+        end
+        for row = 0, rows - 1 do
+            local t = (row + 0.5) / rows
+            local weight = up and t or (1.0 - t)
+            local w = triW * weight
+            if w > 0.5 then
+                fill(capCenterX - w * 0.5, top + row * rowH, w, rowH + 0.4,
+                    1.0, 1.0, 1.0, 1.0, 0)
+            end
         end
     end
 
-    -- Luminous base wash: enough to lift the fill off the panel without
-    -- changing the palette or reducing the white label contrast.
-    fill(ix, iy, iw, ih, rr, rg, rb, 0.030 * alpha, ir)
+    drawTriangle(barY + arrowH * 0.5, true)
+    drawTriangle(barY + barH - arrowH * 0.5, false)
 
-    -- Centre lift: a full-width band with no vertical edges. The gradient
-    -- bump above supplies the falloff, so this reads as light, not a plate.
-    local centerH = math.max(2, math.floor(ih * 0.36))
-    local centerY = iy + math.floor((ih - centerH) * 0.5)
-    fill(ix + ir, centerY, math.max(0, iw - ir * 2), centerH,
-        rr, rg, rb, 0.012 * alpha, 0)
+    local adjustedIndex = selectedIndex
+    if isMainMenu then adjustedIndex = selectedIndex - 1 end
+    local progress = math.max(0, math.min(1, (adjustedIndex - 1) / math.max(1, totalItems - 1)))
 
-    local lineW = math.max(0, iw - ir * 2)
-    local topGlow = math.max(2, math.floor(4 * scale))
-    local bottomGlow = math.max(2, math.floor(4 * scale))
+    local thumbHeight = math.max(trackH * 0.15, math.min(trackH * 0.25, math.floor(20 * scale)))
+    local thumbY = math.max(trackY, math.min(trackY + trackH - thumbHeight, trackY + progress * (trackH - thumbHeight)))
 
-    -- Horizontal diffusion along the top edge: a wide soft band plus a
-    -- tighter bright band, both clipped to the rounded interior.
-    if lineW > 0 then
-        fill(ix + ir, iy, lineW, math.min(ih, topGlow * 2),
-            rr, rg, rb, 0.065 * alpha, 0)
-        fill(ix + ir, iy, lineW, math.min(ih, topGlow),
-            rr, rg, rb, 0.145 * alpha, 0)
+    local ctx = isMainMenu and "cat" or ("items_" .. tostring(Menu.CurrentTab or 0))
+    if Menu.scrollbarContext ~= ctx then
+        Menu.scrollbarY = nil
+        Menu.scrollbarHeight = nil
+        Menu.scrollbarContext = ctx
     end
+    if not Menu.scrollbarY then Menu.scrollbarY = thumbY end
+    if not Menu.scrollbarHeight then Menu.scrollbarHeight = thumbHeight end
 
-    local hiH = math.max(1, math.floor(1.5 * scale))
-    if lineW > 0 then
-        fill(ix + ir, iy, lineW, hiH,
-            math.min(1, rr + 0.18), math.min(1, rg + 0.18), math.min(1, rb + 0.18),
-            0.34 * alpha, 0)
-        fill(ix + ir, iy + hiH, lineW, math.max(1, math.floor(1 * scale)),
-            1, 1, 1, 0.08 * alpha, 0)
-    end
+    Menu.scrollbarY = Menu.scrollbarY + (thumbY - Menu.scrollbarY) * 0.18
+    Menu.scrollbarHeight = Menu.scrollbarHeight + (thumbHeight - Menu.scrollbarHeight) * 0.18
 
-    -- Depth: the bottom edge falls into shadow before its own diffusion band
-    -- lifts it back up. This is the same top-to-bottom depth as the reference.
-    local shadeH = math.max(2, math.floor(2 * scale))
-    if lineW > 0 then
-        fill(ix + ir, iy + ih - shadeH, lineW, shadeH, 0, 0, 0, 0.24 * alpha, 0)
-        fill(ix + ir, iy + ih - math.min(ih, bottomGlow * 2),
-            lineW, math.min(ih, bottomGlow * 2), rr, rg, rb, 0.055 * alpha, 0)
-        fill(ix + ir, iy + ih - math.min(ih, bottomGlow),
-            lineW, math.min(ih, bottomGlow), rr, rg, rb, 0.120 * alpha, 0)
-    end
-
-    -- Side diffusion completes the emission around the whole plate. It is
-    -- drawn inside the existing interior, so no component or footprint moves.
-    local sideGlow = math.max(1, math.floor(1.5 * scale))
-    if ih > ir * 2 and sideGlow > 0 then
-        fill(ix, iy + ir, sideGlow, ih - ir * 2, rr, rg, rb, 0.070 * alpha, 0)
-        fill(ix + iw - sideGlow, iy + ir, sideGlow, ih - ir * 2,
-            rr, rg, rb, 0.070 * alpha, 0)
-    end
-
-    fill(selX + math.max(2, math.floor(3 * scale)), selY + selH,
-        selW - math.max(4, math.floor(6 * scale)), math.max(2, math.floor(2 * scale)),
-        rr, rg, rb, 0.22 * alpha, 0)
+    local thumbPad = 2
+    local thumbW = scrollbarWidth - (thumbPad * 2)
+    local thumbRadius = thumbW / 2
+    -- Bloom, thumb, then a glass highlight on the top third. The two glow
+    -- passes are the library's; the highlight is what makes the thumb read
+    -- as bright instead of a flat white pill.
+    fill(scrollbarX - 2, Menu.scrollbarY - 4, scrollbarWidth + 4, Menu.scrollbarHeight + 8,
+        bgR * 0.5, bgG * 0.5, bgB * 0.5, 0.20, thumbRadius + 4)
+    fill(scrollbarX + thumbPad - 2, Menu.scrollbarY - 2, thumbW + 4, Menu.scrollbarHeight + 4,
+        bgR * 0.6, bgG * 0.6, bgB * 0.6, 0.35, thumbRadius + 2)
+    fill(scrollbarX + thumbPad, Menu.scrollbarY, thumbW, Menu.scrollbarHeight,
+        bgR, bgG, bgB, 1.0, thumbRadius)
+    local glossH = math.max(1, math.floor(Menu.scrollbarHeight * 0.30))
+    fill(scrollbarX + thumbPad + 1, Menu.scrollbarY + 1, thumbW - 2, glossH,
+        1.0, 1.0, 1.0, 0.55, math.max(1, thumbRadius - 1))
 end
 
 -- The selection bloom is a baked alpha texture, not a stack of rectangles.
@@ -4571,10 +4540,10 @@ Menu.LoadAllIcons()
 -- ============================================
 -- UI: reference tab strip
 -- ============================================
--- The reference uses a dark tab bar with an accent selected plate; the plate
--- fills its cell with a small inset. No icon or external asset is
--- requested, so the strip stays inside the same draw primitives as the rest
--- of the menu.
+-- The reference is a black strip with a solid crimson selected cell. The
+-- plate fills the whole cell, top to bottom, with a soft vertical gradient,
+-- a lit top edge and white labels on every tab. Square corners keep the strip
+-- flush under the banner and above the content plate.
 function Menu.DrawTabs(category, x, startY, width, tabHeight)
     if not category or not category.hasTabs or not category.tabs then return end
     local count = #category.tabs
@@ -4582,23 +4551,17 @@ function Menu.DrawTabs(category, x, startY, width, tabHeight)
 
     local scale = Menu.Scale or 1.0
     local ui = Menu.Ui or {}
-    -- The strip must end on the same pixel column as the banner and the item
-    -- plate. Both of those are drawn at scaledPos.width - 1, but the width
-    -- handed in here is the raw scaledPos.width, so a strip drawn at that
-    -- width overhangs the panel by one pixel on the right and its square
-    -- corner pokes past the banner into the scene. Trim one pixel so the
-    -- last tab of every category lands flush instead of sticking out.
+    -- The strip ends on the same pixel column as the banner and the item
+    -- plate: both are drawn at scaledPos.width - 1. Trimming one pixel keeps
+    -- the last tab flush instead of poking past the panel into the scene.
     local stripW = width - 1
     if stripW < 1 then stripW = width end
     local tabWidth = stripW / count
-    -- The tab strip is a full-width plate that meets the banner edge. Rounding
-    -- its top corners left two dark notches under the now-square banner bottom;
-    -- square corners make the two plates read as one continuous panel.
-    local radius = 0
     local textSize = 17
     local textScale = textSize * scale
 
     local function fill(px, py, pw, ph, cr, cg, cb, ca, rad)
+        if pw <= 0 or ph <= 0 then return end
         if Susano and Susano.DrawRectFilled then
             Susano.DrawRectFilled(px, py, pw, ph, cr, cg, cb, ca, rad or 0)
         else
@@ -4614,29 +4577,23 @@ function Menu.DrawTabs(category, x, startY, width, tabHeight)
         return tx, tw
     end
 
-    local bar = ui.tabBar or { 0.052, 0.052, 0.056, 1.0 }
-    local barBorder = ui.tabBarBorder or { 0.052, 0.052, 0.056, 1.0 }
-    local idleText = ui.tabIdleText or { 0.620, 0.620, 0.650, 1.0 }
+    local bar = ui.tabBar or { 0.039, 0.039, 0.047, 1.0 }
+    -- The reference strip prints every label in the menu's own white; the
+    -- active cell is the only difference. No second grey step competes with
+    -- the crimson plate.
+    local textWhite = (Menu.Colors and Menu.Colors.TextWhite) or { r = 245, g = 245, b = 245 }
+    local idleR, idleG, idleB = textWhite.r / 255.0, textWhite.g / 255.0, textWhite.b / 255.0
 
-    fill(x, startY, stripW, tabHeight, barBorder[1], barBorder[2], barBorder[3], barBorder[4], radius)
-    fill(x + 1, startY + 1, stripW - 2, tabHeight - 2, bar[1], bar[2], bar[3], bar[4], math.max(0, radius - 1))
+    fill(x, startY, stripW, tabHeight, bar[1], bar[2], bar[3], bar[4], 0)
 
     local selected = Menu.CurrentTab or 1
     if selected < 1 then selected = 1 end
     if selected > count then selected = count end
 
-    -- Restore the original compact tab block: the active cell keeps its full
-    -- hit area but the visible plate is inset by four pixels on each side and
-    -- by six pixels vertically. The full-cell band was too heavy and read as a
-    -- second header; the old block is the size the operator asked for.
-    local selectedCellX, selectedCellW = geom(selected)
-    local targetW = selectedCellW - math.floor(8 * scale)
-    local targetX = selectedCellX + math.floor(4 * scale)
-    if targetW < 2 then
-        targetW = selectedCellW
-        targetX = selectedCellX
-    end
-
+    -- The selected cell owns its full width and height: the reference plate
+    -- has no inset, no pill and no floating block. The tween only moves the
+    -- plate between cells; the settled state is edge-to-edge.
+    local targetX, targetW = geom(selected)
     local speed = Menu.SmoothFactorFrame or Menu.SmoothFactor or 0.2
     if not Menu.TabSelectorX or Menu.TabSelectorX == 0 then
         Menu.TabSelectorX = targetX
@@ -4650,29 +4607,48 @@ function Menu.DrawTabs(category, x, startY, width, tabHeight)
     if math.abs(Menu.TabSelectorX - targetX) < 0.5 then Menu.TabSelectorX = targetX end
     if math.abs(Menu.TabSelectorWidth - targetW) < 0.5 then Menu.TabSelectorWidth = targetW end
 
-    -- Restored compact block with a neon halo behind it. The block itself is
-    -- the old square plate; the halo and the drop shadow are the only glow.
-    local insetY = math.floor(6 * scale)
-    local ph = tabHeight - insetY * 2
-    local pw = Menu.TabSelectorWidth
     local px = Menu.TabSelectorX
-    local py = startY + insetY
-    -- Keep the square block inside the strip even during the width tween.
+    local pw = Menu.TabSelectorWidth
     if px < x then px = x end
     if px + pw > x + stripW then pw = x + stripW - px end
-    if pw > 2 and ph > 2 then
-        Menu.__vgdDrawTabSelection(px, py, pw, ph, 0, 0, 0, 0.9, 0.5)
+    if pw > 1 and tabHeight > 1 then
+        -- Crimson plate: bright top falling into a deep lacquer bottom, with
+        -- a lit top edge and a dark bottom lip so the cell reads as a key.
+        local top = { 0.745, 0.094, 0.188 }
+        local bottom = { 0.439, 0.047, 0.110 }
+        if Susano and type(Susano.DrawRectGradient) == "function" then
+            Susano.DrawRectGradient(px, startY, pw, tabHeight,
+                top[1], top[2], top[3], 1.0,
+                top[1], top[2], top[3], 1.0,
+                bottom[1], bottom[2], bottom[3], 1.0,
+                bottom[1], bottom[2], bottom[3], 1.0,
+                0)
+        else
+            local bands = math.max(8, math.min(18,
+                math.floor(tabHeight / math.max(1, 2 * scale))))
+            local bandH = tabHeight / bands
+            for band = 0, bands - 1 do
+                local t = (band + 0.5) / bands
+                local e = t ^ 0.9
+                local cr = top[1] + (bottom[1] - top[1]) * e
+                local cg = top[2] + (bottom[2] - top[2]) * e
+                local cb = top[3] + (bottom[3] - top[3]) * e
+                fill(px, startY + band * bandH, pw, bandH + 0.5, cr, cg, cb, 1.0, 0)
+            end
+        end
+        local edgeH = math.max(1, math.floor(1 * scale))
+        fill(px, startY, pw, edgeH, 1.0, 0.46, 0.52, 0.45, 0)
+        fill(px, startY + tabHeight - edgeH, pw, edgeH, 0.23, 0.01, 0.045, 0.65, 0)
     end
 
     for i, tab in ipairs(category.tabs) do
         local tx, tw = geom(i)
         local isSelected = (i == selected)
-        local cr, cg, cb
+        local cr, cg, cb, ca
         if isSelected then
-            local selectedText = Menu.Colors.TextWhite or { r = 245, g = 245, b = 245 }
-            cr, cg, cb = selectedText.r / 255.0, selectedText.g / 255.0, selectedText.b / 255.0
+            cr, cg, cb, ca = 1.0, 1.0, 1.0, 1.0
         else
-            cr, cg, cb = idleText[1], idleText[2], idleText[3]
+            cr, cg, cb, ca = idleR, idleG, idleB, 1.0
         end
 
         local textWidth = 0
@@ -4689,7 +4665,8 @@ function Menu.DrawTabs(category, x, startY, width, tabHeight)
         if gx + textWidth > x + stripW then gx = x + stripW - textWidth end
         if gx < x then gx = x end
         local textY = startY + tabHeight * 0.5 - textScale * 0.5 + 1 * scale
-        Menu.DrawText(gx, textY, tab.name, textSize, cr, cg, cb, 1.0)
+        Menu.DrawText(gx + 1, textY + 1, tab.name, textSize, 0, 0, 0, isSelected and 0.38 or 0.50)
+        Menu.DrawText(gx, textY, tab.name, textSize, cr, cg, cb, ca)
     end
 end
 
@@ -16680,39 +16657,33 @@ end
 -- ===========================================================================
 -- BABAYAGA  (Online > Troll)
 -- ---------------------------------------------------------------------------
--- One click on a selected player. The action uses the existing Attach Player
--- path: the victim ped is placed one metre in front of the local ped, facing
--- the same heading, so the local ped is directly behind him. That is a local
--- coordinate write on the victim, exactly like the Attach Player row, not a
--- teleport of the local ped to the victim.
+-- One click on a selected player. The local ped is placed 1.15 m behind the
+-- victim, facing the victim's heading, then the native TASK_STEALTH_KILL with
+-- AR_stealth_kill_a is issued. The victim is not moved by this action and an
+-- active Attach Player row on the same target is left untouched.
 --
--- The local ped enters unarmed stealth and the native TASK_STEALTH_KILL with
--- AR_stealth_kill_a is issued from the injected Stage B VM. CTRL
--- (INPUT_DUCK 36) and attack (INPUT_ATTACK 24) are pulsed as well, so the
--- stealth takedown fires without a manual key press; the attack pulse is
--- cleared after 200 ms while CTRL stays for the task. The victim is flagged
--- with CPED_CONFIG_FLAG_ForceScriptControlledKnockout (114), so the real task
--- is a knockout rather than a death. There is no scripted animation and no
--- emote fallback.
+-- The local ped enters unarmed stealth; CTRL (INPUT_DUCK 36) and attack
+-- (INPUT_ATTACK 24) are pulsed so the stealth takedown fires without a manual
+-- key press. The attack pulse is cleared after 200 ms while CTRL stays for
+-- the task. The victim is flagged with
+-- CPED_CONFIG_FLAG_ForceScriptControlledKnockout (114), so the real task is a
+-- knockout rather than a death. There is no scripted animation and no emote
+-- fallback.
 --
--- The Attach Player position is held from the moment the action starts until
--- the victim ragdolls or dies, or until the native task has been observed and
--- has stopped for 800 ms. The target is never released on an arbitrary early
--- timeout: if the task has not started, the target stays attached until the
--- action is turned off or the ped disappears. If the native has not started by
--- 600 ms, the task is issued once more while the victim is still held. There
--- is no animation substitute.
---
--- If the victim is in a vehicle, a local TaskLeaveVehicle is issued first.
--- The task loop keeps retrying the same native takedown and the CTRL+attack
--- pulse until it starts, the action is stopped, or the victim goes down; the
--- self state is restored on every exit. The victim receives no
--- CLEAR_PED_TASKS. Stage A owns the attach path, target selection, the hold,
--- and Susano.InjectResource. Stage B owns only the local native takedown and
--- the self-state restore.
+-- The takedown is retried every 600 ms until it starts. The local session is
+-- monitored until the victim ragdolls or dies, or until the task has been
+-- observed and has stopped for 800 ms. Self state is restored on every exit.
+-- The victim receives no CLEAR_PED_TASKS. If the target is in a vehicle, both
+-- the victim and the local ped are asked to leave first.
 -- ===========================================================================
 Menu.BabayagaTarget = Menu.BabayagaTarget or nil
 Menu.BabayagaToken = Menu.BabayagaToken or nil
+
+local function BabayagaNotify(message)
+    if type(Menu.VgdNotify) == "function" then
+        pcall(Menu.VgdNotify, message)
+    end
+end
 
 function Menu.SetAttachPlayer(serverId, enabled)
     serverId = tonumber(serverId)
@@ -16885,13 +16856,23 @@ function Menu.BabayagaStart(serverId)
                 return
             end
 
-            -- 114 = CPED_CONFIG_FLAG_ForceScriptControlledKnockout. The target
-            -- is already held at the local front by the Attach Player path.
+            -- 114 = CPED_CONFIG_FLAG_ForceScriptControlledKnockout.
             if type(SetPedConfigFlag) == "function" then
                 pcall(SetPedConfigFlag, ped, 114, true)
             end
 
             local function issueTakedown()
+                local killer = PlayerPedId()
+                if killer and killer ~= 0 and DoesEntityExist(killer)
+                    and DoesEntityExist(ped) then
+                    me = killer
+                    local tc = GetEntityCoords(ped)
+                    local fw = GetEntityForwardVector(ped)
+                    pcall(SetEntityCoordsNoOffset, me,
+                        tc.x - fw.x * 1.15, tc.y - fw.y * 1.15, tc.z,
+                        false, false, false)
+                    pcall(SetEntityHeading, me, GetEntityHeading(ped))
+                end
                 pulseStealthAttack()
                 if type(TaskStealthKill) == "function" then
                     pcall(TaskStealthKill, me, ped,
@@ -16939,10 +16920,9 @@ function Menu.BabayagaStart(serverId)
                 end
 
                 if not started and tick >= nextAttempt then
-                    -- The target is held at the local front by Attach Player.
-                    -- Reissue the same native task and the CTRL+attack pulse
-                    -- every 600 ms until the takedown starts; the target is
-                    -- never released here.
+                    -- Re-seat the killer behind the live target, then reissue
+                    -- the native task and the CTRL+attack pulse every 600 ms
+                    -- until the takedown starts.
                     issueTakedown()
                     nextAttempt = tick + 12
                 end
@@ -16962,7 +16942,11 @@ function Menu.BabayagaStart(serverId)
         end)
     ]], serverId)
     local fn = load(code, "vgd_babayaga_" .. serverId)
-    if fn then CreateThread(fn) end
+    if fn then
+        CreateThread(fn)
+    else
+        BabayagaNotify("Babayaga: task unavailable")
+    end
 end
 
 function Menu.PosCtrlRelease()
@@ -16970,9 +16954,6 @@ function Menu.PosCtrlRelease()
     Menu.BabayagaTarget = nil
     Menu.BabayagaToken = nil
     if target then
-        if type(Menu.SetAttachPlayer) == "function" then
-            pcall(Menu.SetAttachPlayer, target, false)
-        end
         Menu.BabayagaStop(target)
     end
 end
@@ -17007,12 +16988,25 @@ function Menu.ActionBabayaga(enabled)
         end
         if target then Menu.__vgdSetSelectedPlayer(target, "target changed") end
     end
-    if not target then Menu.PosCtrlRelease() return end
+    if not target then
+        BabayagaNotify("Babayaga: select a player")
+        Menu.PosCtrlRelease()
+        return
+    end
 
     local _, ped = Menu.PosCtrlResolve(target)
-    if not ped or not DoesEntityExist(ped) then Menu.PosCtrlRelease() return end
-    if ped == PlayerPedId() then Menu.PosCtrlRelease() return end
+    if not ped or not DoesEntityExist(ped) then
+        BabayagaNotify("Babayaga: target unavailable")
+        Menu.PosCtrlRelease()
+        return
+    end
+    if ped == PlayerPedId() then
+        BabayagaNotify("Babayaga: invalid target")
+        Menu.PosCtrlRelease()
+        return
+    end
     if type(IsPedDeadOrDying) == "function" and IsPedDeadOrDying(ped, true) then
+        BabayagaNotify("Babayaga: target is dead")
         Menu.PosCtrlRelease()
         return
     end
@@ -17033,44 +17027,61 @@ function Menu.ActionBabayaga(enabled)
                 Wait(350)
             end
         end
+        if type(IsPedInAnyVehicle) == "function" and IsPedInAnyVehicle(ped, false) then
+            BabayagaNotify("Babayaga: target still in vehicle")
+            Menu.PosCtrlRelease()
+            return
+        end
 
         if Menu.BabayagaTarget ~= target or not DoesEntityExist(ped)
             or ped == PlayerPedId() then
             return
         end
 
-        -- Use the shipped Attach Player feature: the injected loop holds the
-        -- victim one metre in front of the local ped and copies the local
-        -- heading. The victim is close and facing away, which is the exact
-        -- arrangement TASK_STEALTH_KILL expects. The short wait lets any stop
-        -- injection queued by PosCtrlRelease settle before the start.
-        Wait(50)
-        if not Menu.SetAttachPlayer(target, true) then
+        -- Place the local ped directly behind the victim and face the same
+        -- heading. TASK_STEALTH_KILL requires the killer to be in the target's
+        -- rear arc; teleporting the local ped is the reliable path. The
+        -- victim is no longer moved by the Attach Player injection, so an
+        -- active Attach Player row on the same target is left untouched.
+        local me = PlayerPedId()
+        if type(IsPedInAnyVehicle) == "function" and IsPedInAnyVehicle(me, false) then
+            local myVeh = 0
+            if type(GetVehiclePedIsIn) == "function" then
+                myVeh = GetVehiclePedIsIn(me, false) or 0
+            end
+            if myVeh ~= 0 and type(TaskLeaveVehicle) == "function" then
+                pcall(TaskLeaveVehicle, me, myVeh, 4160)
+                Wait(350)
+            end
+        end
+        if type(IsPedInAnyVehicle) == "function" and IsPedInAnyVehicle(me, false) then
+            BabayagaNotify("Babayaga: leave your vehicle first")
             Menu.PosCtrlRelease()
             return
         end
 
-        local me = PlayerPedId()
-        for _ = 1, 12 do
-            Wait(50)
-            if Menu.BabayagaTarget ~= target then
-                pcall(Menu.SetAttachPlayer, target, false)
-                return
-            end
-            local _, current = Menu.PosCtrlResolve(target)
-            if not current or not DoesEntityExist(current) then break end
-            if #(GetEntityCoords(current) - GetEntityCoords(me)) <= 1.8 then
-                break
-            end
+        local _, current = Menu.PosCtrlResolve(target)
+        if not current or not DoesEntityExist(current) then
+            Menu.PosCtrlRelease()
+            return
         end
+
+        me = PlayerPedId()
+        local targetCoords = GetEntityCoords(current)
+        local targetForward = GetEntityForwardVector(current)
+        pcall(SetEntityCoordsNoOffset, me,
+            targetCoords.x - targetForward.x * 1.15,
+            targetCoords.y - targetForward.y * 1.15,
+            targetCoords.z, false, false, false)
+        pcall(SetEntityHeading, me, GetEntityHeading(current))
+        Wait(120)
 
         Menu.BabayagaStart(target)
 
-        -- Keep the Attach Player position through the native animation. The
-        -- target is never released on an arbitrary timeout: it stays held
-        -- until the victim ragdolls, dies, or the task has been observed and
-        -- has stopped for 800 ms. If the task never starts, the target stays
-        -- attached until the action is turned off or the ped disappears.
+        -- Keep the local session alive through the native animation. The
+        -- target is not moved or held; the loop ends when the victim ragdolls
+        -- or dies, or after the task has been observed and has stopped for
+        -- 800 ms. The toggle remains the explicit stop.
         local held = 0
         local sawTask = false
         local lastTaskAt = 0
@@ -17106,7 +17117,6 @@ function Menu.ActionBabayaga(enabled)
             end
         end
 
-        pcall(Menu.SetAttachPlayer, target, false)
     end)
 end
 
@@ -38927,19 +38937,19 @@ local FA = (function(O,S,B)
 --   it does not fake a camera read.
 --
 -- Fallback
---   If LockCameraPos/SetCameraPos are absent, or the FOV hook cannot be
---   installed on a strict guard, the module falls back to the declared
---   script-camera path. That path creates a real cam, declares it through the
---   guard's createCam export from a real resource, and refuses to render
---   undeclared on a strict target.
+--   If LockCameraPos/SetCameraPos are absent, or neither the FOV hook nor the
+--   guard's secured camera-ease declaration is available on a strict target,
+--   the module falls back to the declared script-camera path. That path creates
+--   a real cam, declares it through the guard's createCam export from a real
+--   resource, and refuses to render undeclared on a strict target.
 --
 -- Actions
 --   Thirty-five actions from the South freecam. Damage actions use
 --   Susano.SendNetworkDamage or RequestRagdoll first, so no projectile and no
 --   entity are created. Explosive actions use the game's projectile path
 --   because the visible effect is the feature; the explosion rate limit on a
---   commercial guard is a named residual. Spawn actions create networked
---   vehicles/props by definition.
+--   commercial guard is a named residual. Spawn actions create local mission
+--   vehicles/props, never a networked entity.
 --
 -- Cleanup
 --   Stop order is fixed: abort jobs, unlock and unhook, destroy any script
@@ -39659,8 +39669,8 @@ H.declInject = function()
     DB.host = host
     DB.ready = false
     DB.lastInject = O.now()
-    local ok = pcall(api.InjectResource, host, H.declChunk(names))
-    return ok == true
+    local ok, result = pcall(api.InjectResource, host, H.declChunk(names))
+    return ok and result ~= false
 end
 
 H.declFlush = function()
@@ -39757,8 +39767,8 @@ H.declareCamera = function(cam, host, waveNames)
         "if sent then TriggerEvent(" .. string.format("%q", C.ACK_EVENT) .. ", cam) end",
     }, "\n")
 
-    local ok = pcall(api.InjectResource, host, code)
-    return ok == true
+    local ok, result = pcall(api.InjectResource, host, code)
+    return ok and result ~= false
 end
 
 if type(AddEventHandler) == "function" then
@@ -39793,16 +39803,9 @@ H.hook = function(key, hash, fn)
     return false
 end
 
-H.installBypass = function()
-    FA.hookFov = H.hook("fov", C.HASH_FOV, function()
-        if FA.active and FA.mode == "native" then
-            return false, C.SPOOF_FOV
-        end
-        return true
-    end)
-
+H.installScreenHooks = function()
     H.hook("screen", C.HASH_ON_SCREEN, function(entity)
-        if FA.active and FA.mode == "native"
+        if FA.active and (FA.mode == "native" or FA.mode == "script")
             and type(entity) == "number" and entity == O.Ctx.ped then
             return false, true
         end
@@ -39810,13 +39813,22 @@ H.installBypass = function()
     end)
 
     H.hook("occluded", C.HASH_OCCLUDED, function(entity)
-        if FA.active and FA.mode == "native"
+        if FA.active and (FA.mode == "native" or FA.mode == "script")
             and type(entity) == "number" and entity == O.Ctx.ped then
             return false, false
         end
         return true
     end)
+end
 
+H.installBypass = function()
+    FA.hookFov = H.hook("fov", C.HASH_FOV, function()
+        if FA.active and FA.mode == "native" then
+            return false, C.SPOOF_FOV
+        end
+        return true
+    end)
+    H.installScreenHooks()
     return FA.hookFov
 end
 
@@ -39844,7 +39856,8 @@ end
 -- ---------------------------------------------------------------------------
 H.setNativePos = function(api)
     if not api or type(api.SetCameraPos) ~= "function" then return false end
-    return (pcall(api.SetCameraPos, FA.x, FA.y, FA.z))
+    local ok, result = pcall(api.SetCameraPos, FA.x, FA.y, FA.z)
+    return ok and result ~= false
 end
 
 H.startNative = function(ped, policy)
@@ -39868,8 +39881,8 @@ H.startNative = function(ped, policy)
     FA.x, FA.y, FA.z = pos.x, pos.y, pos.z
     FA.pitch, FA.yaw = rot.x, rot.z
 
-    local okLock = pcall(api.LockCameraPos, true)
-    if not okLock then
+    local okLock, lockResult = pcall(api.LockCameraPos, true)
+    if not okLock or lockResult == false then
         FA.active = false
         FA.rendered = false
         FA.didWork = false
@@ -39907,7 +39920,6 @@ H.startNative = function(ped, policy)
     H.holdAlpha(ped, O.now())
     H.focus(O.now())
     H.updateListeners()
-    H.disableNativeControls()
     H.notice("Freecam Enabled", 2500)
     H.emit("native live fov=%s range=%d", tostring(FA.hookFov), math.floor(FA.range))
     return true
@@ -39978,6 +39990,7 @@ H.goLiveScript = function(now)
     FA.didWork = true
     pcall(SetCamFarClip, FA.cam, C.CAM_FAR)
     H.setScriptCam()
+    H.installScreenHooks()
     pcall(SetCamActive, FA.cam, true)
     pcall(RenderScriptCams, true, true, 1000, true, true)
 
@@ -39989,7 +40002,6 @@ H.goLiveScript = function(now)
     FA.nextPick = 0
     H.focus(now)
     H.updateListeners()
-    H.disableScriptControls()
     H.notice("Freecam Enabled", 2500)
     H.emit("script live declared=%s range=%d", tostring(FA.declared), math.floor(FA.range))
     return true
@@ -40286,18 +40298,29 @@ H.rayAim = function()
     local entity = 0
     local hx, hy, hz = ex, ey, ez
 
-    if type(StartShapeTestRay) == "function" then
-        local ok, handle = pcall(StartShapeTestRay,
+    local handle = nil
+    if type(StartExpensiveSynchronousShapeTestLosProbe) == "function" then
+        local ok, created = pcall(StartExpensiveSynchronousShapeTestLosProbe,
+            FA.x, FA.y, FA.z, ex, ey, ez, 31, PlayerPedId(), 1)
+        if ok and type(created) == "number" then handle = created end
+    end
+    if not handle and type(StartShapeTestRay) == "function" then
+        local ok, created = pcall(StartShapeTestRay,
             FA.x, FA.y, FA.z, ex, ey, ez, 31, PlayerPedId(), 7)
-        if ok and type(handle) == "number" then
-            local okRes, _, didHit, coords, _, ent = pcall(GetShapeTestResult, handle)
-            if okRes then
+        if ok and type(created) == "number" then handle = created end
+    end
+    if handle then
+        for _ = 1, 3 do
+            local okRes, status, didHit, coords, _, ent = pcall(GetShapeTestResult, handle)
+            if okRes and status == 0 then
                 if didHit == true or didHit == 1 then hit = true end
                 if coords and type(coords.x) == "number" then
                     hx, hy, hz = coords.x, coords.y, coords.z
                 end
                 if type(ent) == "number" then entity = ent end
+                break
             end
+            H.wait(0)
         end
     end
 
@@ -40526,8 +40549,12 @@ H.controlLoop = function(veh, timeout, gen)
     if type(NetworkHasControlOfEntity) ~= "function" then return true end
     if type(NetworkRequestControlOfEntity) ~= "function" then return true end
     local start = GetGameTimer()
+    local function controlled()
+        local ok, result = pcall(NetworkHasControlOfEntity, veh)
+        return ok and (result == true or result == 1)
+    end
     pcall(NetworkRequestControlOfEntity, veh)
-    while not NetworkHasControlOfEntity(veh) do
+    while not controlled() do
         if not H.alive(gen) or GetGameTimer() - start > (timeout or C.CONTROL_MS) then
             return false
         end
@@ -40599,11 +40626,15 @@ end
 
 H.loadModel = function(hash, timeout, gen)
     if type(HasModelLoaded) ~= "function" then return true end
-    if HasModelLoaded(hash) then return true end
+    local function loaded()
+        local ok, result = pcall(HasModelLoaded, hash)
+        return ok and (result == true or result == 1)
+    end
+    if loaded() then return true end
     if type(RequestModel) ~= "function" then return false end
-    RequestModel(hash)
+    pcall(RequestModel, hash)
     local start = GetGameTimer()
-    while not HasModelLoaded(hash) do
+    while not loaded() do
         if not H.alive(gen) or GetGameTimer() - start > (timeout or 4000) then
             return false
         end
@@ -40620,11 +40651,15 @@ H.loadWeapon = function(hash, timeout, gen)
         end
         return true
     end
-    if HasWeaponAssetLoaded(hash) then return true end
+    local function loaded()
+        local ok, result = pcall(HasWeaponAssetLoaded, hash)
+        return ok and (result == true or result == 1)
+    end
+    if loaded() then return true end
     if type(RequestWeaponAsset) ~= "function" then return false end
     pcall(RequestWeaponAsset, hash, 31, 0)
     local start = GetGameTimer()
-    while not HasWeaponAssetLoaded(hash) do
+    while not loaded() do
         if not H.alive(gen) or GetGameTimer() - start > (timeout or 2500) then
             return false
         end
@@ -40693,7 +40728,7 @@ H.spawnVehicle = function(model, x, y, z, heading, fx, fy, fz, rot)
             H.toast("Spawn unavailable")
             return
         end
-        local veh = CreateVehicle(hash, x, y, z, heading or 0.0, true, true)
+        local veh = CreateVehicle(hash, x, y, z, heading or 0.0, false, false)
         if type(SetModelAsNoLongerNeeded) == "function" then
             pcall(SetModelAsNoLongerNeeded, hash)
         end
@@ -40701,6 +40736,7 @@ H.spawnVehicle = function(model, x, y, z, heading, fx, fy, fz, rot)
             H.toast("Spawn failed")
             return
         end
+        pcall(SetEntityAsMissionEntity, veh, true, true)
         if rot then
             pcall(SetEntityRotation, veh, rot.x, rot.y, rot.z, 2, true)
         else
@@ -40725,7 +40761,7 @@ H.createProp = function(model, x, y, z)
             H.toast("Spawn unavailable")
             return
         end
-        local obj = CreateObject(hash, x, y, z, true, true, true)
+        local obj = CreateObject(hash, x, y, z, false, false, false)
         if type(SetModelAsNoLongerNeeded) == "function" then
             pcall(SetModelAsNoLongerNeeded, hash)
         end
@@ -40733,6 +40769,7 @@ H.createProp = function(model, x, y, z)
             H.toast("Spawn failed")
             return
         end
+        pcall(SetEntityAsMissionEntity, obj, true, true)
         pcall(PlaceObjectOnGroundProperly, obj)
         H.toast("Object spawned")
     end)
@@ -40755,7 +40792,7 @@ H.attachProp = function(model, aim)
             return
         end
         local c = GetEntityCoords(ped)
-        local obj = CreateObject(hash, c.x, c.y, c.z, true, true, true)
+        local obj = CreateObject(hash, c.x, c.y, c.z, false, false, false)
         if type(SetModelAsNoLongerNeeded) == "function" then
             pcall(SetModelAsNoLongerNeeded, hash)
         end
@@ -40763,6 +40800,7 @@ H.attachProp = function(model, aim)
             H.toast("Spawn failed")
             return
         end
+        pcall(SetEntityAsMissionEntity, obj, true, true)
         pcall(AttachEntityToEntity, obj, ped, 0,
             0.0, 0.0, 0.30, 0.0, 0.0, 0.0,
             true, true, false, false, 2, true)
@@ -40772,8 +40810,10 @@ end
 
 H.restoreBody = function(ped)
     H.declareTeleport()
-    if FA.bodyVeh ~= 0 and DoesEntityExist(FA.bodyVeh) then
-        pcall(SetPedIntoVehicle, ped, FA.bodyVeh, FA.bodySeat or -2)
+    local seat = FA.bodySeat
+    local seatOk = type(seat) == "number" and seat >= -1
+    if FA.bodyVeh ~= 0 and DoesEntityExist(FA.bodyVeh) and seatOk then
+        pcall(SetPedIntoVehicle, ped, FA.bodyVeh, seat)
     else
         pcall(SetEntityCoordsNoOffset, ped, FA.bodyX, FA.bodyY, FA.bodyZ,
             false, false, false)
@@ -40867,15 +40907,15 @@ H.wheels = function(veh)
         if type(SetVehicleWheelsCanBreakOffWhenBlowUp) == "function" then
             pcall(SetVehicleWheelsCanBreakOffWhenBlowUp, veh, true)
         end
-    local untilAt = GetGameTimer() + 1500
-    while GetGameTimer() < untilAt and DoesEntityExist(veh) do
-        if not H.alive(gen) then return end
-        for i = 0, 7 do
-            pcall(SetVehicleTyreBurst, veh, i, true, 1000.0)
+        local untilAt = GetGameTimer() + 1500
+        while GetGameTimer() < untilAt and DoesEntityExist(veh) do
+            if not H.alive(gen) then return end
+            for i = 0, 7 do
+                pcall(SetVehicleTyreBurst, veh, i, true, 1000.0)
+            end
+            H.wait(100)
         end
-        H.wait(100)
-    end
-    H.toast("Wheels broken")
+        H.toast("Wheels broken")
     end)
 end
 
@@ -40885,17 +40925,17 @@ H.timedVehicle = function(veh, ms, apply, restore, message)
             H.toast("No vehicle control")
             return
         end
-    local untilAt = GetGameTimer() + ms
-    while GetGameTimer() < untilAt and DoesEntityExist(veh) do
-        if not H.alive(gen) then
-            if DoesEntityExist(veh) and restore then pcall(restore, veh) end
-            return
+        local untilAt = GetGameTimer() + ms
+        while GetGameTimer() < untilAt and DoesEntityExist(veh) do
+            if not H.alive(gen) then
+                if DoesEntityExist(veh) and restore then pcall(restore, veh) end
+                return
+            end
+            apply(veh)
+            H.wait(0)
         end
-        apply(veh)
-        H.wait(0)
-    end
-    if DoesEntityExist(veh) and restore then pcall(restore, veh) end
-    H.toast(message or "Done")
+        if DoesEntityExist(veh) and restore then pcall(restore, veh) end
+        H.toast(message or "Done")
     end)
 end
 
@@ -40952,14 +40992,14 @@ H.deleteVehicle = function(veh)
             return
         end
         pcall(SetEntityAsMissionEntity, veh, true, true)
-    local untilAt = GetGameTimer() + 2000
-    while GetGameTimer() < untilAt and DoesEntityExist(veh) do
-        if not H.alive(gen) then return end
-        pcall(NetworkRequestControlOfEntity, veh)
-        pcall(DeleteEntity, veh)
-        if type(DeleteVehicle) == "function" then pcall(DeleteVehicle, veh) end
-        H.wait(50)
-    end
+        local untilAt = GetGameTimer() + 2000
+        while GetGameTimer() < untilAt and DoesEntityExist(veh) do
+            if not H.alive(gen) then return end
+            pcall(NetworkRequestControlOfEntity, veh)
+            pcall(DeleteEntity, veh)
+            if type(DeleteVehicle) == "function" then pcall(DeleteVehicle, veh) end
+            H.wait(50)
+        end
         H.toast(DoesEntityExist(veh) and "Delete refused" or "Vehicle deleted")
     end)
 end
@@ -41209,12 +41249,12 @@ end
 D.run.punch_player = function()
     local ped = H.requirePlayer()
     if not ped then return end
-    H.damage(ped, 10, "WEAPON_RUN_OVER_BY_CAR", 522)
+    H.damage(ped, 99, "WEAPON_RUN_OVER_BY_CAR", 522)
     H.toast("Punch sent")
 end
 
 D.run.punch_all = function()
-    H.damageAll(10, "WEAPON_RUN_OVER_BY_CAR", 522, 300.0, H.origin())
+    H.damageAll(99, "WEAPON_RUN_OVER_BY_CAR", 522, 300.0, H.origin())
 end
 
 D.run.shoot = function()
@@ -41455,11 +41495,6 @@ FA.arm = function()
     end
 
     H.syncMenu()
-    FA.camGrace = false
-    if #policy.waveNames > 0 then
-        FA.camGrace = H.declareCameraGrace()
-    end
-    FA.nextCamGrace = O.now() + 4000
 
     if not B.spend("freecam") then
         H.emit("budget refused")
@@ -41468,6 +41503,15 @@ FA.arm = function()
     end
 
     FA.spent = true
+    FA.camGrace = false
+    if #policy.waveNames > 0 then
+        FA.camGrace = H.declareCameraGrace()
+    end
+    FA.nextCamGrace = O.now() + 4000
+    FA.nextFocus = 0
+    FA.nextCollision = 0
+    FA.nextListen = 0
+    FA.nextPick = 0
     FA.didWork = false
     FA.orbit = false
     FA.orbitAngle = 0.0
@@ -41841,7 +41885,7 @@ H.tick = function(now, dt)
     end
     if FA.mode == "script" and FA.cam ~= 0 and type(DoesCamExist) == "function" then
         local okAlive, alive = pcall(DoesCamExist, FA.cam)
-        if okAlive and alive == false then
+        if okAlive and (alive == false or alive == 0) then
             FA.stop("camera destroyed")
             return
         end
@@ -41867,8 +41911,10 @@ H.tick = function(now, dt)
         end
     end
 
+    local open = H.menuOpen()
+
     if FA.pending then
-        H.disableScriptControls()
+        if not open then H.disableScriptControls() end
         if FA.declared or now >= FA.pendingUntil then
             if not H.goLiveScript(now) then
                 H.notice("Freecam Unavailable", 3000)
@@ -41880,8 +41926,6 @@ H.tick = function(now, dt)
             return
         end
     end
-
-    local open = H.menuOpen()
 
     if not open then
         if FA.mode == "native" then
@@ -41949,7 +41993,9 @@ if type(Menu) == "table" and not Menu.__vgd_freecamRenderV3 then
     local previous = Menu.OnRender
     Menu.OnRender = function()
         if type(previous) == "function" then pcall(previous) end
-        if FA.active then pcall(H.render, O.now()) end
+        if FA.active and not (type(Menu) == "table" and Menu.Visible) then
+            pcall(H.render, O.now())
+        end
         pcall(H.renderNotice, O.now())
     end
 end
@@ -48297,9 +48343,6 @@ function UI.panic()
     S.unblockAll()
     if type(Menu.__vgdAcEventReset) == "function" then
         Menu.__vgdAcEventReset()
-    end
-    if type(Menu.__vgdSentinelReset) == "function" then
-        pcall(Menu.__vgdSentinelReset)
     end
 
     F.clearPlatform()
@@ -56409,7 +56452,7 @@ local function installLumiaFeatures()
             SetModelAsNoLongerNeeded(hash)
             return 0
         end
-        local ped = CreatePed(4, hash, x, y, z, heading or 0.0, LF.Networked(), false)
+        local ped = CreatePed(4, hash, x, y, z, heading or 0.0, false, false)
         SetModelAsNoLongerNeeded(hash)
         if not ped or ped == 0 or not DoesEntityExist(ped) then return 0 end
         SetEntityAsMissionEntity(ped, true, true)
@@ -57540,7 +57583,7 @@ local function installLumiaFeatures()
             return false
         end
         local npc = CreatePed(26, model, x, y, coords.z + 0.35,
-            heading, LF.Networked(), false)
+            heading, false, false)
         SetModelAsNoLongerNeeded(model)
         if not npc or npc == 0 or not DoesEntityExist(npc) then
             LFNotify("NPC spawn failed", LF_COLORS.red)
@@ -57701,8 +57744,9 @@ local function installLumiaFeatures()
         if not copy or copy == 0 then
             local model = GetEntityModel(ped)
             if LFLoadModel(model) then
+                local heading = GetEntityHeading(ped)
                 copy = CreatePed(4, model, coords.x, coords.y, coords.z,
-                    GetEntityHeading(ped), LF.Networked(), false)
+                    heading, false, false)
                 SetModelAsNoLongerNeeded(model)
             end
         end
@@ -59516,8 +59560,9 @@ local function installLumiaFeatures()
                 if not copy or copy == 0 then
                     local model = GetEntityModel(ped)
                     if LFLoadModel(model) then
+                        local heading = GetEntityHeading(ped)
                         copy = CreatePed(4, model, coords.x, coords.y, coords.z,
-                            GetEntityHeading(ped), false, false)
+                            heading, false, false)
                         SetModelAsNoLongerNeeded(model)
                     end
                 end
@@ -60065,1001 +60110,6 @@ local function installLumiaFeatures()
 end
 
 -- ---------------------------------------------------------------------------
--- SENTINEL / PASSIVE AWARENESS
---
--- Read-only by construction: it never writes health, position, tasks, events,
--- state bags or entities. The category observes the same state the game already
--- replicates to this client, so it adds no network surface. Detection toggles
--- are off by default; when every observer is off the scan performs zero native
--- calls beyond the scheduler itself. Menu.OnRender is chained, not replaced,
--- and __vgdSentinelActive only suppresses the library's closed-menu frame reset
--- while something is actually drawn.
--- ---------------------------------------------------------------------------
-local function installSentinel()
-    if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then return false end
-    if Menu.__vgdSentinelInstalled then return true end
-
-    local SN = {
-        aim = false,
-        lock = false,
-        projectile = false,
-        damage = false,
-        feed = false,
-        hud = true,
-        markers = true,
-        aimRange = 300.0,
-        projectileRange = 120.0,
-        threats = {},
-        projectiles = {},
-        feedRows = {},
-        events = {},
-        rows = {},
-        projectileTypes = {},
-        lastPed = nil,
-        lastHealth = nil,
-        lastVehicle = nil,
-        lastVehicleHealth = nil,
-        lastDamage = nil,
-        lastVehicleDamage = nil,
-        active = false,
-    }
-    Menu.__vgdSentinel = SN
-    Menu.__vgdSentinelActive = false
-
-    local COL = {
-        red = { 1.00, 0.26, 0.26 },
-        orange = { 1.00, 0.62, 0.18 },
-        yellow = { 1.00, 0.84, 0.30 },
-        cyan = { 0.28, 0.86, 1.00 },
-        grey = { 0.62, 0.66, 0.72 },
-        white = { 0.96, 0.97, 0.98 },
-    }
-
-    local function finite(value)
-        return type(value) == "number"
-            and value == value and value > -1.0e9 and value < 1.0e9
-    end
-
-    local function copyCoords(coords)
-        if not coords then return nil end
-        local x, y, z = coords.x, coords.y, coords.z
-        if not finite(x) or not finite(y) or not finite(z) then return nil end
-        return { x = x, y = y, z = z }
-    end
-
-    local function coordsOf(entity)
-        if type(entity) ~= "number" or entity == 0 then return nil end
-        if type(GetEntityCoords) ~= "function" then return nil end
-        local ok, coords = pcall(GetEntityCoords, entity, true)
-        if not ok then return nil end
-        return copyCoords(coords)
-    end
-
-    local function distance(a, b)
-        local dx, dy, dz = a.x - b.x, a.y - b.y, a.z - b.z
-        return math.sqrt(dx * dx + dy * dy + dz * dz)
-    end
-
-    local function playerName(player)
-        if type(GetPlayerName) == "function" then
-            local ok, name = pcall(GetPlayerName, player)
-            if ok and type(name) == "string" and name ~= "" then return name end
-        end
-        return "player_" .. tostring(player)
-    end
-
-    local function playerServerId(player)
-        if type(GetPlayerServerId) == "function" then
-            local ok, id = pcall(GetPlayerServerId, player)
-            if ok and type(id) == "number" then return id end
-        end
-        return 0
-    end
-
-    local function hashOf(name)
-        if type(GetHashKey) ~= "function" then return 0 end
-        local ok, hash = pcall(GetHashKey, name)
-        if ok and type(hash) == "number" and hash ~= 0 then return hash end
-        return 0
-    end
-
-    local weaponLabels = {}
-    local function addWeaponLabel(name, label)
-        local hash = hashOf(name)
-        if hash ~= 0 then weaponLabels[hash] = label end
-    end
-    addWeaponLabel("WEAPON_PISTOL", "PISTOL")
-    addWeaponLabel("WEAPON_PISTOL50", "PISTOL .50")
-    addWeaponLabel("WEAPON_APPISTOL", "AP PISTOL")
-    addWeaponLabel("WEAPON_MICROSMG", "MICRO SMG")
-    addWeaponLabel("WEAPON_SMG", "SMG")
-    addWeaponLabel("WEAPON_ASSAULTSMG", "ASSAULT SMG")
-    addWeaponLabel("WEAPON_CARBINERIFLE", "CARBINE")
-    addWeaponLabel("WEAPON_ASSAULTRIFLE", "ASSAULT RIFLE")
-    addWeaponLabel("WEAPON_SPECIALCARBINE", "SPECIAL CARBINE")
-    addWeaponLabel("WEAPON_PUMPSHOTGUN", "PUMP SHOTGUN")
-    addWeaponLabel("WEAPON_ASSAULTSHOTGUN", "ASSAULT SHOTGUN")
-    addWeaponLabel("WEAPON_SNIPERRIFLE", "SNIPER")
-    addWeaponLabel("WEAPON_HEAVYSNIPER", "HEAVY SNIPER")
-    addWeaponLabel("WEAPON_MARKSMANRIFLE", "MARKSMAN")
-    addWeaponLabel("WEAPON_MG", "MG")
-    addWeaponLabel("WEAPON_COMBATMG", "COMBAT MG")
-    addWeaponLabel("WEAPON_RPG", "RPG")
-    addWeaponLabel("WEAPON_GRENADE", "GRENADE")
-    addWeaponLabel("WEAPON_STICKYBOMB", "STICKY")
-    addWeaponLabel("WEAPON_PIPEBOMB", "PIPE BOMB")
-    addWeaponLabel("WEAPON_PROXMINE", "PROX MINE")
-    addWeaponLabel("WEAPON_MOLOTOV", "MOLOTOV")
-    addWeaponLabel("WEAPON_HOMINGLAUNCHER", "HOMING")
-    addWeaponLabel("WEAPON_GRENADELAUNCHER", "GRENADE LAUNCHER")
-
-    local function weaponLabel(hash)
-        if type(hash) == "number" and weaponLabels[hash] then
-            return weaponLabels[hash]
-        end
-        if type(hash) == "number" and hash ~= 0
-            and type(GetWeaponDamageType) == "function" then
-            local ok, damageType = pcall(GetWeaponDamageType, hash)
-            if ok and type(damageType) == "number" then
-                return "TYPE " .. tostring(damageType)
-            end
-        end
-        return "WEAPON"
-    end
-
-    local BONE_LABEL = {
-        [31086] = "HEAD",
-        [39317] = "NECK",
-        [24818] = "CHEST",
-        [11816] = "PELVIS",
-    }
-
-    local function boneLabel(bone)
-        if type(bone) ~= "number" or bone == 0 then return nil end
-        return BONE_LABEL[bone] or ("BONE " .. tostring(bone))
-    end
-
-    local projectileTypes = {
-        { label = "RPG", hash = "WEAPON_RPG" },
-        { label = "GRENADE", hash = "WEAPON_GRENADE" },
-        { label = "STICKY", hash = "WEAPON_STICKYBOMB" },
-        { label = "PIPE", hash = "WEAPON_PIPEBOMB" },
-        { label = "PROX", hash = "WEAPON_PROXMINE" },
-        { label = "MOLOTOV", hash = "WEAPON_MOLOTOV" },
-        { label = "HOMING", hash = "WEAPON_HOMINGLAUNCHER" },
-        { label = "GRENADE LAUNCHER", hash = "WEAPON_GRENADELAUNCHER" },
-    }
-    for i = 1, #projectileTypes do
-        local entry = projectileTypes[i]
-        local hash = hashOf(entry.hash)
-        if hash ~= 0 then
-            SN.projectileTypes[#SN.projectileTypes + 1] = {
-                label = entry.label,
-                hash = hash,
-            }
-        end
-    end
-
-    local function resolveTargetLabel(target, pedToPlayer)
-        if type(target) ~= "number" or target == 0 then return nil end
-        if type(GetEntityType) ~= "function" then return nil end
-        local ok, entityType = pcall(GetEntityType, target)
-        if not ok then return nil end
-        if entityType == 1 then
-            local player = pedToPlayer[target]
-            if player then return playerName(player) end
-            return "PED"
-        elseif entityType == 2 then
-            local driver = 0
-            if type(GetPedInVehicleSeat) == "function" then
-                local okDriver, ped = pcall(GetPedInVehicleSeat, target, -1)
-                if okDriver and type(ped) == "number" and ped ~= 0 then
-                    driver = ped
-                end
-            end
-            local player = driver ~= 0 and pedToPlayer[driver] or nil
-            if player then return "VEH:" .. playerName(player) end
-            return "VEHICLE"
-        elseif entityType == 3 then
-            return "OBJECT"
-        end
-        return nil
-    end
-
-    local function scanAim(now)
-        local ped = PlayerPedId()
-        if type(ped) ~= "number" or ped == 0 then
-            SN.threats = {}
-            SN.feedRows = {}
-            return
-        end
-        local myCoords = coordsOf(ped)
-        if not myCoords then
-            SN.threats = {}
-            SN.feedRows = {}
-            return
-        end
-
-        local myVehicle = 0
-        if type(GetVehiclePedIsIn) == "function" then
-            local ok, vehicle = pcall(GetVehiclePedIsIn, ped, false)
-            if ok and type(vehicle) == "number" and vehicle ~= 0 then
-                myVehicle = vehicle
-            end
-        end
-
-        local okPlayers, players = pcall(GetActivePlayers)
-        if not okPlayers or type(players) ~= "table" then players = {} end
-
-        local pedToPlayer = {}
-        for i = 1, #players do
-            local player = players[i]
-            local playerPed = GetPlayerPed(player)
-            if type(playerPed) == "number" and playerPed ~= 0 then
-                pedToPlayer[playerPed] = player
-            end
-        end
-
-        local localPlayer = PlayerId()
-        local threats = {}
-        local feed = {}
-
-        for i = 1, #players do
-            local player = players[i]
-            if player ~= localPlayer then
-                local otherPed = GetPlayerPed(player)
-                if type(otherPed) == "number" and otherPed ~= 0
-                    and DoesEntityExist(otherPed)
-                    and not IsPedDeadOrDying(otherPed, true) then
-                    local otherCoords = coordsOf(otherPed)
-                    if otherCoords then
-                        local dist = distance(myCoords, otherCoords)
-                        if dist <= SN.aimRange then
-                            local free = false
-                            local locked = false
-
-                            if type(IsPlayerFreeAimingAtEntity) == "function" then
-                                local ok, aiming = pcall(IsPlayerFreeAimingAtEntity, player, ped)
-                                if ok and aiming then free = true end
-                                if not free and myVehicle ~= 0 then
-                                    local okVehicle, aimingVehicle =
-                                        pcall(IsPlayerFreeAimingAtEntity, player, myVehicle)
-                                    if okVehicle and aimingVehicle then free = true end
-                                end
-                            end
-                            if not free and type(GetEntityPlayerIsFreeAimingAt) == "function" then
-                                local ok, found, target = pcall(GetEntityPlayerIsFreeAimingAt, player)
-                                if ok and found
-                                    and (target == ped or (myVehicle ~= 0 and target == myVehicle)) then
-                                    free = true
-                                end
-                            end
-
-                            if type(IsPlayerTargettingEntity) == "function" then
-                                local ok, targeting = pcall(IsPlayerTargettingEntity, player, ped)
-                                if ok and targeting then locked = true end
-                                if not locked and myVehicle ~= 0 then
-                                    local okVehicle, targetingVehicle =
-                                        pcall(IsPlayerTargettingEntity, player, myVehicle)
-                                    if okVehicle and targetingVehicle then locked = true end
-                                end
-                            end
-                            if not locked and type(GetPlayerTargetEntity) == "function" then
-                                local ok, found, target = pcall(GetPlayerTargetEntity, player)
-                                if ok and found
-                                    and (target == ped or (myVehicle ~= 0 and target == myVehicle)) then
-                                    locked = true
-                                end
-                            end
-
-                            if free or locked then
-                                local weapon = 0
-                                if type(GetSelectedPedWeapon) == "function" then
-                                    local ok, selected = pcall(GetSelectedPedWeapon, otherPed)
-                                    if ok and type(selected) == "number" then weapon = selected end
-                                end
-                                threats[#threats + 1] = {
-                                    player = player,
-                                    ped = otherPed,
-                                    name = playerName(player),
-                                    sid = playerServerId(player),
-                                    coords = otherCoords,
-                                    dist = dist,
-                                    free = free,
-                                    locked = locked,
-                                    weapon = weaponLabel(weapon),
-                                    seen = now,
-                                }
-                            end
-                        end
-
-                        if SN.feed then
-                            local target = 0
-                            if type(GetEntityPlayerIsFreeAimingAt) == "function" then
-                                local ok, found, aimed = pcall(GetEntityPlayerIsFreeAimingAt, player)
-                                if ok and found and type(aimed) == "number" and aimed ~= 0 then
-                                    target = aimed
-                                end
-                            end
-                            if target == 0 and type(GetPlayerTargetEntity) == "function" then
-                                local ok, found, aimed = pcall(GetPlayerTargetEntity, player)
-                                if ok and found and type(aimed) == "number" and aimed ~= 0 then
-                                    target = aimed
-                                end
-                            end
-                            if target ~= 0 then
-                                local label = resolveTargetLabel(target, pedToPlayer)
-                                if label then
-                                    feed[#feed + 1] = {
-                                        player = player,
-                                        from = playerName(player),
-                                        to = label,
-                                        dist = dist,
-                                        seen = now,
-                                    }
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
-
-        table.sort(threats, function(a, b) return a.dist < b.dist end)
-        SN.threats = threats
-        SN.feedRows = feed
-    end
-
-    local function scanProjectiles(now)
-        local canRead = type(GetProjectileNearPed) == "function"
-            or type(GetCoordsOfProjectileTypeWithinDistance) == "function"
-        if not canRead or #SN.projectileTypes == 0 then
-            SN.projectiles = {}
-            return
-        end
-
-        local ped = PlayerPedId()
-        local myCoords = coordsOf(ped)
-        if not myCoords then
-            SN.projectiles = {}
-            return
-        end
-
-        local list = {}
-        local seen = {}
-
-        for i = 1, #SN.projectileTypes do
-            local projectileType = SN.projectileTypes[i]
-            local found = false
-            local coords = nil
-            local projectile = 0
-
-            if type(GetProjectileNearPed) == "function" then
-                local ok, hit, outCoords, outProjectile = pcall(
-                    GetProjectileNearPed, ped, projectileType.hash,
-                    SN.projectileRange, false)
-                if ok then
-                    found = hit == true or hit == 1
-                    coords = outCoords
-                    if type(outProjectile) == "number" then projectile = outProjectile end
-                end
-            elseif type(GetCoordsOfProjectileTypeWithinDistance) == "function" then
-                local ok, hit, outCoords = pcall(
-                    GetCoordsOfProjectileTypeWithinDistance, ped, projectileType.hash,
-                    SN.projectileRange, false)
-                if ok then
-                    found = hit == true or hit == 1
-                    coords = outCoords
-                end
-            end
-
-            local point = copyCoords(coords)
-            if found and point then
-                local key
-                if projectile ~= 0 then
-                    key = "e" .. tostring(projectile)
-                else
-                    key = string.format("c%.1f:%.1f:%.1f", point.x, point.y, point.z)
-                end
-                if not seen[key] then
-                    seen[key] = true
-                    local dist = distance(myCoords, point)
-                    local incoming = false
-
-                    if projectile ~= 0 and type(GetEntityVelocity) == "function" then
-                        local okVelocity, velocity = pcall(GetEntityVelocity, projectile)
-                        if okVelocity and velocity
-                            and finite(velocity.x) and finite(velocity.y) and finite(velocity.z) then
-                            local dx = myCoords.x - point.x
-                            local dy = myCoords.y - point.y
-                            local dz = myCoords.z - point.z
-                            local length = math.sqrt(dx * dx + dy * dy + dz * dz)
-                            if length > 0.1 then
-                                local dot = (velocity.x * dx + velocity.y * dy + velocity.z * dz) / length
-                                incoming = dot > 2.0
-                            end
-                        end
-                    end
-
-                    list[#list + 1] = {
-                        label = projectileType.label,
-                        coords = point,
-                        dist = dist,
-                        projectile = projectile,
-                        incoming = incoming,
-                        seen = now,
-                    }
-                end
-            end
-        end
-
-        table.sort(list, function(a, b) return a.dist < b.dist end)
-        SN.projectiles = list
-    end
-
-    local function findDamageSource(entity)
-        if type(HasEntityBeenDamagedByEntity) ~= "function" then return nil end
-        local okPlayers, players = pcall(GetActivePlayers)
-        if not okPlayers or type(players) ~= "table" then return nil end
-
-        local targetCoords = coordsOf(entity)
-        local localPlayer = PlayerId()
-        local best = nil
-        local bestScore = 1.0e9
-
-        for i = 1, #players do
-            local player = players[i]
-            if player ~= localPlayer then
-                local ped = GetPlayerPed(player)
-                if type(ped) == "number" and ped ~= 0 and DoesEntityExist(ped) then
-                    local hit = false
-                    local ok, damaged = pcall(HasEntityBeenDamagedByEntity, entity, ped, true)
-                    if ok and damaged then hit = true end
-
-                    if not hit and type(GetVehiclePedIsIn) == "function" then
-                        local okVehicle, vehicle = pcall(GetVehiclePedIsIn, ped, false)
-                        if okVehicle and type(vehicle) == "number" and vehicle ~= 0 then
-                            local okDamaged, damagedVehicle =
-                                pcall(HasEntityBeenDamagedByEntity, entity, vehicle, true)
-                            if okDamaged and damagedVehicle then hit = true end
-                        end
-                    end
-
-                    if hit then
-                        local pedCoords = coordsOf(ped)
-                        local dist = 9999.0
-                        if targetCoords and pedCoords then
-                            dist = distance(targetCoords, pedCoords)
-                        end
-                        local shooting = false
-                        if type(IsPedShooting) == "function" then
-                            local okShooting, value = pcall(IsPedShooting, ped)
-                            shooting = okShooting and value == true
-                        end
-                        local score = dist - (shooting and 100.0 or 0.0)
-                        if score < bestScore then
-                            local weapon = 0
-                            if type(GetSelectedPedWeapon) == "function" then
-                                local okWeapon, selected = pcall(GetSelectedPedWeapon, ped)
-                                if okWeapon and type(selected) == "number" then weapon = selected end
-                            end
-                            bestScore = score
-                            best = {
-                                player = player,
-                                ped = ped,
-                                name = playerName(player),
-                                sid = playerServerId(player),
-                                coords = pedCoords,
-                                dist = dist,
-                                weapon = weapon,
-                            }
-                        end
-                    end
-                end
-            end
-        end
-
-        return best
-    end
-
-    local function recordEvent(event)
-        table.insert(SN.events, 1, event)
-        while #SN.events > 8 do table.remove(SN.events) end
-    end
-
-    local function scanDamage(now)
-        local ped = PlayerPedId()
-        if type(ped) ~= "number" or ped == 0 then return end
-
-        if SN.lastPed ~= ped then
-            SN.lastPed = ped
-            SN.lastHealth = nil
-            SN.lastVehicle = nil
-            SN.lastVehicleHealth = nil
-        end
-
-        local health = nil
-        if type(GetEntityHealth) == "function" then
-            local ok, value = pcall(GetEntityHealth, ped)
-            if ok and finite(value) then health = value end
-        end
-
-        if health then
-            if SN.lastHealth == nil then
-                SN.lastHealth = health
-            elseif health < SN.lastHealth - 1.0 then
-                local loss = SN.lastHealth - health
-                local source = findDamageSource(ped)
-                local bone = nil
-                if type(GetPedLastDamageBone) == "function" then
-                    local ok, found, value = pcall(GetPedLastDamageBone, ped)
-                    if ok and found then bone = value end
-                end
-                local event = {
-                    kind = "damage",
-                    name = source and source.name or "UNKNOWN",
-                    sid = source and source.sid or 0,
-                    dist = source and source.dist or 0.0,
-                    loss = math.floor(loss + 0.5),
-                    weapon = source and weaponLabel(source.weapon) or "UNKNOWN",
-                    bone = boneLabel(bone),
-                    at = now,
-                }
-                SN.lastDamage = event
-                recordEvent(event)
-            end
-            if health > SN.lastHealth + 20.0 then SN.lastHealth = health end
-            SN.lastHealth = health
-        end
-
-        local vehicle = 0
-        if type(GetVehiclePedIsIn) == "function" then
-            local ok, value = pcall(GetVehiclePedIsIn, ped, false)
-            if ok and type(value) == "number" and value ~= 0 then vehicle = value end
-        end
-
-        if vehicle ~= 0 and DoesEntityExist(vehicle) then
-            if SN.lastVehicle ~= vehicle then
-                SN.lastVehicle = vehicle
-                SN.lastVehicleHealth = nil
-            end
-            local bodyHealth = nil
-            if type(GetVehicleBodyHealth) == "function" then
-                local ok, value = pcall(GetVehicleBodyHealth, vehicle)
-                if ok and finite(value) then bodyHealth = value end
-            end
-            if bodyHealth then
-                if SN.lastVehicleHealth == nil then
-                    SN.lastVehicleHealth = bodyHealth
-                elseif bodyHealth < SN.lastVehicleHealth - 2.0 then
-                    local loss = SN.lastVehicleHealth - bodyHealth
-                    local source = findDamageSource(vehicle)
-                    local event = {
-                        kind = "vehicle",
-                        name = source and source.name or "UNKNOWN",
-                        sid = source and source.sid or 0,
-                        dist = source and source.dist or 0.0,
-                        loss = math.floor(loss + 0.5),
-                        weapon = source and weaponLabel(source.weapon) or "UNKNOWN",
-                        bone = nil,
-                        at = now,
-                    }
-                    SN.lastVehicleDamage = event
-                    recordEvent(event)
-                end
-                SN.lastVehicleHealth = bodyHealth
-            end
-        else
-            SN.lastVehicle = nil
-            SN.lastVehicleHealth = nil
-        end
-    end
-
-    local function updateActive(now)
-        local active = false
-        if SN.hud or SN.markers then
-            if (SN.aim or SN.lock) and #SN.threats > 0 then active = true end
-            if SN.projectile and #SN.projectiles > 0 then active = true end
-            if SN.damage and SN.lastDamage and (now - SN.lastDamage.at) < 10000 then active = true end
-            if SN.feed and #SN.feedRows > 0 then active = true end
-        end
-        SN.active = active
-        Menu.__vgdSentinelActive = active
-    end
-
-    local function scan(now)
-        if SN.aim or SN.lock or SN.feed then
-            scanAim(now)
-        else
-            SN.threats = {}
-            SN.feedRows = {}
-        end
-        if SN.projectile then
-            scanProjectiles(now)
-        else
-            SN.projectiles = {}
-        end
-        if SN.damage then
-            scanDamage(now)
-        else
-            SN.lastPed = nil
-            SN.lastHealth = nil
-            SN.lastVehicle = nil
-            SN.lastVehicleHealth = nil
-        end
-        updateActive(now)
-    end
-
-    local function screenSize()
-        local width, height = 1920, 1080
-        if type(Susano) == "table" then
-            if type(Susano.GetScreenWidth) == "function" then
-                local ok, value = pcall(Susano.GetScreenWidth)
-                if ok and finite(value) and value > 0 then width = value end
-            end
-            if type(Susano.GetScreenHeight) == "function" then
-                local ok, value = pcall(Susano.GetScreenHeight)
-                if ok and finite(value) and value > 0 then height = value end
-            end
-        end
-        return width, height
-    end
-
-    local function project(x, y, z)
-        if type(Susano) == "table" and type(Susano.WorldToScreen) == "function" then
-            local ok, screenX, screenY = pcall(Susano.WorldToScreen, x, y, z)
-            if ok and finite(screenX) and finite(screenY) then
-                return true, screenX, screenY
-            end
-        end
-        if type(GetScreenCoordFromWorldCoord) == "function" then
-            local ok, onScreen, screenX, screenY =
-                pcall(GetScreenCoordFromWorldCoord, x, y, z)
-            if ok and onScreen and finite(screenX) and finite(screenY) then
-                local width, height = screenSize()
-                if screenX >= 0.0 and screenX <= 1.0
-                    and screenY >= 0.0 and screenY <= 1.0 then
-                    return true, screenX * width, screenY * height
-                end
-            end
-        end
-        return false, 0, 0
-    end
-
-    local function drawRect(x, y, width, height, r, g, b, a)
-        if type(Susano) == "table" and type(Susano.DrawRectFilled) == "function" then
-            local ok = pcall(Susano.DrawRectFilled, x, y, width, height, r, g, b, a, 3.0)
-            if ok then return end
-        end
-        if type(Menu.DrawRect) == "function" then
-            pcall(Menu.DrawRect, x, y, width, height, r, g, b, a)
-        end
-    end
-
-    local function drawText(x, y, text, size, r, g, b, a)
-        if type(Susano) == "table" and type(Susano.DrawText) == "function" then
-            local ok = pcall(Susano.DrawText, x, y, tostring(text), size, r, g, b, a)
-            if ok then return end
-        end
-        if type(Menu.DrawText) == "function" then
-            pcall(Menu.DrawText, x, y, tostring(text), size, r, g, b, a)
-        end
-    end
-
-    local function drawLine(x1, y1, x2, y2, r, g, b, a)
-        if type(Susano) == "table" and type(Susano.DrawLine) == "function" then
-            pcall(Susano.DrawLine, x1, y1, x2, y2, r, g, b, a, 1.0)
-        end
-    end
-
-    local function clip(text, length)
-        text = tostring(text or "")
-        if #text > length then return text:sub(1, length - 1) .. "~" end
-        return text
-    end
-
-    local function drawPanel(rows)
-        local width = 380
-        local height = 38 + #rows * 20
-        local screenWidth = screenSize()
-        local x = screenWidth - width - 24
-        if x < 8 then x = 8 end
-        local y = 110
-        drawRect(x, y, width, height, 0.02, 0.03, 0.045, 0.82)
-        drawRect(x, y, 3, height, 0.85, 0.20, 0.22, 0.95)
-        drawText(x + 14, y + 9, "SENTINEL", 15, 0.92, 0.97, 1.00, 1.00)
-        drawText(x + width - 28, y + 10, tostring(#rows), 12, 0.70, 0.74, 0.80, 0.90)
-        for i = 1, #rows do
-            local row = rows[i]
-            local rowY = y + 34 + (i - 1) * 20
-            drawRect(x + 14, rowY + 7, 6, 6, row.color[1], row.color[2], row.color[3], 1.0)
-            drawText(x + 26, rowY, row.tag, 12, row.color[1], row.color[2], row.color[3], 1.0)
-            drawText(x + 78, rowY, row.text, 12, 0.88, 0.91, 0.95, 0.95)
-        end
-    end
-
-    local function drawMarkers(now)
-        if SN.aim or SN.lock then
-            for i = 1, #SN.threats do
-                local threat = SN.threats[i]
-                if now - threat.seen <= 1000 then
-                    local ok, screenX, screenY = project(
-                        threat.coords.x, threat.coords.y, threat.coords.z + 1.0)
-                    if ok then
-                        local color = threat.free and COL.red or COL.orange
-                        local size = 10
-                        drawLine(screenX, screenY - size, screenX + size, screenY,
-                            color[1], color[2], color[3], 1.0)
-                        drawLine(screenX + size, screenY, screenX, screenY + size,
-                            color[1], color[2], color[3], 1.0)
-                        drawLine(screenX, screenY + size, screenX - size, screenY,
-                            color[1], color[2], color[3], 1.0)
-                        drawLine(screenX - size, screenY, screenX, screenY - size,
-                            color[1], color[2], color[3], 1.0)
-                        local tag = threat.free and (threat.locked and "AIM+LOCK" or "AIM") or "LOCK"
-                        drawText(screenX + 14, screenY - 8,
-                            tag .. " " .. clip(threat.name, 18) .. " " .. math.floor(threat.dist + 0.5) .. "m",
-                            12, color[1], color[2], color[3], 1.0)
-                    end
-                end
-            end
-        end
-
-        if SN.projectile then
-            for i = 1, #SN.projectiles do
-                local projectile = SN.projectiles[i]
-                if now - projectile.seen <= 1000 then
-                    local ok, screenX, screenY = project(
-                        projectile.coords.x, projectile.coords.y, projectile.coords.z + 0.5)
-                    if ok then
-                        local color = projectile.incoming and COL.orange or COL.grey
-                        local size = 9
-                        drawLine(screenX - size, screenY - size, screenX + size, screenY + size,
-                            color[1], color[2], color[3], 1.0)
-                        drawLine(screenX + size, screenY - size, screenX - size, screenY + size,
-                            color[1], color[2], color[3], 1.0)
-                        drawText(screenX + 14, screenY - 8,
-                            projectile.label .. " " .. math.floor(projectile.dist + 0.5) .. "m",
-                            12, color[1], color[2], color[3], 1.0)
-                    end
-                end
-            end
-        end
-    end
-
-    local function renderHud()
-        if Menu.Visible or (Menu.UiAnim and Menu.UiAnim > 0.0001) then return end
-        local now = O.now()
-        local rows = {}
-
-        if (SN.aim or SN.lock) and #rows < 8 then
-            for i = 1, #SN.threats do
-                if #rows >= 8 then break end
-                local threat = SN.threats[i]
-                if now - threat.seen <= 1000 then
-                    local tag = threat.free and (threat.locked and "AIM+LOCK" or "AIM") or "LOCK"
-                    rows[#rows + 1] = {
-                        tag = tag,
-                        text = clip(threat.name, 20) .. "  " .. math.floor(threat.dist + 0.5) .. "m  " .. threat.weapon,
-                        color = threat.free and COL.red or COL.orange,
-                    }
-                end
-            end
-        end
-
-        if SN.projectile and #rows < 8 then
-            for i = 1, #SN.projectiles do
-                if #rows >= 8 then break end
-                local projectile = SN.projectiles[i]
-                if now - projectile.seen <= 1000 then
-                    rows[#rows + 1] = {
-                        tag = projectile.incoming and "IN" or "PRJ",
-                        text = projectile.label .. "  " .. math.floor(projectile.dist + 0.5) .. "m",
-                        color = projectile.incoming and COL.orange or COL.grey,
-                    }
-                end
-            end
-        end
-
-        if SN.damage and #rows < 8 then
-            for i = 1, #SN.events do
-                if #rows >= 8 then break end
-                local event = SN.events[i]
-                if now - event.at <= 10000 then
-                    local detail = event.weapon
-                    if event.bone then detail = detail .. " " .. event.bone end
-                    rows[#rows + 1] = {
-                        tag = event.kind == "vehicle" and "VEH" or "HIT",
-                        text = clip(event.name, 16) .. "  -" .. tostring(event.loss) .. "  " .. detail,
-                        color = COL.yellow,
-                    }
-                end
-            end
-        end
-
-        if SN.feed and #rows < 8 then
-            for i = 1, #SN.feedRows do
-                if #rows >= 8 then break end
-                local feed = SN.feedRows[i]
-                if now - feed.seen <= 1000 then
-                    rows[#rows + 1] = {
-                        tag = "SEES",
-                        text = clip(feed.from, 14) .. " -> " .. clip(feed.to, 18),
-                        color = COL.cyan,
-                    }
-                end
-            end
-        end
-
-        if SN.hud and #rows > 0 then drawPanel(rows) end
-        if SN.markers then drawMarkers(now) end
-    end
-
-    local function getGameTimerValue()
-        if type(GetGameTimer) == "function" then
-            local ok, value = pcall(GetGameTimer)
-            if ok and finite(value) then return value end
-        end
-        return 0
-    end
-
-    local awarenessTab = { name = "Awareness", items = {} }
-    local intelTab = { name = "Intel", items = {} }
-
-    local function addRow(tab, row)
-        tab.items[#tab.items + 1] = row
-        return row
-    end
-
-    local function addSeparator(tab, label)
-        return addRow(tab, { name = "", isSeparator = true, separatorText = label })
-    end
-
-    local function addToggle(tab, key, label, initial)
-        local row = { name = label, type = "toggle", value = initial and true or false }
-        row.onClick = function(value)
-            SN[key] = value == true
-            if not SN[key] then
-                if key == "aim" or key == "lock" then SN.threats = {} end
-                if key == "projectile" then SN.projectiles = {} end
-                if key == "feed" then SN.feedRows = {} end
-                if key == "damage" then
-                    SN.lastPed = nil
-                    SN.lastHealth = nil
-                    SN.lastVehicle = nil
-                    SN.lastVehicleHealth = nil
-                end
-            end
-            updateActive(getGameTimerValue())
-            return SN[key]
-        end
-        SN.rows[key] = row
-        return addRow(tab, row)
-    end
-
-    local function addSlider(tab, key, label, initial, minimum, maximum, step)
-        local row = {
-            name = label,
-            type = "slider",
-            value = initial,
-            min = minimum,
-            max = maximum,
-            step = step,
-        }
-        row.onClick = function(value)
-            local numeric = tonumber(value) or initial
-            if numeric < minimum then numeric = minimum end
-            if numeric > maximum then numeric = maximum end
-            SN[key] = numeric
-            row.value = numeric
-        end
-        return addRow(tab, row)
-    end
-
-    local function addAction(tab, label, handler)
-        return addRow(tab, { name = label, type = "action", onClick = handler })
-    end
-
-    addSeparator(awarenessTab, "Threat awareness")
-    addToggle(awarenessTab, "aim", "Aim Warning", false)
-    addToggle(awarenessTab, "lock", "Lock-On Warning", false)
-    addToggle(awarenessTab, "projectile", "Projectile Warning", false)
-    addSeparator(awarenessTab, "Ranges")
-    addSlider(awarenessTab, "aimRange", "Aim Range", 300.0, 50.0, 1000.0, 10.0)
-    addSlider(awarenessTab, "projectileRange", "Projectile Range", 120.0, 10.0, 300.0, 5.0)
-    addSeparator(awarenessTab, "Overlay")
-    addToggle(awarenessTab, "hud", "HUD Panel", true)
-    addToggle(awarenessTab, "markers", "World Markers", true)
-
-    addSeparator(intelTab, "Damage intelligence")
-    addToggle(intelTab, "damage", "Damage Intel", false)
-    addToggle(intelTab, "feed", "Target Feed", false)
-    local function resetSentinel()
-        local features = { "aim", "lock", "projectile", "damage", "feed" }
-        for i = 1, #features do
-            local key = features[i]
-            SN[key] = false
-            if SN.rows[key] then SN.rows[key].value = false end
-        end
-        SN.threats = {}
-        SN.projectiles = {}
-        SN.feedRows = {}
-        SN.events = {}
-        SN.lastDamage = nil
-        SN.lastVehicleDamage = nil
-        SN.lastPed = nil
-        SN.lastHealth = nil
-        SN.lastVehicle = nil
-        SN.lastVehicleHealth = nil
-        updateActive(getGameTimerValue())
-    end
-    Menu.__vgdSentinelReset = resetSentinel
-
-    addSeparator(intelTab, "Maintenance")
-    addAction(intelTab, "Clear Intel", function()
-        SN.events = {}
-        SN.lastDamage = nil
-        SN.lastVehicleDamage = nil
-        updateActive(getGameTimerValue())
-        O.log("sentinel: intel cleared")
-    end)
-    addAction(intelTab, "Reset Sentinel", function()
-        resetSentinel()
-        O.log("sentinel: reset")
-    end)
-    addAction(intelTab, "Probe Natives", function()
-        O.log("sentinel natives aim=%s lock=%s proj=%s proj2=%s dmg=%s bone=%s",
-            tostring(type(IsPlayerFreeAimingAtEntity) == "function"),
-            tostring(type(IsPlayerTargettingEntity) == "function"),
-            tostring(type(GetProjectileNearPed) == "function"),
-            tostring(type(GetCoordsOfProjectileTypeWithinDistance) == "function"),
-            tostring(type(HasEntityBeenDamagedByEntity) == "function"),
-            tostring(type(GetPedLastDamageBone) == "function"))
-    end)
-
-    addCategory({
-        name = "Sentinel",
-        hasTabs = true,
-        tabs = { awarenessTab, intelTab },
-    })
-
-    local previousRender = Menu.OnRender
-    Menu.OnRender = function()
-        if type(previousRender) == "function" then
-            local ok, err = pcall(previousRender)
-            if not ok then O.log("sentinel previous render: %s", tostring(err)) end
-        end
-        if Menu.__vgdSentinelActive then
-            local ok, err = pcall(renderHud)
-            if not ok then O.log("sentinel render: %s", tostring(err)) end
-        end
-    end
-
-    O.every("sentinel_scan", 180, scan, 0)
-    Menu.__vgdSentinelScan = scan
-    Menu.__vgdSentinelInstalled = true
-    Menu.__vgdSentinelStatus = function()
-        return {
-            active = SN.active,
-            threats = #SN.threats,
-            projectiles = #SN.projectiles,
-            events = #SN.events,
-            natives = {
-                aim = type(IsPlayerFreeAimingAtEntity) == "function",
-                lock = type(IsPlayerTargettingEntity) == "function",
-                projectile = type(GetProjectileNearPed) == "function",
-                projectileFallback = type(GetCoordsOfProjectileTypeWithinDistance) == "function",
-                damage = type(HasEntityBeenDamagedByEntity) == "function",
-                bone = type(GetPedLastDamageBone) == "function",
-            },
-        }
-    end
-
-    O.log("sentinel installed")
-    return true
-end
-
--- ---------------------------------------------------------------------------
 -- MAIN MENU ORDER AND LABELS
 --
 -- The reference names are display labels only: every feature lookup keeps its
@@ -61076,7 +60126,6 @@ local MAIN_CATEGORY_ORDER = {
     "Online",   -- Online
     "Vehicle",  -- Vehicle
     "Combat",   -- Weapon
-    "Sentinel", -- Passive awareness
     "Exploit",  -- Destroyer
     "Visual",   -- Misc
     "Settings", -- Settings
@@ -61329,7 +60378,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-05-r149"
+local MENU_REV = "2026-12-06-r150"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -62167,7 +61216,6 @@ local function build()
     installVehicleSpoof()
     installRampFix()
     installLumiaFeatures()
-    installSentinel()
     Menu.__vgdInstallSearch()
     reorderMainCategories()
     reorderPlayerTabs()
