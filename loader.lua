@@ -1155,55 +1155,63 @@ function Menu.__vgdDrawTabSelection(x, y, width, itemHeight, pad, heightInset, r
         end
     end
 
-    -- The selected tab is a light source, not a bordered rectangle. Five
+    -- The selected tab is a light source, not a bordered rectangle. Four
     -- expanding shells build a soft outer halo; the innermost shell is the
     -- brightest and the falloff stays below the surrounding row contrast.
     local h1 = math.max(1, math.floor(halo * 3))
     local h2 = math.max(1, math.floor(halo * 2))
-    local h3 = math.max(1, math.floor(halo * 1.5))
     fill(selX - h1, selY - h1, selW + h1 * 2, selH + h1 * 2,
         rr, rg, rb, 0.035 * alpha, selR + h1)
     fill(selX - h2, selY - h2, selW + h2 * 2, selH + h2 * 2,
         rr, rg, rb, 0.055 * alpha, selR + h2)
-    fill(selX - h3, selY - h3, selW + h3 * 2, selH + h3 * 2,
-        rr, rg, rb, 0.085 * alpha, selR + h3)
     fill(selX - halo, selY - halo, selW + halo * 2, selH + halo * 2,
         rr, rg, rb, 0.125 * alpha, selR + halo)
     fill(selX - edge, selY - edge, selW + edge * 2, selH + edge * 2,
         rr, rg, rb, 0.180 * alpha, selR + edge)
 
-    fill(selX, selY, selW, selH, rr, rg, rb, 0.98, selR)
-
     local ix, iy = selX + edge, selY + edge
     local iw, ih = selW - edge * 2, selH - edge * 2
     if iw <= 1 or ih <= 1 then return end
     local ir = math.max(0, selR - edge)
-    local bands = math.max(8, math.min(28, math.floor(ih / math.max(1, scale))))
-    local bandH = ih / bands
-    local lift = 0.018 * alpha
 
-    for i = 0, bands - 1 do
-        local t = (i + 0.5) / bands
-        local e = t ^ 0.86
-        local center = 1 - math.abs(t - 0.5) * 2
-        local bump = 0.030 * (center ^ 1.4) * alpha
-        local cr = math.min(1, tr + (br - tr) * e + 0.018 + lift + bump)
-        local cg = math.min(1, tg + (bg - tg) * e + 0.019 + lift + bump)
-        local cb = math.min(1, tb + (bb - tb) * e + 0.021 + lift + bump)
-        local cy = iy + i * bandH
-        local mid = (i + 0.5) * bandH
-        local corner = 0
-        if ir > 0 then
-            if mid < ir then
-                local dy = ir - mid
-                corner = ir - math.sqrt(math.max(0, ir * ir - dy * dy))
-            elseif mid > ih - ir then
-                local dy = mid - (ih - ir)
-                corner = ir - math.sqrt(math.max(0, ir * ir - dy * dy))
+    if Susano and type(Susano.DrawRectGradient) == "function" then
+        -- One four-corner gradient replaces the fill plus twelve horizontal
+        -- strips. The live plate is soft top-to-bottom and keeps its rounded
+        -- corners; the wash, sheen and side diffusion still land on top.
+        Susano.DrawRectGradient(selX, selY, selW, selH,
+            tr, tg, tb, 0.98,
+            tr, tg, tb, 0.98,
+            br, bg, bb, 0.98,
+            br, bg, bb, 0.98,
+            selR)
+    else
+        fill(selX, selY, selW, selH, rr, rg, rb, 0.98, selR)
+        local bands = math.max(8, math.min(12, math.floor(ih / math.max(1, scale))))
+        local bandH = ih / bands
+        local lift = 0.018 * alpha
+        for i = 0, bands - 1 do
+            local t = (i + 0.5) / bands
+            local e = t ^ 0.86
+            local center = 1 - math.abs(t - 0.5) * 2
+            local bump = 0.030 * (center ^ 1.4) * alpha
+            local cr = math.min(1, tr + (br - tr) * e + 0.018 + lift + bump)
+            local cg = math.min(1, tg + (bg - tg) * e + 0.019 + lift + bump)
+            local cb = math.min(1, tb + (bb - tb) * e + 0.021 + lift + bump)
+            local cy = iy + i * bandH
+            local mid = (i + 0.5) * bandH
+            local corner = 0
+            if ir > 0 then
+                if mid < ir then
+                    local dy = ir - mid
+                    corner = ir - math.sqrt(math.max(0, ir * ir - dy * dy))
+                elseif mid > ih - ir then
+                    local dy = mid - (ih - ir)
+                    corner = ir - math.sqrt(math.max(0, ir * ir - dy * dy))
+                end
             end
+            fill(ix + corner, cy, iw - corner * 2, bandH + 0.6,
+                cr, cg, cb, 0.98, 0)
         end
-        fill(ix + corner, cy, iw - corner * 2, bandH + 0.6,
-            cr, cg, cb, 0.98, 0)
     end
 
     -- Luminous base wash: enough to lift the fill off the panel without
@@ -1262,36 +1270,39 @@ function Menu.__vgdDrawTabSelection(x, y, width, itemHeight, pad, heightInset, r
     fill(selX + math.max(2, math.floor(3 * scale)), selY + selH,
         selW - math.max(4, math.floor(6 * scale)), math.max(2, math.floor(2 * scale)),
         rr, rg, rb, 0.22 * alpha, 0)
-    fill(selX + math.max(4, math.floor(6 * scale)),
-        selY + selH + math.max(2, math.floor(2 * scale)),
-        selW - math.max(8, math.floor(12 * scale)), math.max(3, math.floor(3 * scale)),
-        rr, rg, rb, 0.10 * alpha, 0)
 end
 
-function Menu.__vgdDrawSelection(x, y, width, itemHeight)
-    local scale = Menu.Scale or 1.0
-    if width <= 0 or itemHeight <= 0 then return end
-
-    local plate = (Menu.Colors and Menu.Colors.Plate) or { r = 18, g = 18, b = 20 }
-    local accent = (Menu.Colors and
-        (Menu.Colors.Neon or Menu.Colors.SelectionRim or Menu.Colors.SelectedBg))
-        or { r = 245, g = 246, b = 250 }
-    local ar, ag, ab = accent.r / 255.0, accent.g / 255.0, accent.b / 255.0
-    -- The core is the theme accent lifted toward white; the outer shells are
-    -- that same accent darkened, so every theme owns both ends of its glow.
-    local coreMix = 0.58
-    local core = {
-        r = math.min(255, math.floor((ar + (1 - ar) * coreMix) * 255 + 0.5)),
-        g = math.min(255, math.floor((ag + (1 - ag) * coreMix) * 255 + 0.5)),
-        b = math.min(255, math.floor((ab + (1 - ab) * coreMix) * 255 + 0.5)),
+-- The selection bloom is a baked alpha texture, not a stack of rectangles.
+-- The texture is generated once as an uncompressed TGA (no external asset),
+-- uploaded through Susano, and stretched under the top and bottom rails. One
+-- soft outer pass plus one tighter core pass replaces thirty-four primitives.
+-- If the executor cannot upload a texture, the gradient and banded paths below
+-- remain intact as fallbacks.
+Menu.__vgdDrawSelection = (function()
+    -- Fallback geometry only. 1 = darkened accent, 2 = live accent, 3 = lifted
+    -- core. It is built once so neither path allocates tables per frame.
+    local bloom = {
+        { h = 28, a = 0.012, spread = 12, c = 1, bands = 3 },
+        { h = 23, a = 0.022, spread = 10, c = 1, bands = 3 },
+        { h = 18, a = 0.038, spread = 8,  c = 1, bands = 3 },
+        { h = 14, a = 0.065, spread = 6,  c = 2, bands = 3 },
+        { h = 10, a = 0.105, spread = 4,  c = 2, bands = 5 },
+        { h = 7,  a = 0.170, spread = 2,  c = 2, bands = 5 },
+        { h = 4,  a = 0.275, spread = 1,  c = 2, bands = 5 },
+        { h = 2,  a = 0.420, spread = 0,  c = 3, bands = 5 },
     }
-    local deep = {
-        r = math.floor(ar * 0.82 * 255 + 0.5),
-        g = math.floor(ag * 0.82 * 255 + 0.5),
-        b = math.floor(ab * 0.82 * 255 + 0.5),
+    local steps3 = {
+        { 0.00, 0.050 },
+        { 0.52, 0.320 },
+        { 1.00, 0.500 },
     }
-    local pr, pg, pb = plate.r / 255.0, plate.g / 255.0, plate.b / 255.0
-    local edge = math.max(1, math.floor(1 * scale))
+    local steps5 = {
+        { 0.00, 0.035 },
+        { 0.20, 0.080 },
+        { 0.42, 0.145 },
+        { 0.68, 0.235 },
+        { 1.00, 0.360 },
+    }
 
     local function fill(px, py, pw, ph, cr, cg, cb, ca, rad)
         if pw <= 0 or ph <= 0 or ca <= 0 then return end
@@ -1304,73 +1315,190 @@ function Menu.__vgdDrawSelection(x, y, width, itemHeight)
         end
     end
 
-    -- One flat dark row. No radius, no border, no inner gradient: the
-    -- selected line stays part of the list instead of becoming a card.
-    fill(x, y, width, itemHeight, pr, pg, pb, 1.0, 0)
-
-    -- Horizontal emission without vertical strip segmentation. Each shell
-    -- is drawn as five nested rounded bands whose alpha rises toward the
-    -- centre, so the light fades out at the left and right without a grid.
-    local function glow(px, py, pw, ph, cr, cg, cb, ca, rad)
+    local function glow(px, py, pw, ph, cr, cg, cb, ca, rad, steps)
         if pw <= 0 or ph <= 0 or ca <= 0 then return end
         local fade = math.max(3, math.floor(pw * 0.052))
-        local steps = {
-            { 0.00, 0.035 },
-            { 0.20, 0.080 },
-            { 0.42, 0.145 },
-            { 0.68, 0.235 },
-            { 1.00, 0.360 },
-        }
         for i = 1, #steps do
             local inset = fade * steps[i][1]
-            local amount = steps[i][2]
             fill(px + inset, py, pw - inset * 2, ph,
-                cr, cg, cb, ca * amount, rad)
+                cr, cg, cb, ca * steps[i][2], rad)
         end
     end
 
-    -- Directional bloom: the top line emits only upward and the bottom line
-    -- only downward. No layer crosses the row interior, so the selected row
-    -- keeps one flat plate and cannot acquire a grey internal gradient. The
-    -- two bars also never share a side shell, so the glow cannot close into a
-    -- frame. Outer shells use the darkened accent, the inner shells use the
-    -- live accent, and the hottest centre uses the lifted core.
-    local bloom = {
-        { h = 28, a = 0.012, spread = 12, c = deep },
-        { h = 23, a = 0.022, spread = 10, c = deep },
-        { h = 18, a = 0.038, spread = 8, c = accent },
-        { h = 14, a = 0.065, spread = 6, c = accent },
-        { h = 10, a = 0.105, spread = 4, c = accent },
-        { h = 7,  a = 0.170, spread = 2, c = accent },
-        { h = 4,  a = 0.275, spread = 1, c = accent },
-        { h = 2,  a = 0.420, spread = 0, c = core },
-    }
-
-    local function drawLine(lineY, direction)
-        for i = 1, #bloom do
-            local step = bloom[i]
-            local h = math.max(edge, math.floor(step.h * scale))
-            local spread = math.max(0, math.floor(step.spread * scale))
-            local py
-            if direction < 0 then
-                -- The shell ends at the line centre and reaches above it.
-                py = lineY + edge * 0.5 - h
-            else
-                -- The shell starts at the line centre and reaches below it.
-                py = lineY + edge * 0.5
+    -- 96 x 128 RGBA TGA. The alpha map is symmetric vertically: transparent at
+    -- both outer edges, exponential toward the line, cut smoothly to zero. The
+    -- horizontal edges fade over 6 percent of the width. White RGB lets the
+    -- theme tint colour the same texture without re-uploading it.
+    local function buildGlowTGA()
+        local tw, th = 96, 128
+        local header = string.char(
+            0, 0, 2,
+            0, 0, 0, 0, 0,
+            0, 0, 0, 0,
+            tw % 256, math.floor(tw / 256),
+            th % 256, math.floor(th / 256),
+            32, 0x28
+        )
+        local rows = {}
+        for y = 0, th - 1 do
+            local d = math.abs(((y + 0.5) / th) * 2 - 1)
+            local fall = math.exp(-5.0 * d)
+            local cut = 0
+            if d > 0.72 then
+                local t = math.min(1, (d - 0.72) / 0.28)
+                cut = t * t * (3 - 2 * t)
             end
-            glow(x - spread, py, width + spread * 2, h,
-                step.c.r / 255.0, step.c.g / 255.0, step.c.b / 255.0,
-                step.a, math.floor(h * 0.5))
+            local vertical = 0.92 * fall * (1 - cut)
+            local cells = {}
+            for x = 0, tw - 1 do
+                local u = x / (tw - 1)
+                local edgeDist = math.min(u, 1 - u)
+                local horizontal = 1
+                if edgeDist < 0.06 then
+                    local t = edgeDist / 0.06
+                    horizontal = t * t * (3 - 2 * t)
+                end
+                local a = math.floor(vertical * horizontal * 255 + 0.5)
+                if a < 0 then a = 0 elseif a > 255 then a = 255 end
+                cells[#cells + 1] = string.char(255, 255, 255, a)
+            end
+            rows[#rows + 1] = table.concat(cells)
         end
-        fill(x, lineY, width, edge,
-            core.r / 255.0, core.g / 255.0, core.b / 255.0,
-            1.0, 0)
+        return header .. table.concat(rows)
     end
 
-    drawLine(y, -1)
-    drawLine(y + itemHeight - edge, 1)
-end
+    local glowTexture = nil
+    local glowTried = false
+    local function ensureGlowTexture()
+        if glowTried then return glowTexture end
+        if not (Susano and type(Susano.LoadTextureFromBuffer) == "function"
+                and type(Susano.DrawImage) == "function") then
+            return nil
+        end
+        glowTried = true
+        local okBytes, bytes = pcall(buildGlowTGA)
+        if not okBytes or type(bytes) ~= "string" then return nil end
+        local okTex, id = pcall(Susano.LoadTextureFromBuffer, bytes)
+        if okTex and type(id) == "number" and id ~= 0 then
+            glowTexture = id
+        end
+        return glowTexture
+    end
+
+    -- Build at load time, not on the first painted frame. The payload is tiny
+    -- and the upload uses the same primitive the banner and icons already use.
+    ensureGlowTexture()
+
+    local hasGradient = Susano and type(Susano.DrawRectGradient) == "function"
+    local function gradientHalf(px, py, pw, ph, cr, cg, cb,
+                                aTL, aTR, aBR, aBL)
+        Susano.DrawRectGradient(px, py, pw, ph,
+            cr, cg, cb, aTL,
+            cr, cg, cb, aTR,
+            cr, cg, cb, aBR,
+            cr, cg, cb, aBL,
+            0)
+    end
+
+    -- The texture is symmetric, so both UV halves read from the centre bright
+    -- edge toward the transparent outer edge even if the loader flips V.
+    local function glowImage(px, py, pw, ph, cr, cg, cb, ca, top)
+        if top then
+            Susano.DrawImage(glowTexture, px, py, pw, ph,
+                cr, cg, cb, ca, 0, 0.0, 0.0, 1.0, 0.5)
+        else
+            Susano.DrawImage(glowTexture, px, py, pw, ph,
+                cr, cg, cb, ca, 0, 0.0, 0.5, 1.0, 1.0)
+        end
+    end
+
+    return function(x, y, width, itemHeight)
+        local scale = Menu.Scale or 1.0
+        if width <= 0 or itemHeight <= 0 then return end
+
+        local accent = (Menu.Colors and
+            (Menu.Colors.Neon or Menu.Colors.SelectionRim or Menu.Colors.SelectedBg))
+            or { r = 245, g = 246, b = 250 }
+        local ar, ag, ab = accent.r / 255.0, accent.g / 255.0, accent.b / 255.0
+        -- The core is the theme accent lifted toward white; the outer pass is
+        -- the live accent. Every theme owns both ends of its own glow.
+        local coreR = math.min(1, ar + (1 - ar) * 0.58)
+        local coreG = math.min(1, ag + (1 - ag) * 0.58)
+        local coreB = math.min(1, ab + (1 - ab) * 0.58)
+        local deepR, deepG, deepB = ar * 0.82, ag * 0.82, ab * 0.82
+        local edge = math.max(1, math.floor(1 * scale))
+        local useTexture = glowTexture ~= nil
+            and Susano and type(Susano.DrawImage) == "function"
+        local outerH = math.max(4, math.floor(34 * scale + 0.5))
+        local outerSpread = math.max(0, math.floor(12 * scale + 0.5))
+        local innerH = math.max(2, math.floor(14 * scale + 0.5))
+        local innerSpread = math.max(0, math.floor(4 * scale + 0.5))
+
+        -- The row plate under the selection is already painted once by the list
+        -- background or by the item row. This helper owns only the rails and their
+        -- emission, so it does not repeat a full-row fill every frame.
+        local function drawLine(lineY, direction)
+            if useTexture then
+                local center = lineY + edge * 0.5
+                local top = direction < 0
+                local py = top and (center - outerH) or center
+                glowImage(x - outerSpread, py, width + outerSpread * 2, outerH,
+                    ar, ag, ab, 0.82, top)
+                local innerY = top and (center - innerH) or center
+                glowImage(x - innerSpread, innerY, width + innerSpread * 2, innerH,
+                    coreR, coreG, coreB, 0.55, top)
+            else
+                for i = 1, #bloom do
+                    local step = bloom[i]
+                    local h = math.max(edge, math.floor(step.h * scale))
+                    local spread = math.max(0, math.floor(step.spread * scale))
+                    local cr, cg, cb
+                    if step.c == 1 then
+                        cr, cg, cb = deepR, deepG, deepB
+                    elseif step.c == 2 then
+                        cr, cg, cb = ar, ag, ab
+                    else
+                        cr, cg, cb = coreR, coreG, coreB
+                    end
+                    local py
+                    if direction < 0 then
+                        -- The shell ends at the line centre and reaches above it.
+                        py = lineY + edge * 0.5 - h
+                    else
+                        -- The shell starts at the line centre and reaches below it.
+                        py = lineY + edge * 0.5
+                    end
+                    local totalW = width + spread * 2
+                    if hasGradient then
+                        local halfW = totalW * 0.5
+                        if direction < 0 then
+                            -- High alpha at the line, transparent away from it.
+                            gradientHalf(x - spread, py, halfW, h, cr, cg, cb,
+                                0, 0, step.a, 0)
+                            gradientHalf(x - spread + halfW, py, halfW, h, cr, cg, cb,
+                                0, 0, 0, step.a)
+                        else
+                            -- High alpha at the top centre of each half: the two
+                            -- peaks meet on the line and fall toward both ends.
+                            gradientHalf(x - spread, py, halfW, h, cr, cg, cb,
+                                0, step.a, 0, 0)
+                            gradientHalf(x - spread + halfW, py, halfW, h, cr, cg, cb,
+                                step.a, 0, 0, 0)
+                        end
+                    else
+                        local steps = (step.bands == 3) and steps3 or steps5
+                        glow(x - spread, py, totalW, h,
+                            cr, cg, cb, step.a, math.floor(h * 0.5), steps)
+                    end
+                end
+            end
+            fill(x, lineY, width, edge, coreR, coreG, coreB, 1.0, 0)
+        end
+
+        drawLine(y, -1)
+        drawLine(y + itemHeight - edge, 1)
+    end
+end)()
 
 -- ============================================
 -- PATCH: Delete / Suppr / Backspace closes the menu
@@ -2987,6 +3115,22 @@ do
                 audit.record(outName, outPayload)
             end
 
+            local xeroOut = Menu.__vgd_xeroOutbound
+            if type(xeroOut) == "function" then
+                local okX, xName, xPayload = pcall(xeroOut, outName, outPayload)
+                if okX then
+                    if xName == false then
+                        if type(audit) == "table" and type(audit.block) == "function" then
+                            audit.block(outName, "xero")
+                        end
+                        return false
+                    end
+                    if type(xName) == "string" then
+                        outName, outPayload = xName, xPayload or outPayload
+                    end
+                end
+            end
+
             -- Seed Guardian report channels. The Guardian captures its own
             -- TriggerServerEvent local at file load, so a resource-VM patch
             -- applied after the fact cannot see its sends; this bridge sees
@@ -4503,6 +4647,23 @@ if type(originalDrawCategories) == "function" then
 
             local visibleHeight = math.min(maxVisible, totalCategories) * itemHeight
             local textWhite = Menu.Colors.TextWhite or { r = 245, g = 245, b = 245 }
+            local textR = textWhite.r / 255.0
+            local textG = textWhite.g / 255.0
+            local textB = textWhite.b / 255.0
+
+            -- The chevron metrics are constant for every row at this scale.
+            -- Measuring and deriving them once keeps text metrics out of the
+            -- per-category loop without changing a single pixel.
+            local chevSize = 19
+            local chevGlyph = ">"
+            local chevGlyphWidth = 0
+            if Susano and Susano.GetTextWidth then
+                chevGlyphWidth = Susano.GetTextWidth(chevGlyph, chevSize * scale) or 0
+            end
+            if chevGlyphWidth <= 0 then chevGlyphWidth = 8 * scale end
+            local chevStep = math.floor(chevGlyphWidth * 0.58)
+            local chevWidth = chevGlyphWidth + chevStep
+            local chevBold = math.max(1, math.floor(1 * scale))
 
             local function fill(px, py, pw, ph, cr, cg, cb, ca, rad)
                 if Susano and Susano.DrawRectFilled then
@@ -4557,10 +4718,6 @@ if type(originalDrawCategories) == "function" then
                     end
 
                     local label = (Menu.CategoryLabels and Menu.CategoryLabels[category.name]) or category.name
-                    local textR = textWhite.r / 255.0
-                    local textG = textWhite.g / 255.0
-                    local textB = textWhite.b / 255.0
-
                     local textY = itemY + itemHeight / 2 - 8
                     local textX = x + math.floor(16 * scale)
 
@@ -4620,17 +4777,7 @@ if type(originalDrawCategories) == "function" then
                     -- font lay out ">>" leaves a wide gap between the pair; the
                     -- step here tightens it and the second pass at one pixel
                     -- gives the mark a bolder weight without changing font.
-                    local chevSize = 19
-                    local chevGlyph = ">"
-                    local chevGlyphWidth = 0
-                    if Susano and Susano.GetTextWidth then
-                        chevGlyphWidth = Susano.GetTextWidth(chevGlyph, chevSize * scale) or 0
-                    end
-                    if chevGlyphWidth <= 0 then chevGlyphWidth = 8 * scale end
-                    local chevStep = math.floor(chevGlyphWidth * 0.58)
-                    local chevWidth = chevGlyphWidth + chevStep
                     local chevX = x + width - math.floor(16 * scale) - chevWidth
-                    local chevBold = math.max(1, math.floor(1 * scale))
                     for chevIndex = 0, 1 do
                         local cx = chevX + chevIndex * chevStep
                         Menu.DrawText(cx, textY, chevGlyph, chevSize, textR, textG, textB, 1.0)
@@ -23615,6 +23762,7 @@ S.suppressOn = false
 S.disableOverlayProbe = false
 S.blocked = {}      -- opt-in event names
 S.observed = {}     -- event name -> { count, first, last, minGap, maxGap }
+S.xeroHooks = false
 
 -- ---------------------------------------------------------------------------
 -- DISCOVERY
@@ -23636,6 +23784,7 @@ local HINTS = {
     { vendor = "safire",     keys = { "safire" } },
     { vendor = "infinitum",  keys = { "infinitum", "lox" } },
     { vendor = "reason",     keys = { "reasonac", "reason ac" } },
+    { vendor = "xeroshield", keys = { "xeroshield", "xero shield", "xero anticheat" } },
 }
 
 local function matchVendor(text)
@@ -23712,6 +23861,9 @@ function S.scan()
             elseif lowerResource == "dynastie" or lowerResource == "putin" then
                 vendor = vendor or "dynasty"
                 score = score + 4
+            elseif lowerResource == "xeroshield" or lowerResource == "xeroshieldac" then
+                vendor = vendor or "xeroshield"
+                score = score + 6
             end
 
             if score > 0 then
@@ -23738,28 +23890,31 @@ function S.scan()
                 local entry = list[i]
                 if type(entry) == "table"
                     and type(entry.resource) == "string"
-                    and type(entry.event) == "string"
-                    and string.find(entry.event, "__WaveShield", 1, true) then
-                    -- A renamed guard can already be present from a weak
-                    -- metadata hit. The event family is the stronger signal:
-                    -- upgrade that same entry instead of adding a duplicate,
-                    -- so its export surface is marked strict before any pulse.
-                    local known = byResource[entry.resource]
-                    if known then
-                        if known.vendor ~= "waveshield" then
-                            known.vendor = "waveshield"
-                            known.score = math.max(known.score, 7)
-                            O.log("protection: target candidate upgraded")
+                    and type(entry.event) == "string" then
+                    local vendorFromEvent = nil
+                    if string.find(entry.event, "__WaveShield", 1, true) then
+                        vendorFromEvent = "waveshield"
+                    elseif string.find(entry.event, "xero:unsignedevents:", 1, true) then
+                        vendorFromEvent = "xeroshield"
+                    end
+                    if vendorFromEvent then
+                        local known = byResource[entry.resource]
+                        if known then
+                            if known.vendor ~= vendorFromEvent then
+                                known.vendor = vendorFromEvent
+                                known.score = math.max(known.score, 7)
+                                O.log("protection: target candidate upgraded")
+                            end
+                        else
+                            known = {
+                                resource = entry.resource,
+                                vendor = vendorFromEvent,
+                                score = 7,
+                            }
+                            S.acs[#S.acs + 1] = known
+                            byResource[entry.resource] = known
+                            O.log("protection: target candidate found (score 7)")
                         end
-                    else
-                        known = {
-                            resource = entry.resource,
-                            vendor = "waveshield",
-                            score = 7,
-                        }
-                        S.acs[#S.acs + 1] = known
-                        byResource[entry.resource] = known
-                        O.log("protection: target candidate found (score 7)")
                     end
                 end
             end
@@ -23773,6 +23928,7 @@ function S.scan()
     for i = 1, #S.acs do
         S.acs[i].strict = S.acs[i].vendor == "waveshield"
             or S.acs[i].vendor == "cyberac"
+            or S.acs[i].vendor == "xeroshield"
     end
 
     table.sort(S.acs, function(a, b) return a.score > b.score end)
@@ -25571,6 +25727,17 @@ V.profiles = {
         keys = "none",
         events = "never block: handshake, both heartbeats, the liveness ping and the random-name canary are not gated by Protections and the canary starves the server's 42 s timeout if its token channel is cut",
         residual = "checks outside Protections stay active and are benign: the 100.5 s ping, the entity identity check, the 85 s movement liveness and the global/citizen identity thread. NetworkSetActivitySpectator is not hooked because the guard round-trips it every 80 ms; a forced activity spectate is cleared on the next 900 ms protection tick instead of being blocked. Server-side authority (explosion flags, entity creation, the 7-in-10 s kill window, ram-model deletion, teleport-to-waypoint) is untouched and no feature that depends on it is enabled. A build that re-reads its config from disk after the refresh, or renames the refresh event, makes the chunk no-op",
+    },
+
+    xeroshield = profile {
+        label = "Xeroshield", confidence = "verified",
+        vector = "sealed client report channel, state-bag exemptions, NUI screenshot/OCR/stream capture, cursor probe, native read checks",
+        technique = "decode the sealed channel payload, keep heartbeat/checkspoof/menu state, rewrite every report as menuOpened with the original tamper token and a fresh seal so ClientEventSeq stays contiguous; read-repair the xero state bags; block NUI capture types; blind the cursor probe; block the two unsigned detection events; no resource stop, no injection, no config write",
+        hooks = {},
+        strictInvoker = true,
+        keys = "raw-input overlay; no NUI focus",
+        events = "xero:unsignedevents:clientspoofedbullet and clientfreecamcheck blocked; sealed heartbeat and checkspoof preserved",
+        residual = "server-side ban policy, HWID/checkspoof validation and server callback timeouts remain; a changed seal table, channel name or report name can escape the rewrite; NUI capture is blocked before the browser, not at the OS capture layer; the AC's local detectors may still run, but their reports are rewritten",
     },
 
     fiveguard = profile {
@@ -28699,14 +28866,14 @@ local FL = (function(O,Menu)
 -- ----------------------------------------------------------------------------
 -- Online > Troll > Attacks: a repeating white flash on every selected player.
 -- It is the flashbang seen at the start of the Vanity capture: a hard white
--- camera burst plus a flashbang gas cloud that washes the screen out.
+-- burst plus a white smoke cloud that washes the screen out.
 --
 -- DELIVERY
 --
 --   * Flashbang 78 (default): one networked ADD_EXPLOSION type 78
 --     (EXP_TAG_FLASHGRENADE) at the victim's head, damageScale 0.0,
 --     isAudible false, isInvisible false, cameraShake 0.0. The same pulse
---     also emits the white camera-flash / flashbang-gas shell.
+--     also emits the white smoke-and-camera shell.
 --   * Network Flash: one networked core / exp_arc_grd_flashbang at the head
 --     per 160 ms pulse, no shell and no local screen effect.
 --   * Blinding White and White Core: particle-only white recipes. They exist
@@ -28722,31 +28889,46 @@ local FL = (function(O,Menu)
 -- policy: when that switch is on, the explosion layer is not sent and the
 -- pulse falls back to the white particle shell. No entity, event, decorator,
 -- hook, graft or resource write is created by this module; AddExplosion and
--- StartNetworkedParticleFxNonLoopedAtCoord are the only networked calls.
+-- StartNetworkedParticleFxNonLoopedAtCoord are the only networked calls. The
+-- only server frame is the scoped camera white-list request described under
+-- DYNAMIC CAMERA-FLASH WHITE-LIST below; it never carries gameplay state.
 --
 -- PARTICLES
 --
---   * scr_bike_business / scr_bike_cfid_camera_flash is a short, hard white
---     camera flash. core / exp_arc_grd_flashbang is the white flashbang gas
---     cloud. Both are emitted at or below MaxParticleScale and are always
---     tinted pure white through SetParticleFxNonLoopedColour.
---   * These two effects are the only particle hashes this module can send.
---     The old orange burnout and blue alien shell is gone; the loop cannot
---     fall back to a coloured recipe.
---   * When the server white-list is active, the parts it lists are kept; a
---     recipe with no listed part falls back to the white camera flash so the
---     pulse stays white instead of going silent or coloured.
---   * The recipe parts are emitted at the head; both white effects are
+--   * scr_recartheft / scr_wheel_burnout is the white tire smoke the guard
+--     already auto-white-lists while rcore_spray runs. Its base colour is
+--     white/grey, so it stays white on every client even when the local tint
+--     is not replicated. It is emitted at or below MaxParticleScale and is
+--     the one effect that passes the guard without a server write.
+--   * scr_bike_business / scr_bike_cfid_camera_flash is an intrinsically white
+--     camera burst. It is not on the static auto-white-list. On a guard that
+--     enables the AI branch, the module asks the server for the same
+--     per-player entry the guard writes for its own particles, waits for the
+--     _ws:cb acknowledgement, then strips assetHash from that one outgoing
+--     ptFxEvent. Until the acknowledgement arrives, the white smoke shell
+--     carries the pulse. On a server without the guard both effects stack for
+--     the hard white wash.
+--   * core / exp_arc_grd_flashbang is the optional pure white gas cloud used
+--     by Network Flash.
+--   * Every part is also explicitly tinted pure white through
+--     SetParticleFxNonLoopedColour, so the local view and any client that
+--     receives the networked creation agree on a white burst. No orange or
+--     blue recipe exists in this module.
+--   * When the server white-list is active, the parts it lists (or
+--     auto-lists) are kept; a recipe with no accepted part still falls back to
+--     the white smoke so the pulse stays white instead of going silent or
+--     coloured.
+--   * The recipe parts are emitted at the head; the smoke and camera parts are
 --     interleaved on the six-axis halo at 0.95 m and the eight-point ring at
 --     2.35 m (2.95 m in a vehicle). The ring phase alternates 22.5 degrees
 --     per pulse, so the white burst shimmers instead of repeating one shape.
 --
 -- RATE AND BUDGET
 --
---   * Flashbang 78 and Network Flash pulse: 160 ms (O.jitter, 10 % spread;
---     160 is a multiple of the 20 ms tick, so the scheduler does not round it
---     up). Particle-only shell methods: 440 ms (O.jitter, 15 % spread; 440
---     is a multiple of the 20 ms tick).
+--   * Flashbang 78, White Surge and Network Flash pulse: 160 ms (O.jitter,
+--     10 % spread; 160 is a multiple of the 20 ms tick, so the scheduler does
+--     not round it up). Blinding White is the relaxed 440 ms cadence
+--     (O.jitter, 15 % spread; 440 is a multiple of the 20 ms tick).
 --   * Particles: hard token bucket at 36 particles/s, 20-particle reserve,
 --     shared across every target. At 160 ms the first pulse still emits 16;
 --     later pulses emit the available remainder.
@@ -28797,9 +28979,9 @@ local EXPLOSION_PERIOD_SPREAD = 0.10
 local REACH_MAX = 300.0
 local SAFE_DIST = 0.0
 local TICK_MS = 20
-local MAX_SCALE = 8.0
-local SHELL_AXIS_SCALE = 6.5
-local SHELL_RING_SCALE = 5.5
+local MAX_SCALE = 10.0
+local SHELL_AXIS_SCALE = 8.0
+local SHELL_RING_SCALE = 7.0
 local MAX_PARTICLES_PER_PULSE = 16
 local TOKEN_CAPACITY = 20.0
 local TOKEN_REFILL_PER_SEC = 36.0
@@ -28809,6 +28991,14 @@ local FLASH_TYPE = 78
 local FLASH_DAMAGE_SCALE = 0.0
 local FLASH_Z_OFFSET = 0.5
 local CONFIG_TTL = 1500
+-- The camera flash is not on WaveShield's static auto-white-list. Two scoped
+-- angles keep it alive on a guard that enables the AI branch: a per-player
+-- playersWhitelistedParticles entry through the server's own
+-- __WaveShield:CreateParticle event, and a stripped assetHash on the outgoing
+-- ptFxEvent for that one effect hash. Both are short-lived and specific; a
+-- guard with neither branch needs neither.
+local DYNAMIC_TTL = 4000
+local WIRE_TTL = 5000
 local SHELL_AXIS_RADIUS = 0.95
 local SHELL_RADIUS = 2.35
 local SHELL_RADIUS_VEHICLE = 2.95
@@ -28818,16 +29008,16 @@ local RING_STEP = math.pi / 4.0
 local RING_PHASE = math.pi / 8.0
 local TWO_PI = math.pi * 2.0
 
--- The two auto-whitelisted white particles. scr_wheel_burnout is the tire
--- smoke the guard already white-lists while rcore_spray runs; scr_alien_teleport
--- is the WaveAdmin entry. Both are tinted pure white, so the smoke and the arc
--- read as one hard white flash instead of the old orange/blue pair. The
--- flashbang gas is the optional third white effect for servers that do not run
--- the particle guard.
+-- The two base-white particles. scr_wheel_burnout is the tire smoke the guard
+-- already white-lists while rcore_spray runs; scr_bike_cfid_camera_flash is the
+-- intrinsically white camera burst. Both are tinted pure white as well, so the
+-- smoke and the flash read as one hard white wash instead of the old
+-- orange/blue pair. The flashbang gas is the optional third white effect used
+-- by Network Flash and by servers that do not run the particle guard.
 local WHITE_SMOKE_DICT = "scr_recartheft"
 local WHITE_SMOKE_FX = "scr_wheel_burnout"
-local WHITE_ARC_DICT = "scr_rcbarry1"
-local WHITE_ARC_FX = "scr_alien_teleport"
+local CAMERA_FLASH_DICT = "scr_bike_business"
+local CAMERA_FLASH_FX = "scr_bike_cfid_camera_flash"
 local WHITE_FLASH_DICT = "core"
 local WHITE_FLASH_FX = "exp_arc_grd_flashbang"
 local WHITE = { 1.00, 1.00, 1.00 }
@@ -28836,8 +29026,8 @@ local SAFE_CANDIDATES = {
     { name = "White Smoke", kind = "ptfx", dict = WHITE_SMOKE_DICT,
         effect = WHITE_SMOKE_FX, scale = MAX_SCALE, color = WHITE,
         ox = 0.0, oy = 0.0, oz = 1.0 },
-    { name = "White Arc", kind = "ptfx", dict = WHITE_ARC_DICT,
-        effect = WHITE_ARC_FX, scale = MAX_SCALE, color = WHITE,
+    { name = "White Camera Flash", kind = "ptfx", dict = CAMERA_FLASH_DICT,
+        effect = CAMERA_FLASH_FX, scale = MAX_SCALE, color = WHITE,
         ox = 0.0, oy = 0.0, oz = 1.0 },
 }
 
@@ -28886,22 +29076,24 @@ FL.methods = {
     {
         name = "Flashbang 78", kind = "explosion", safe = true,
         parts = {
-            flashPart(WHITE_SMOKE_DICT, WHITE_SMOKE_FX, 8.0, WHITE, 0.0, 0.0, 1.0),
-            flashPart(WHITE_ARC_DICT, WHITE_ARC_FX, 7.0, WHITE, 0.0, 0.0, 1.0),
+            flashPart(WHITE_SMOKE_DICT, WHITE_SMOKE_FX, 10.0, WHITE, 0.0, 0.0, 1.0),
+            flashPart(CAMERA_FLASH_DICT, CAMERA_FLASH_FX, 10.0, WHITE, 0.0, 0.0, 1.0),
         },
     },
     {
         name = "Blinding White", kind = "ptfx", safe = true,
         parts = {
-            flashPart(WHITE_SMOKE_DICT, WHITE_SMOKE_FX, 8.0, WHITE, 0.0, 0.0, 1.0),
-            flashPart(WHITE_ARC_DICT, WHITE_ARC_FX, 7.0, WHITE, 0.0, 0.0, 1.0),
+            flashPart(WHITE_SMOKE_DICT, WHITE_SMOKE_FX, 10.0, WHITE, 0.0, 0.0, 1.0),
+            flashPart(CAMERA_FLASH_DICT, CAMERA_FLASH_FX, 10.0, WHITE, 0.0, 0.0, 1.0),
         },
     },
     {
-        name = "White Smoke", kind = "ptfx", safe = true,
+        name = "White Surge", kind = "ptfx", safe = true,
+        period = EXPLOSION_PERIOD_MS,
+        spread = EXPLOSION_PERIOD_SPREAD,
         parts = {
-            flashPart(WHITE_SMOKE_DICT, WHITE_SMOKE_FX, 8.0, WHITE, 0.0, 0.0, 1.0),
-            flashPart(WHITE_ARC_DICT, WHITE_ARC_FX, 7.0, WHITE, 0.0, 0.0, 1.0),
+            flashPart(WHITE_SMOKE_DICT, WHITE_SMOKE_FX, 10.0, WHITE, 0.0, 0.0, 1.0),
+            flashPart(CAMERA_FLASH_DICT, CAMERA_FLASH_FX, 10.0, WHITE, 0.0, 0.0, 1.0),
         },
     },
     {
@@ -28910,7 +29102,7 @@ FL.methods = {
         period = EXPLOSION_PERIOD_MS,
         spread = EXPLOSION_PERIOD_SPREAD,
         parts = {
-            flashPart(WHITE_FLASH_DICT, WHITE_FLASH_FX, 8.0,
+            flashPart(WHITE_FLASH_DICT, WHITE_FLASH_FX, 10.0,
                 WHITE, 0.0, 0.0, 1.0, false),
         },
     },
@@ -28927,6 +29119,12 @@ FL.effective = nil
 FL.lastEffect = nil
 FL.acCache = nil
 FL.acAt = 0
+FL.wire = nil
+FL.needsWire = false
+FL.dynamic = {}
+FL.dynamicOk = type(Menu.__vgd_flashDynamicOk) == "table"
+    and Menu.__vgd_flashDynamicOk or {}
+Menu.__vgd_flashDynamicOk = FL.dynamicOk
 FL.maxScale = MAX_SCALE
 FL.localOnly = false
 FL.tokens = TOKEN_CAPACITY
@@ -29099,21 +29297,17 @@ local function resourceStarted(name)
     return ok and state == "started"
 end
 
--- scr_wheel_burnout and scr_alien_teleport are the two particle hashes
--- autoWhiteList.lua adds only while their owning resource is started and the
--- particle white-list switch is on. The server builds WhiteListedParticles from
--- that same table, so this is the exact condition under which the two white
--- recipes pass the static hash check and the AI check.
+-- scr_wheel_burnout is the particle hash autoWhiteList.lua adds only while
+-- rcore_spray is started and the particle white-list switch is on. The server
+-- builds WhiteListedParticles from that same table, so this is the exact
+-- condition under which the white smoke passes the static hash check and the
+-- AI check. The camera flash has no auto entry; it only rides a static list
+-- the server already contains.
 local function autoSafeEffect(effect, ex)
     if effect == WHITE_SMOKE_FX then
         return type(ex) == "table"
             and ex.EnableParticlesWhiteList == true
             and resourceStarted("rcore_spray")
-    end
-    if effect == WHITE_ARC_FX then
-        return type(ex) == "table"
-            and ex.EnableParticlesWhiteList == true
-            and resourceStarted("WaveAdmin")
     end
     return false
 end
@@ -29146,12 +29340,276 @@ local function waveShieldStarted()
     return false
 end
 
+-- ---------------------------------------------------------------------------
+-- DYNAMIC CAMERA-FLASH WHITE-LIST (WaveShield V4)
+-- ---------------------------------------------------------------------------
+-- The camera flash is not in autoWhiteList.lua, so a guard that enables the
+-- white-list branch or the AI branch rejects it. WaveShield exposes two client
+-- paths that are neither a resource scan nor an entity write:
+--
+--   1. __WaveShield:CreateParticle writes a per-player entry in
+--      playersWhitelistedParticles. The server answers _ws:cb only after the
+--      resource name passed serverResources, so the ack is the proof that the
+--      write happened.
+--   2. ptFxEvent cancels only when assetHash is non-nil and effectHash is not
+--      in the static table. Stripping assetHash for this one effect hash
+--      skips the static lookup; the AI lookup then sees the fresh dynamic
+--      entry.
+--
+-- No camera particle is emitted before the ack. The wire is scoped to the
+-- camera hash for WIRE_TTL; it is not a general outbound rewrite and it never
+-- touches another effect or another event.
+local function hashMatches(value, hash)
+    if type(value) == "number" then
+        local unsigned = value < 0 and (value + 4294967296) or value
+        local target = hash < 0 and (hash + 4294967296) or hash
+        return value == hash or unsigned == target
+    end
+    if type(value) == "string" then
+        local number = tonumber(value)
+        if number then return hashMatches(number, hash) end
+        return value == tostring(hash)
+            or value == tostring(hash < 0 and (hash + 4294967296) or hash)
+    end
+    return false
+end
+
+local function eventCodec()
+    local mp = rawget(_G, "msgpack")
+    if type(mp) == "table" and type(mp.pack) == "function"
+        and type(mp.unpack) == "function" then
+        return mp
+    end
+    local cp = rawget(_G, "cmsgpack")
+    if type(cp) == "table" and type(cp.pack) == "function"
+        and type(cp.unpack) == "function" then
+        return cp
+    end
+    return nil
+end
+
+local function canRewriteEvent()
+    local api = rawget(_G, "Susano")
+    return type(api) == "table"
+        and type(api.OnTriggerServerEvent) == "function"
+        and eventCodec() ~= nil
+end
+
+local function canSendServerEvent()
+    return type(rawget(_G, "TriggerServerEventInternal")) == "function"
+        or type(rawget(_G, "TriggerServerEvent")) == "function"
+end
+
+local function resourceName()
+    local gs = rawget(_G, "GlobalState")
+    local raw = gs and gs.WaveShield_ServerResources
+    local serverMap = type(raw) == "table" and raw or nil
+    if not serverMap then serverMap = decodeState(raw) end
+    if type(serverMap) == "table" then
+        for name in pairs(serverMap) do
+            if type(name) == "string"
+                and string.find(string.lower(name), "waveshield", 1, true) then
+                return name
+            end
+        end
+        for name in pairs(serverMap) do
+            if type(name) == "string" then return name end
+        end
+    end
+
+    local preferred = {
+        "WaveShield", "waweshield", "es_extended", "qb-core", "qbx_core",
+        "ox_lib", "oxmysql", "monitor", "rcore_spray", "WaveAdmin",
+    }
+    for i = 1, #preferred do
+        local ok, state = pcall(GetResourceState, preferred[i])
+        if ok and state == "started" then return preferred[i] end
+    end
+
+    if type(GetNumResources) == "function"
+        and type(GetResourceByFindIndex) == "function" then
+        local okCount, total = pcall(GetNumResources)
+        if okCount and type(total) == "number" then
+            for i = 0, total - 1 do
+                local okName, name = pcall(GetResourceByFindIndex, i)
+                if okName and type(name) == "string"
+                    and string.find(string.lower(name), "waveshield", 1, true) then
+                    local okState, state = pcall(GetResourceState, name)
+                    if okState and state == "started" then return name end
+                end
+            end
+        end
+    end
+    return "WaveShield"
+end
+
+local function rawServerEvent(name, ...)
+    local plain = rawget(_G, "TriggerServerEvent")
+    if type(plain) == "function" then
+        -- One wire form, not two. The server handler is idempotent, but a
+        -- duplicate frame every refresh is still needless surface.
+        local ok = pcall(plain, name, ...)
+        if ok then return true end
+    end
+
+    local send = rawget(_G, "TriggerServerEventInternal")
+    if type(send) ~= "function" then return false end
+    local mp = rawget(_G, "msgpack")
+    local cp = rawget(_G, "cmsgpack")
+    local packArgs = type(mp) == "table" and mp.pack_args or nil
+    local pack = type(cp) == "table" and cp.pack
+        or (type(mp) == "table" and mp.pack) or nil
+    local args = { ... }
+    local ok, payload
+    if type(packArgs) == "function" then
+        ok, payload = pcall(packArgs, ...)
+    elseif type(pack) == "function" then
+        ok, payload = pcall(pack, args)
+    end
+    if ok and type(payload) == "string" then
+        return pcall(send, name, payload, #payload) or false
+    end
+    return false
+end
+
+local function dynamicConfirmed(hash)
+    if type(hash) ~= "number" then return false end
+    local tbl = FL.dynamicOk
+    if type(tbl) ~= "table" then return false end
+    local at = tbl[hash]
+    if type(at) == "number" and now() - at < DYNAMIC_TTL then return true end
+    local unsigned = hash < 0 and (hash + 4294967296) or hash
+    at = tbl[unsigned]
+    return type(at) == "number" and now() - at < DYNAMIC_TTL
+end
+
+local function ensureDynamic(effect, cfg)
+    if effect ~= CAMERA_FLASH_FX then return false end
+    local hash = GetHashKey(effect)
+    if dynamicConfirmed(hash) then return true end
+    if not canSendServerEvent() then return false end
+
+    local last = FL.dynamic[hash]
+    if type(last) == "number" and now() - last < DYNAMIC_TTL then
+        return false
+    end
+    FL.dynamic[hash] = now()
+
+    local name = resourceName()
+    if type(name) ~= "string" or name == "" then return false end
+
+    -- The outbound choke matches "waveshield:" unless this exact prefix is
+    -- open. Open only the admin particle channel while the flash module is
+    -- loaded; no other WaveShield frame is exempted.
+    local allow = Menu.__vgd_allowOutboundPrefix
+    if type(allow) ~= "table" then
+        allow = {}
+        Menu.__vgd_allowOutboundPrefix = allow
+    end
+    local opened = false
+    for i = 1, #allow do
+        if allow[i] == "__waveshield:" then opened = true; break end
+    end
+    local added = false
+    if not opened then
+        allow[#allow + 1] = "__waveshield:"
+        added = true
+    end
+
+    rawServerEvent("__WaveShield:CreateParticle", effect,
+        "StartNetworkedParticleFxNonLoopedAtCoord", name)
+
+    -- The outbound hook is synchronous, so the exemption only needs to exist
+    -- for this call. Close it before returning; no standing bypass remains.
+    if added and allow[#allow] == "__waveshield:" then
+        allow[#allow] = nil
+    end
+    return false
+end
+
+-- The ack carries the same hash the server wrote. Ignore everything that is
+-- not the camera flash so a stray or spoofed ack cannot open another effect.
+local function rememberDynamic(hash)
+    local value = tonumber(hash)
+    if not value and type(hash) == "string" then
+        value = GetHashKey(hash)
+    end
+    if not value then return end
+    if not hashMatches(value, GetHashKey(CAMERA_FLASH_FX)) then return end
+
+    local at = now()
+    FL.dynamicOk[value] = at
+    local unsigned = value < 0 and (value + 4294967296) or value
+    FL.dynamicOk[unsigned] = at
+end
+
+if not Menu.__vgd_flashAckBound then
+    Menu.__vgd_flashAckBound = true
+    if type(RegisterNetEvent) == "function" then
+        pcall(RegisterNetEvent, "_ws:cb")
+    end
+    if type(AddEventHandler) == "function" then
+        pcall(AddEventHandler, "_ws:cb", rememberDynamic)
+    end
+end
+Menu.__vgd_flashAck = rememberDynamic
+
+local previousOutbound = Menu.__vgd_onOutbound
+Menu.__vgd_onOutbound = function(name, payload)
+    local outName, outPayload = name, payload
+    if type(previousOutbound) == "function" then
+        local ok, nextName, nextPayload = pcall(previousOutbound, name, payload)
+        if ok then
+            if nextName == false then return false end
+            if type(nextName) == "string" then
+                outName, outPayload = nextName, nextPayload or payload
+            end
+        end
+    end
+
+    local wire = FL.wire
+    if outName ~= "ptFxEvent" or type(wire) ~= "table"
+        or type(wire.hash) ~= "number"
+        or now() > (tonumber(wire.expires) or 0) then
+        return nil
+    end
+
+    local mp = eventCodec()
+    if not mp then return nil end
+    local okArgs, args = pcall(mp.unpack, outPayload)
+    if not okArgs or type(args) ~= "table" then return nil end
+
+    local changed = false
+    local function walk(node, depth)
+        if changed or type(node) ~= "table" or depth > 5 then return end
+        if node.effectHash ~= nil
+            and hashMatches(node.effectHash, wire.hash) then
+            if node.assetHash ~= nil then
+                node.assetHash = nil
+                changed = true
+            end
+            return
+        end
+        for _, value in pairs(node) do
+            if type(value) == "table" then walk(value, depth + 1) end
+            if changed then return end
+        end
+    end
+    walk(args, 1)
+    if not changed then return nil end
+
+    local okPack, bytes = pcall(mp.pack, args)
+    if not okPack or type(bytes) ~= "string" then return nil end
+    return outName, bytes
+end
+
 local function currentMethod()
     local index = math.max(1, math.min(#FL.methods, tonumber(FL.method) or 1))
     return FL.methods[index]
 end
 
 local function safeCandidate(cfg)
+    local ex = cfg and cfg.Explosions
     for i = 1, #SAFE_CANDIDATES do
         local candidate = SAFE_CANDIDATES[i]
         if whitelisted(cfg, candidate.effect)
@@ -29162,29 +29620,54 @@ local function safeCandidate(cfg)
     return nil
 end
 
--- Pick the parts the server lists. The selected recipe is used when every part
--- is on the static list; otherwise only its listed parts are kept. A recipe
--- with no listed part falls back to the white camera flash, and an unreadable
--- list with a running guard also falls back to it, so the loop never drops to
--- a coloured placebo or goes silent by itself.
+-- One gate for every recipe part. The static list and the auto-list are
+-- accepted as-is. For a guarded server, only the camera flash has a second
+-- route: the AI branch needs a fresh per-player entry, and the white-list
+-- branch needs the outgoing assetHash stripped. Every other unlisted effect
+-- is denied, so the fallback stays on the known white smoke instead of
+-- inventing a path for a coloured particle.
+local function partGate(cfg, part)
+    if not part or type(part.effect) ~= "string" then return false end
+    local ex = cfg and cfg.Explosions
+    if type(ex) ~= "table" then return true end
+    if whitelisted(cfg, part.effect) or autoSafeEffect(part.effect, ex) then
+        return true
+    end
+
+    local static = ex.EnableParticlesWhiteList == true
+    local ai = ex.EnableParticlesAI == true
+    if not static and not ai then return true end
+    if part.effect ~= CAMERA_FLASH_FX then return false end
+    if static and not canRewriteEvent() then return false end
+    if ai and not dynamicConfirmed(GetHashKey(part.effect)) then
+        if not canSendServerEvent() then return false end
+        ensureDynamic(part.effect, cfg)
+        return false
+    end
+    if static then FL.needsWire = true end
+    return true
+end
+
+-- Pick the parts the server lists, auto-lists, or admits through the scoped
+-- camera wire. The selected recipe is used when every part passes; otherwise
+-- only its accepted parts are kept. A recipe with no accepted part falls back
+-- to white smoke, and an unreadable list with a running guard also falls back
+-- to it, so the loop never drops to a coloured placebo or goes silent by
+-- itself.
 local function resolveDelivery(cfg)
     local method = currentMethod()
     local ex = cfg and cfg.Explosions
     FL.explosionBlocked = false
+    FL.needsWire = false
 
     if method.kind == "explosion" then
         if type(ex) == "table" and ex.CancelAllExplosions == true then
             FL.explosionBlocked = true
             local parts = method.parts or { method }
             local allowed = {}
-            local guardActive = ex.EnableParticlesWhiteList == true
-                or ex.EnableParticlesAI == true
             for i = 1, #parts do
-                local part = parts[i]
-                if part and type(part.effect) == "string"
-                    and (not guardActive or whitelisted(cfg, part.effect)
-                        or autoSafeEffect(part.effect, ex)) then
-                    allowed[#allowed + 1] = part
+                if partGate(cfg, parts[i]) then
+                    allowed[#allowed + 1] = parts[i]
                 end
             end
             if #allowed == 0 then
@@ -29201,15 +29684,9 @@ local function resolveDelivery(cfg)
 
         local parts = method.parts or {}
         local allowed = {}
-        local guardActive = type(ex) == "table"
-            and (ex.EnableParticlesWhiteList == true
-                or ex.EnableParticlesAI == true)
         for i = 1, #parts do
-            local part = parts[i]
-            if part and type(part.effect) == "string"
-                and (not guardActive or whitelisted(cfg, part.effect)
-                    or autoSafeEffect(part.effect, ex)) then
-                allowed[#allowed + 1] = part
+            if partGate(cfg, parts[i]) then
+                allowed[#allowed + 1] = parts[i]
             end
         end
         if #allowed == 0 then
@@ -29226,8 +29703,8 @@ local function resolveDelivery(cfg)
 
     if type(ex) ~= "table" then
         -- No readable policy means no list to honour. When a guard is running
-        -- without a readable config, use the white camera flash instead of
-        -- guessing; without a guard the selected white recipe is used as-is.
+        -- without a readable config, use the white smoke instead of guessing;
+        -- without a guard the selected white recipe is used as-is.
         if waveShieldStarted() then
             return {
                 name = method.name,
@@ -29243,11 +29720,8 @@ local function resolveDelivery(cfg)
     local parts = method.parts or { method }
     local allowed = {}
     for i = 1, #parts do
-        local part = parts[i]
-        if part and type(part.effect) == "string"
-            and (whitelisted(cfg, part.effect)
-                or autoSafeEffect(part.effect, ex)) then
-            allowed[#allowed + 1] = part
+        if partGate(cfg, parts[i]) then
+            allowed[#allowed + 1] = parts[i]
         end
     end
 
@@ -29267,9 +29741,9 @@ local function resolveDelivery(cfg)
                 shell = method.shell,
             }
         end
-        -- The list exists but neither white entry is listed. The camera
-        -- flash is the last white fallback; it keeps the pulse white instead
-        -- of failing closed into an empty loop.
+        -- The list exists but neither white entry is listed. White smoke is
+        -- the last fallback; it keeps the pulse white instead of failing
+        -- closed into an empty loop.
         return {
             name = method.name,
             kind = "ptfx",
@@ -29415,10 +29889,10 @@ local function emitShellAt(burst, limit, index)
     if index <= 6 then
         local axis = SHELL_AXES[index]
         if not axis then return 0 end
-        -- Alternate the two allowed effects on the inner halo so the red and
-        -- yellow parts are mixed at the head instead of living on separate
-        -- layers. If the whitelist filtered one part, both slots point at the
-        -- same effect and the colour is unchanged.
+        -- Alternate the two allowed effects on the inner halo so the white
+        -- smoke and the white camera flash are mixed at the head instead of
+        -- living on separate layers. If the guard filtered one part, both
+        -- slots point at the same effect and the white is unchanged.
         part = flip and burst.ringPart or burst.axisPart
         local radius = SHELL_AXIS_RADIUS * (0.94 + math.random() * 0.12)
         x = burst.hx + axis[1] * radius
@@ -30002,6 +30476,12 @@ local function tickCore()
     local selectedIsFlashbang = selectedMethod ~= nil
         and selectedMethod.kind == "explosion"
     local effective = resolveDelivery(cfg)
+    if FL.needsWire and effective then
+        FL.wire = {
+            hash = GetHashKey(CAMERA_FLASH_FX),
+            expires = now() + WIRE_TTL,
+        }
+    end
     FL.effective = effective
     FL.lastEffect = effective and effective.parts
         and effective.parts[1] and effective.parts[1].effect or nil
@@ -30203,6 +30683,8 @@ function FL.stop(reason)
     FL.reason = reason
     FL.effective = nil
     FL.lastEffect = nil
+    FL.wire = nil
+    FL.needsWire = false
     FL.localOnly = false
     FL.remoteOnly = false
     FL.explosionBlocked = false
@@ -45437,6 +45919,968 @@ return CY
 
 end)(O,S,Menu)
 
+S.xeroshield = (function(O,S,Menu)
+local X = {}
+
+X.active = false
+X.armed = false
+X.suspended = false
+X.resource = nil
+X.modelTime = 0
+X.voiceRange = 3.0
+X.nextResolve = 0
+X.hooksInstalled = false
+X.hookFailures = 0
+X.tokenCounter = 0
+X.maxSeal = 4 * 1024 * 1024
+X.stats = {
+    decoded = 0,
+    rewrites = 0,
+    fallbacks = 0,
+    large = 0,
+    broken = 0,
+    nui = 0,
+    state = 0,
+    hooks = 0,
+    events = 0,
+    errors = 0,
+}
+
+local TBL2 = {
+    184, 125, 185, 215, 60, 47, 194, 192, 10, 250, 243, 215, 80, 70, 166, 143,
+    159, 127, 217, 191, 233, 221, 194, 234, 255, 49, 169, 108, 141, 235, 175,
+    148, 19, 126, 205, 50, 53, 15, 193, 65, 183,
+}
+
+local TBL_EVENT = {
+    174, 136, 7, 12, 77, 50, 229, 200, 155, 68, 89, 15, 16, 8, 241, 28, 150,
+    222, 149, 192, 194, 179, 156, 220, 130, 112, 200, 221, 72, 118, 50, 221,
+    94, 107, 165, 2, 79, 4, 239, 135, 171, 185, 24, 241, 222, 214, 49, 191,
+    169, 53,
+}
+
+local KEEP = {
+    heartbeat_sv = true,
+    checkspoof = true,
+    menuOpened = true,
+    menuClosed = true,
+    requestServerCallback = true,
+}
+
+local EVENTS = {
+    "xero:unsignedevents:clientspoofedbullet",
+    "xero:unsignedevents:clientfreecamcheck",
+}
+
+local NUI_TYPES = {
+    "XeroScreenshot",
+    "xeroScreenshot",
+    "xeroRecord",
+    "xeroOcrSCAN",
+    "xeroStream",
+}
+
+local function deriveKey(arg)
+    local out = {}
+    local n14 = (#arg * 113 + 47) % 256
+    for n15 = 1, #arg do
+        local v = arg[n15]
+        local n16 = (n14 + v * 29 + n15 * 71) % 256
+        local n17 = (n16 + n15 * 11) % 8
+        local n18 = (v ~ n16 ~ ((n15 * 193 + 61) % 256)) % 256
+        if n17 > 0 then
+            n18 = ((n18 << n17) | (n18 >> (8 - n17))) % 256
+        end
+        local n19 = (n18 + n16 + n15 * 23) % 256
+        out[n15] = n19
+        n14 = (n16 ~ n19 ~ ((n15 * 41) % 256)) % 256
+    end
+    return out
+end
+
+local KEY2 = deriveKey(TBL2)
+
+local function encodeEventName(eventName)
+    local str = tostring(eventName or "")
+    local key = deriveKey(TBL_EVENT)
+    local n = #key
+    if n == 0 then return nil end
+    local out = {}
+    local salt = 167
+    local checksum = 0
+    for i = 1, #str do
+        local k = key[(i - 1 + salt) % n + 1]
+        local byte = (str:byte(i) + k + salt + i * 5) % 256
+        out[i + 1] = string.format("%02X", byte)
+        checksum = checksum ~ byte
+        salt = (byte ~ k ~ i) % 256
+    end
+    out[1] = string.format("%02X", checksum % 256)
+    return table.concat(out)
+end
+
+local DROP_EVENT = encodeEventName("clientDrop")
+local MODULE_BAN_EVENT = encodeEventName("moduleBanLocal")
+local BROKEN_EVENT = encodeEventName("brokenGame")
+local NOOP_EVENT = encodeEventName("noopEvent1")
+EVENTS[#EVENTS + 1] = "clientDrop"
+EVENTS[#EVENTS + 1] = "moduleBanLocal"
+if DROP_EVENT and DROP_EVENT ~= "clientDrop" then EVENTS[#EVENTS + 1] = DROP_EVENT end
+if MODULE_BAN_EVENT and MODULE_BAN_EVENT ~= "moduleBanLocal" then
+    EVENTS[#EVENTS + 1] = MODULE_BAN_EVENT
+end
+X.dropEvent = DROP_EVENT
+X.moduleBanEvent = MODULE_BAN_EVENT
+X.brokenEvent = BROKEN_EVENT
+X.noopEvent = NOOP_EVENT
+
+local function decodeByte(byteValue, key, position)
+    local n14 = (byteValue ~ ((key * 31 + position * 13 + 93) % 256)) % 256
+    local n15 = (key + position * 17) % 8
+    if n15 > 0 then
+        return ((n14 >> n15) | (n14 << (8 - n15))) % 256
+    end
+    return n14
+end
+
+local function encodeByte(byteValue, key, position)
+    local n14 = (key + position * 17) % 8
+    if n14 > 0 then
+        byteValue = ((byteValue << n14) | (byteValue >> (8 - n14))) % 256
+    end
+    return (byteValue ~ ((key * 31 + position * 13 + 93) % 256)) % 256
+end
+
+local function unseal(text)
+    if type(text) ~= "string" or #text <= 2 then return nil end
+    local checksum = 0
+    for i = 1, #text do
+        checksum = checksum ~ text:byte(i)
+    end
+    if (checksum % 256) ~= 0 then return nil end
+
+    local salt = text:byte(2)
+    local n16 = salt
+    local out = {}
+    for i = 1, #text - 2 do
+        local n17 = #text - i + 1
+        local v8 = text:byte(n17)
+        local byte = decodeByte(v8, salt ~ n16, i)
+        local v9 = KEY2[(i - 1 + salt + (n16 % 4)) % #KEY2 + 1]
+        out[i] = string.char((byte - v9 - n16 - i * 3 - salt) % 256)
+        n16 = (byte ~ v9 ~ i ~ ((salt + i * 17) % 256)) % 256
+    end
+    return table.concat(out)
+end
+
+local function seal(text)
+    if type(text) ~= "string" then return nil end
+    local salt = math.random(0, 255)
+    local n16 = salt
+    local n17 = salt
+    local out = {}
+    for i = 1, #text do
+        local v8 = text:byte(i)
+        local v9 = KEY2[(i - 1 + salt + (n16 % 4)) % #KEY2 + 1]
+        local n19 = (v8 + v9 + n16 + i * 3 + salt) % 256
+        local v10 = encodeByte(n19, salt ~ n16, i)
+        out[#text - i + 3] = string.char(v10)
+        n17 = (n17 ~ v10) % 256
+        n16 = (n19 ~ v9 ~ i ~ ((salt + i * 17) % 256)) % 256
+    end
+    out[1] = string.char(n17 % 256)
+    out[2] = string.char(salt)
+    return table.concat(out)
+end
+
+local function skipValue(s, pos)
+    local b = s:byte(pos)
+    if not b then return nil end
+    if b <= 0x7f or b >= 0xe0 then return pos + 1 end
+    if b >= 0xa0 and b <= 0xbf then return pos + 1 + (b - 0xa0) end
+    if b >= 0x90 and b <= 0x9f then
+        local count = b - 0x90
+        pos = pos + 1
+        for _ = 1, count do
+            pos = skipValue(s, pos)
+            if not pos then return nil end
+        end
+        return pos
+    end
+    if b >= 0x80 and b <= 0x8f then
+        local count = (b - 0x80) * 2
+        pos = pos + 1
+        for _ = 1, count do
+            pos = skipValue(s, pos)
+            if not pos then return nil end
+        end
+        return pos
+    end
+    if b == 0xc0 or b == 0xc2 or b == 0xc3 then return pos + 1 end
+    if b == 0xcc or b == 0xd0 then return pos + 2 end
+    if b == 0xcd or b == 0xd1 then return pos + 3 end
+    if b == 0xce or b == 0xd2 or b == 0xca then return pos + 5 end
+    if b == 0xcf or b == 0xd3 or b == 0xcb then return pos + 9 end
+    if b == 0xd9 then local n = s:byte(pos + 1); return n and pos + 2 + n end
+    if b == 0xda then
+        local a, c = s:byte(pos + 1, pos + 2)
+        if not (a and c) then return nil end
+        return pos + 3 + a * 256 + c
+    end
+    if b == 0xdb then
+        local a, c, d, e = s:byte(pos + 1, pos + 4)
+        if not (a and c and d and e) then return nil end
+        return pos + 5 + ((a * 256 + c) * 65536 + d * 256 + e)
+    end
+    if b == 0xc4 then local n = s:byte(pos + 1); return n and pos + 2 + n end
+    if b == 0xc5 then
+        local a, c = s:byte(pos + 1, pos + 2)
+        if not (a and c) then return nil end
+        return pos + 3 + a * 256 + c
+    end
+    if b == 0xc6 then
+        local a, c, d, e = s:byte(pos + 1, pos + 4)
+        if not (a and c and d and e) then return nil end
+        return pos + 5 + ((a * 256 + c) * 65536 + d * 256 + e)
+    end
+    if b == 0xd4 then return pos + 3 end
+    if b == 0xd5 then return pos + 4 end
+    if b == 0xd6 then return pos + 6 end
+    if b == 0xd7 then return pos + 10 end
+    if b == 0xd8 then return pos + 18 end
+    if b == 0xc7 then local n = s:byte(pos + 1); return n and pos + 3 + n end
+    if b == 0xc8 then
+        local a, c = s:byte(pos + 1, pos + 2)
+        if not (a and c) then return nil end
+        return pos + 4 + a * 256 + c
+    end
+    if b == 0xc9 then
+        local a, c, d, e = s:byte(pos + 1, pos + 4)
+        if not (a and c and d and e) then return nil end
+        return pos + 6 + ((a * 256 + c) * 65536 + d * 256 + e)
+    end
+    if b == 0xdc or b == 0xdd then
+        local count, advance
+        if b == 0xdc then
+            local a, c = s:byte(pos + 1, pos + 2)
+            if not (a and c) then return nil end
+            count, advance = a * 256 + c, 3
+        else
+            local a, c, d, e = s:byte(pos + 1, pos + 4)
+            if not (a and c and d and e) then return nil end
+            count, advance = (a * 256 + c) * 65536 + d * 256 + e, 5
+        end
+        pos = pos + advance
+        for _ = 1, count do
+            pos = skipValue(s, pos)
+            if not pos then return nil end
+        end
+        return pos
+    end
+    if b == 0xde or b == 0xdf then
+        local count, advance
+        if b == 0xde then
+            local a, c = s:byte(pos + 1, pos + 2)
+            if not (a and c) then return nil end
+            count, advance = a * 256 + c, 3
+        else
+            local a, c, d, e = s:byte(pos + 1, pos + 4)
+            if not (a and c and d and e) then return nil end
+            count, advance = (a * 256 + c) * 65536 + d * 256 + e, 5
+        end
+        pos = pos + advance
+        for _ = 1, count * 2 do
+            pos = skipValue(s, pos)
+            if not pos then return nil end
+        end
+        return pos
+    end
+    return nil
+end
+
+local function readStringArg(payload, argIndex)
+    if type(payload) ~= "string" or #payload < 2 then return nil end
+    local b = payload:byte(1)
+    local count, pos
+    if b >= 0x90 and b <= 0x9f then
+        count, pos = b - 0x90, 2
+    elseif b == 0xdc then
+        local a, c = payload:byte(2, 3)
+        if not (a and c) then return nil end
+        count, pos = a * 256 + c, 4
+    elseif b == 0xdd then
+        local a, c, d, e = payload:byte(2, 5)
+        if not (a and c and d and e) then return nil end
+        count, pos = (a * 256 + c) * 65536 + d * 256 + e, 6
+    else
+        return nil
+    end
+    if count < argIndex then return nil end
+    for _ = 2, argIndex do
+        pos = skipValue(payload, pos)
+        if not pos then return nil end
+    end
+
+    local h = payload:byte(pos)
+    if not h then return nil end
+    local length, start
+    if h >= 0xa0 and h <= 0xbf then
+        length, start = h - 0xa0, pos + 1
+    elseif h == 0xd9 then
+        length, start = payload:byte(pos + 1), pos + 2
+    elseif h == 0xda then
+        local a, c = payload:byte(pos + 1, pos + 2)
+        if not (a and c) then return nil end
+        length, start = a * 256 + c, pos + 3
+    elseif h == 0xdb then
+        local a, c, d, e = payload:byte(pos + 1, pos + 4)
+        if not (a and c and d and e) then return nil end
+        length, start = (a * 256 + c) * 65536 + d * 256 + e, pos + 5
+    elseif h == 0xc4 then
+        length, start = payload:byte(pos + 1), pos + 2
+    elseif h == 0xc5 then
+        local a, c = payload:byte(pos + 1, pos + 2)
+        if not (a and c) then return nil end
+        length, start = a * 256 + c, pos + 3
+    elseif h == 0xc6 then
+        local a, c, d, e = payload:byte(pos + 1, pos + 4)
+        if not (a and c and d and e) then return nil end
+        length, start = (a * 256 + c) * 65536 + d * 256 + e, pos + 5
+    else
+        return nil
+    end
+    if not length or start + length - 1 > #payload then return nil end
+    return payload:sub(start, start + length - 1), pos, start + length - 1
+end
+
+local function packString(text)
+    local n = #text
+    if n <= 31 then
+        return string.char(0xa0 + n) .. text
+    elseif n <= 255 then
+        return string.char(0xd9, n) .. text
+    elseif n <= 65535 then
+        return string.char(0xda, math.floor(n / 256), n % 256) .. text
+    end
+    local a = math.floor(n / 16777216) % 256
+    local b = math.floor(n / 65536) % 256
+    local c = math.floor(n / 256) % 256
+    local d = n % 256
+    return string.char(0xdb, a, b, c, d) .. text
+end
+
+local TOKEN_ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+local function fallbackToken()
+    X.tokenCounter = X.tokenCounter + 1
+    local out = {}
+    for i = 1, 12 do
+        local n = math.random(1, 62)
+        out[i] = TOKEN_ALPHABET:sub(n, n)
+    end
+    return table.concat(out) .. tostring(X.tokenCounter)
+end
+
+local function buildFallback()
+    local text = '{"name":"menuOpened","data":{},"tamper":"' .. fallbackToken() .. '"}'
+    local sealed = seal(text)
+    if not sealed then return nil end
+    return packString(sealed)
+end
+
+local function safeBuildFallback()
+    local ok, packed = pcall(buildFallback)
+    if ok then return packed end
+    return nil
+end
+
+local CACHED_FALLBACK = safeBuildFallback()
+
+local function freshFallback()
+    return safeBuildFallback() or CACHED_FALLBACK
+end
+
+local function topLevelName(text)
+    if type(text) ~= "string" then return nil end
+    local depth = 0
+    local i = 1
+    local n = #text
+    while i <= n do
+        local c = text:byte(i)
+        if c == 34 then
+            local startPos = i + 1
+            local j = startPos
+            local escaped = false
+            while j <= n do
+                local ch = text:byte(j)
+                if escaped then
+                    escaped = false
+                elseif ch == 92 then
+                    escaped = true
+                elseif ch == 34 then
+                    break
+                end
+                j = j + 1
+            end
+            if j > n then return nil end
+            local key = text:sub(startPos, j - 1)
+            if depth == 1 and key == "name" then
+                local k = j + 1
+                while k <= n do
+                    local ws = text:byte(k)
+                    if ws ~= 32 and ws ~= 9 and ws ~= 10 and ws ~= 13 then break end
+                    k = k + 1
+                end
+                if text:byte(k) == 58 then
+                    k = k + 1
+                    while k <= n do
+                        local ws = text:byte(k)
+                        if ws ~= 32 and ws ~= 9 and ws ~= 10 and ws ~= 13 then break end
+                        k = k + 1
+                    end
+                    if text:byte(k) == 34 then
+                        local valueStart = k + 1
+                        local valueEnd = valueStart
+                        local valueEscaped = false
+                        while valueEnd <= n do
+                            local ch = text:byte(valueEnd)
+                            if valueEscaped then
+                                valueEscaped = false
+                            elseif ch == 92 then
+                                valueEscaped = true
+                            elseif ch == 34 then
+                                break
+                            end
+                            valueEnd = valueEnd + 1
+                        end
+                        if valueEnd > n then return nil end
+                        return text:sub(valueStart, valueEnd - 1), valueStart, valueEnd - 1
+                    end
+                end
+            end
+            i = j
+        elseif c == 123 or c == 91 then
+            depth = depth + 1
+        elseif c == 125 or c == 93 then
+            depth = depth - 1
+            if depth < 0 then return nil end
+        end
+        i = i + 1
+    end
+    return nil
+end
+
+local function topLevelField(text, field)
+    if type(text) ~= "string" or type(field) ~= "string" then return nil end
+    local depth = 0
+    local i = 1
+    local n = #text
+    while i <= n do
+        local c = text:byte(i)
+        if c == 34 then
+            local startPos = i + 1
+            local j = startPos
+            local escaped = false
+            while j <= n do
+                local ch = text:byte(j)
+                if escaped then
+                    escaped = false
+                elseif ch == 92 then
+                    escaped = true
+                elseif ch == 34 then
+                    break
+                end
+                j = j + 1
+            end
+            if j > n then return nil end
+            local key = text:sub(startPos, j - 1)
+            if depth == 1 and key == field then
+                local k = j + 1
+                while k <= n do
+                    local ws = text:byte(k)
+                    if ws ~= 32 and ws ~= 9 and ws ~= 10 and ws ~= 13 then break end
+                    k = k + 1
+                end
+                if text:byte(k) ~= 58 then return nil end
+                k = k + 1
+                while k <= n do
+                    local ws = text:byte(k)
+                    if ws ~= 32 and ws ~= 9 and ws ~= 10 and ws ~= 13 then break end
+                    k = k + 1
+                end
+                local valueStart = k
+                local b = text:byte(k)
+                if not b then return nil end
+                if b == 34 then
+                    local p = k + 1
+                    local esc = false
+                    while p <= n do
+                        local ch = text:byte(p)
+                        if esc then
+                            esc = false
+                        elseif ch == 92 then
+                            esc = true
+                        elseif ch == 34 then
+                            return valueStart, p
+                        end
+                        p = p + 1
+                    end
+                    return nil
+                elseif b == 123 or b == 91 then
+                    local open = b
+                    local close = (b == 123) and 125 or 93
+                    local d = 0
+                    local p = k
+                    local inStr = false
+                    local esc = false
+                    while p <= n do
+                        local ch = text:byte(p)
+                        if inStr then
+                            if esc then
+                                esc = false
+                            elseif ch == 92 then
+                                esc = true
+                            elseif ch == 34 then
+                                inStr = false
+                            end
+                        else
+                            if ch == 34 then
+                                inStr = true
+                            elseif ch == open then
+                                d = d + 1
+                            elseif ch == close then
+                                d = d - 1
+                                if d == 0 then return valueStart, p end
+                            end
+                        end
+                        p = p + 1
+                    end
+                    return nil
+                else
+                    local p = k
+                    while p <= n do
+                        local ch = text:byte(p)
+                        if ch == 44 or ch == 125 or ch == 93 then
+                            return valueStart, p - 1
+                        end
+                        p = p + 1
+                    end
+                    return nil
+                end
+            end
+            i = j
+        elseif c == 123 or c == 91 then
+            depth = depth + 1
+        elseif c == 125 or c == 93 then
+            depth = depth - 1
+            if depth < 0 then return nil end
+        end
+        i = i + 1
+    end
+    return nil
+end
+
+local function readVoiceRange()
+    local network = nil
+    local mumble = nil
+    if type(NetworkGetTalkerProximity) == "function" then
+        local ok, v = pcall(NetworkGetTalkerProximity)
+        if ok and type(v) == "number" then network = v end
+    end
+    if type(MumbleGetTalkerProximity) == "function" then
+        local ok, v = pcall(MumbleGetTalkerProximity)
+        if ok and type(v) == "number" then mumble = v end
+    end
+    if network and mumble then
+        if network >= mumble then return network end
+        return mumble
+    end
+    if network then return network end
+    if mumble then return mumble end
+    return 3.0
+end
+
+function X.stateBag(key)
+    if type(key) ~= "string" then return nil end
+    if key == "xeromodeltime" then
+        X.stats.state = X.stats.state + 1
+        return { state = X.modelTime }
+    end
+    if key == "xerocameraid" then
+        X.stats.state = X.stats.state + 1
+        return { state = 0 }
+    end
+    if key == "xerogodmode" or key == "xeroinvisible"
+        or key == "xeroghosted" or key == "xerospectate" then
+        X.stats.state = X.stats.state + 1
+        return { state = true }
+    end
+    if key == "xerovoicerange" then
+        X.stats.state = X.stats.state + 1
+        return { state = X.voiceRange }
+    end
+    return nil
+end
+
+function X.blockNui(json)
+    if type(json) ~= "string" then return false end
+    for i = 1, #NUI_TYPES do
+        local kind = NUI_TYPES[i]
+        if string.find(json, '"type"%s*:%s*"' .. kind .. '"', 1) then
+            X.stats.nui = X.stats.nui + 1
+            return true
+        end
+    end
+    return false
+end
+
+local function fallbackRewrite(name, payload, headerPos, endPos, emptyTail)
+    local packed = freshFallback()
+    if not packed or not headerPos or not endPos then
+        X.stats.errors = X.stats.errors + 1
+        return nil
+    end
+    X.stats.fallbacks = X.stats.fallbacks + 1
+    local tail = emptyTail and "\x80" or payload:sub(endPos + 1)
+    return name, payload:sub(1, headerPos - 1)
+        .. packed
+        .. tail
+end
+
+function X.onOutbound(name, payload)
+    if not X.active then return nil end
+    if type(payload) ~= "string" then return nil end
+
+    -- brokenGame is the guard's pre-channel integrity report. It is not
+    -- sealed, so the sealed path below cannot see it; rename it in place to a
+    -- same-length event with no server handler. The payload is left untouched.
+    if name == "brokenGame" then
+        X.stats.broken = X.stats.broken + 1
+        return "noopEvent1", payload
+    end
+    if BROKEN_EVENT and name == BROKEN_EVENT then
+        X.stats.broken = X.stats.broken + 1
+        if NOOP_EVENT then return NOOP_EVENT, payload end
+        return "noopEvent1", payload
+    end
+
+    if #payload < 3 then return nil end
+
+    -- The executor hands the raw argument array to the callback. XeroShield
+    -- packs the sealed blob as the first argument, but older harnesses and
+    -- some bridges prepend the channel name. Try both shapes; a heartbeat or
+    -- checkspoof that cannot be read is never touched.
+    for argIndex = 1, 2 do
+        local sealed, headerPos, endPos = readStringArg(payload, argIndex)
+        if sealed and #sealed >= 3 then
+            local checksum = 0
+            for i = 1, #sealed do
+                checksum = checksum ~ sealed:byte(i)
+            end
+            if (checksum % 256) == 0 then
+                if #sealed > X.maxSeal then
+                    X.stats.large = X.stats.large + 1
+                    return fallbackRewrite(name, payload, headerPos, endPos)
+                end
+
+                local okUnseal, text = pcall(unseal, sealed)
+                if okUnseal and type(text) == "string"
+                    and text:find('"tamper"', 1, true) then
+                    local msgName = topLevelName(text)
+                    if not msgName then return nil end
+
+                    X.stats.decoded = X.stats.decoded + 1
+                    if KEEP[msgName] then return nil end
+
+                    local plain = text:find('"plainData"%s*:%s*true', 1) ~= nil
+                    local tamperStart, tamperEnd = topLevelField(text, "tamper")
+                    if not tamperStart or not tamperEnd then
+                        return fallbackRewrite(name, payload, headerPos, endPos, plain)
+                    end
+
+                    local tamper = text:sub(tamperStart, tamperEnd)
+                    local rewritten = '{"name":"menuOpened","data":{},"tamper":'
+                        .. tamper .. '}'
+                    local okSeal, newSealed = pcall(seal, rewritten)
+                    if not okSeal or not newSealed then
+                        return fallbackRewrite(name, payload, headerPos, endPos, plain)
+                    end
+
+                    X.stats.rewrites = X.stats.rewrites + 1
+                    local tail = plain and "\x80" or payload:sub(endPos + 1)
+                    return name, payload:sub(1, headerPos - 1)
+                        .. packString(newSealed)
+                        .. tail
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local HOOKS = {
+    {
+        name = "GET_STATE_BAG_VALUE",
+        hash = 0x637F4C75,
+        fn = function(_, key)
+            if not S.xeroHooks then return true end
+            local value = X.stateBag(key)
+            if value == nil then return true end
+            return false, value
+        end,
+    },
+    {
+        name = "SEND_NUI_MESSAGE",
+        hash = 0x78608ACB,
+        fn = function(json)
+            if not S.xeroHooks then return true end
+            if X.blockNui(json) then return false end
+            return true
+        end,
+    },
+    {
+        name = "GET_NUI_CURSOR_POSITION",
+        hash = 0xBDBA226F,
+        fn = function()
+            if not S.xeroHooks then return true end
+            return false, 960, 540
+        end,
+    },
+    {
+        name = "GET_ENTITY_CAN_BE_DAMAGED",
+        hash = 0xD95CC5D2AB15A09F,
+        fn = function(entity)
+            if not S.xeroHooks then return true end
+            local ctx = O.Ctx
+            if not ctx or entity ~= ctx.ped or ctx.ped == 0 then return true end
+            return false, true
+        end,
+    },
+    {
+        name = "GET_ENTITY_PROOFS",
+        hash = 0xBE8CD9BE829BBEBF,
+        fn = function(entity)
+            if not S.xeroHooks then return true end
+            local ctx = O.Ctx
+            if not ctx or entity ~= ctx.ped or ctx.ped == 0 then return true end
+            return false,
+                false, false, false, false, false, false, false, false, false
+        end,
+    },
+    {
+        name = "NETWORK_IS_LOCAL_PLAYER_INVINCIBLE",
+        hash = 0x8A8694B48715B000,
+        fn = function()
+            if not S.xeroHooks then return true end
+            return false, false
+        end,
+    },
+    {
+        name = "GET_FINAL_RENDERED_CAM_FAR_DOF",
+        hash = 0x9780F32BCAF72431,
+        fn = function()
+            if not S.xeroHooks then return true end
+            return false, 0.0
+        end,
+    },
+}
+
+local function resourceStarted(resource)
+    if type(resource) ~= "string" then return false end
+    if type(GetResourceState) ~= "function" then return true end
+    local ok, state = pcall(GetResourceState, resource)
+    return ok and state == "started"
+end
+
+function X.resolve()
+    for i = 1, #S.acs do
+        if S.acs[i].vendor == "xeroshield" and resourceStarted(S.acs[i].resource) then
+            return S.acs[i].resource
+        end
+    end
+
+    local api = rawget(_G, "Susano")
+    if type(api) == "table" and type(api.FindEvent) == "function" then
+        local ok, entries = pcall(api.FindEvent, "xero:unsignedevents:", false)
+        if ok and type(entries) == "table" then
+            for i = 1, #entries do
+                local entry = entries[i]
+                if type(entry) == "table" and resourceStarted(entry.resource) then
+                    return entry.resource
+                end
+            end
+        end
+    end
+
+    -- A renamed resource can miss the exact-name list. The guard still
+    -- registers its two unsigned handlers, so the event inventory names the
+    -- owner even when FindEvent is unavailable on this executor build.
+    if type(api) == "table" and type(api.GetAllEvent) == "function" then
+        local ok, entries = pcall(api.GetAllEvent)
+        if ok and type(entries) == "table" then
+            for i = 1, #entries do
+                local entry = entries[i]
+                if type(entry) == "table"
+                    and type(entry.event) == "string"
+                    and string.find(entry.event, "xero:unsignedevents:", 1, true)
+                    and resourceStarted(entry.resource) then
+                    return entry.resource
+                end
+            end
+        end
+    end
+
+    local names = { "Xeroshield", "xeroshield", "XeroShield", "xeroshieldac" }
+    for i = 1, #names do
+        if resourceStarted(names[i]) then return names[i] end
+    end
+    return nil
+end
+
+function X.installHooks()
+    local api = rawget(_G, "Susano")
+    if type(api) ~= "table" or type(api.HookNative) ~= "function" then
+        X.hooksInstalled = false
+        return false
+    end
+    local installed, failed = 0, 0
+    for i = 1, #HOOKS do
+        local entry = HOOKS[i]
+        if type(api.UnhookNative) == "function" then
+            pcall(api.UnhookNative, entry.hash)
+        end
+        local ok, result = pcall(api.HookNative, entry.hash, entry.fn)
+        if ok and result ~= false then
+            installed = installed + 1
+        else
+            failed = failed + 1
+        end
+    end
+    X.hooksInstalled = installed > 0
+    X.hookFailures = failed
+    X.stats.hooks = installed
+    if failed > 0 then
+        O.log("xeroshield: %d/%d hooks failed", failed, #HOOKS)
+    end
+    return installed > 0
+end
+
+function X.removeHooks()
+    local api = rawget(_G, "Susano")
+    if type(api) == "table" and type(api.UnhookNative) == "function" then
+        for i = 1, #HOOKS do
+            pcall(api.UnhookNative, HOOKS[i].hash)
+        end
+    end
+    X.hooksInstalled = false
+    X.stats.hooks = 0
+end
+
+function X.blockEvents()
+    local blocked = 0
+    for i = 1, #EVENTS do
+        if S.setBlocked(EVENTS[i], true) then blocked = blocked + 1 end
+    end
+    X.stats.events = blocked
+    return blocked
+end
+
+function X.arm()
+    X.suspended = false
+    if X.armed then return true end
+    if #S.acs == 0 and type(S.scan) == "function" then
+        pcall(S.scan)
+    end
+    local resource = X.resolve()
+    if not resource then
+        X.active = false
+        X.armed = false
+        S.xeroHooks = false
+        return false, "Xeroshield resource not detected"
+    end
+    if type(GetResourceState) == "function" then
+        local ok, state = pcall(GetResourceState, resource)
+        if not ok or state ~= "started" then
+            X.active = false
+            X.armed = false
+            S.xeroHooks = false
+            return false, "resource not started"
+        end
+    end
+
+    X.resource = resource
+    X.active = true
+    X.armed = true
+    S.xeroHooks = true
+    X.modelTime = GetGameTimer()
+    X.voiceRange = readVoiceRange()
+    X.nextResolve = GetGameTimer() + 10000
+    X.installHooks()
+    X.blockEvents()
+    Menu.__vgd_xeroOutbound = X.onOutbound
+    Menu.__vgd_xeroStats = X.stats
+    O.log("xeroshield: armed on %s", resource)
+    return true
+end
+
+function X.autoArm()
+    if X.suspended then return false end
+    if X.armed then return true end
+    return X.arm()
+end
+
+function X.tick()
+    local now = GetGameTimer()
+    if X.active then
+        X.modelTime = now
+        X.voiceRange = readVoiceRange()
+        if X.resource and type(GetResourceState) == "function" then
+            local ok, state = pcall(GetResourceState, X.resource)
+            if not ok or state ~= "started" then
+                X.disarm(false)
+                X.nextResolve = now + 10000
+            end
+        end
+        return
+    end
+    if now >= X.nextResolve then
+        X.nextResolve = now + 10000
+        X.autoArm()
+    end
+end
+
+function X.disarm(suspend)
+    X.active = false
+    X.armed = false
+    X.suspended = suspend ~= false
+    S.xeroHooks = false
+    Menu.__vgd_xeroOutbound = nil
+    X.removeHooks()
+    O.log("xeroshield: disarmed")
+    return true
+end
+
+function X.status()
+    if X.suspended then return "suspended" end
+    if X.armed then
+        return ("armed on %s (decode=%d rewrite=%d fallback=%d broken=%d nui=%d hooks=%d events=%d)"):format(
+            tostring(X.resource), X.stats.decoded, X.stats.rewrites,
+            X.stats.fallbacks, X.stats.broken, X.stats.nui, X.stats.hooks, X.stats.events)
+    end
+    if X.resolve() then return "detected, not armed" end
+    return "not detected"
+end
+
+X.decode = unseal
+X.encode = seal
+X.readArg = readStringArg
+X.packString = packString
+X.rewriteName = replaceName
+X.hooks = HOOKS
+
+return X
+end)(O,S,Menu)
+
 -- ---------------------------------------------------------------------------
 -- PART: 07_menu.lua
 -- ---------------------------------------------------------------------------
@@ -45487,6 +46931,9 @@ function UI.panic()
     FA.disable()
     FP.disable()
     S.cyberac.disarm()
+    if type(S.xeroshield) == "table" and type(S.xeroshield.disarm) == "function" then
+        S.xeroshield.disarm()
+    end
     if type(Menu.SeedFull) == "table" and type(Menu.SeedFull.set) == "function" then
         Menu.SeedFull.set(false)
     end
@@ -45831,6 +47278,9 @@ Menu.__vgdUniversalBypass = function()
     -- the canary keeps reaching the server instead of starving its 42 s
     -- timeout. autoArm is a no-op when the resource is absent.
     S.cyberac.autoArm()
+    if type(S.xeroshield) == "table" and type(S.xeroshield.autoArm) == "function" then
+        S.xeroshield.autoArm()
+    end
     return true
 end
 
@@ -45910,6 +47360,10 @@ local function installBypassProfiles()
         { key = "cyberac", label = "CyberAC", apply = function()
             local ok, reason = S.cyberac.arm()
             if not ok then O.log("cyberac: %s", tostring(reason)) end
+        end },
+        { key = "xeroshield", label = "Xeroshield", apply = function()
+            local ok, reason = S.xeroshield.arm()
+            if not ok then O.log("xeroshield: %s", tostring(reason)) end
         end },
     }
 
@@ -46007,6 +47461,7 @@ local function installBypassProfiles()
             Menu.__vgdSetBypassProfile("auto")
         end },
         profileAction("cyberac"),
+        profileAction("xeroshield"),
     }
 
     Menu.__vgdBypassProfileSync()
@@ -46033,6 +47488,10 @@ local AC_EVENT_GROUPS = {
     { name = "WaveShield", events = {
         { "__WaveShield:takeScreenShot", true },
         { "__WaveShield:uploadCapturedGameplay", true },
+    } },
+    { name = "Xeroshield", events = {
+        { "xero:unsignedevents:clientspoofedbullet", true },
+        { "xero:unsignedevents:clientfreecamcheck", true },
     } },
     { name = "EasyAdmin", events = {
         { "EasyAdmin:CaptureScreenshot", true },
@@ -56023,7 +57482,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-05-r146"
+local MENU_REV = "2026-12-05-r149"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -56921,6 +58380,9 @@ function UI.boot()
     -- also the retry path when the resource starts after this loader.
     S.cyberac.autoArm()
     O.every("cyberac", 10000, S.cyberac.tick, 2500)
+
+    S.xeroshield.autoArm()
+    O.every("xeroshield", 500, S.xeroshield.tick, 100)
 
     -- Delayed second pass: a stale menu instance or a late AddCategory call
     -- cannot keep the old Vanguard category alive.
