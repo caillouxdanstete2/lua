@@ -20694,8 +20694,8 @@ end
 
 function Menu.VgdNotify(message)
     message = tostring(message or "")
-    if type(Notify) == "function" then
-        pcall(Notify, message)
+    if type(Menu.__vgdNotify) == "function" then
+        pcall(Menu.__vgdNotify, message)
     elseif type(Menu.Notify) == "function" then
         pcall(Menu.Notify, message)
     else
@@ -21504,6 +21504,10 @@ local function Notify(message, colour)
     }
     if #Toasts > 6 then table.remove(Toasts, 1) end
     Log("INFO", "%s", message)
+end
+
+Menu.__vgdNotify = function(message, colour)
+    Notify(message, colour)
 end
 
 local function CurrentBone()
@@ -22721,34 +22725,9 @@ end
 --------------------------------------------------------------------------------
 
 local function DrawToasts()
-    if #Toasts == 0 then return end
-    if type(Api.DrawRectFilled) ~= "function" or type(Api.DrawText) ~= "function" then return end
-
-    local now = GetGameTimer()
-
-    for i = #Toasts, 1, -1 do
-        if now - (Toasts[i].at or now) > 6000 then table.remove(Toasts, i) end
-    end
-
-    local x = 24
-    local y = 150
-    local width = 340
-    local height = 24
-    local gap = 4
-
-    for i = 1, #Toasts do
-        local toast = Toasts[i]
-        local age = now - (toast.at or now)
-        local alpha = math.min(1.0, math.max(0.0, (6000 - age) / 900))
-        local colour = toast.colour or C.white
-
-        local top = y + (i - 1) * (height + gap)
-
-        pcall(Api.DrawRectFilled, x, top, width, height, 0.04, 0.04, 0.05, 0.82 * alpha, 4)
-        pcall(Api.DrawRectFilled, x, top, 3, height,
-            colour[1] / 255, colour[2] / 255, colour[3] / 255, alpha, 2)
-        pcall(Api.DrawText, x + 12, top + 4, tostring(toast.text), 15,
-            0.96, 0.96, 0.96, alpha)
+    local style = type(Menu) == "table" and Menu.__vgdNotice or nil
+    if style and type(style.render) == "function" then
+        style.render(Toasts, GetGameTimer())
     end
 end
 
@@ -23619,6 +23598,146 @@ end)()
 -- ============================================================================
 
 ;(function()
+local VGDNotice = {}
+VGDNotice.url = "https://i.imgur.com/oMRHAC5.png"
+VGDNotice.u0 = 119.0 / 512.0
+VGDNotice.v0 = 97.0 / 477.0
+VGDNotice.u1 = 391.0 / 512.0
+VGDNotice.v1 = 369.0 / 477.0
+VGDNotice.texture = nil
+VGDNotice.requested = false
+
+local function NoticeApi()
+    local api = rawget(_G, "Susano")
+    if type(api) == "table" then return api end
+    return nil
+end
+
+local function NoticeFill(x, y, w, h, r, g, b, a, radius)
+    local api = NoticeApi()
+    if api and type(api.DrawRectFilled) == "function" then
+        pcall(api.DrawRectFilled, x, y, w, h, r, g, b, a, radius or 0.0)
+    elseif type(Menu) == "table" and type(Menu.DrawRect) == "function" then
+        pcall(Menu.DrawRect, x, y, w, h, r * 255.0, g * 255.0, b * 255.0, a * 255.0)
+    end
+end
+
+local function NoticeText(x, y, str, size, r, g, b, a)
+    local api = NoticeApi()
+    if api and type(api.DrawText) == "function" then
+        pcall(api.DrawText, x, y, tostring(str), size, r, g, b, a)
+    elseif type(Menu) == "table" and type(Menu.DrawText) == "function" then
+        pcall(Menu.DrawText, x, y, tostring(str), size, r, g, b, a)
+    end
+end
+
+local function NoticeMeasure(str, size)
+    local api = NoticeApi()
+    if api and type(api.GetTextWidth) == "function" then
+        local ok, value = pcall(api.GetTextWidth, tostring(str), size)
+        if ok and type(value) == "number" and value > 0 then return value end
+    end
+    return #tostring(str) * size * 0.52
+end
+
+local function NoticeScreen()
+    local w, h = 1920, 1080
+    if type(GetActiveScreenResolution) == "function" then
+        local ok, a, b = pcall(GetActiveScreenResolution)
+        if ok and type(a) == "number" and type(b) == "number"
+            and a > 32 and b > 32 then
+            w, h = a, b
+        end
+    end
+    return w, h
+end
+
+function VGDNotice.ensureLogo()
+    if VGDNotice.texture then return VGDNotice.texture end
+    if VGDNotice.requested then return nil end
+    local api = NoticeApi()
+    if not api or type(api.HttpGet) ~= "function"
+        or type(api.LoadTextureFromBuffer) ~= "function" then
+        return nil
+    end
+    VGDNotice.requested = true
+    local function load()
+        for attempt = 1, 3 do
+            local ok, status, body = pcall(api.HttpGet, VGDNotice.url)
+            if ok and status == 200 and type(body) == "string" and #body > 100 then
+                local okTex, tex = pcall(api.LoadTextureFromBuffer, body)
+                if okTex and tex and tex ~= 0 then
+                    VGDNotice.texture = tex
+                    return
+                end
+            end
+            if attempt < 3 and type(Wait) == "function" then Wait(3000) end
+        end
+    end
+    if type(CreateThread) == "function" then
+        CreateThread(load)
+    else
+        pcall(load)
+    end
+    return nil
+end
+
+function VGDNotice.drawLogo(tex, x, y, size, alpha)
+    local api = NoticeApi()
+    if not api or type(api.DrawImage) ~= "function" then return end
+    pcall(api.DrawImage, tex, x, y, size, size, 1.0, 1.0, 1.0, alpha, size * 0.5,
+        VGDNotice.u0, VGDNotice.v0, VGDNotice.u1, VGDNotice.v1)
+end
+
+function VGDNotice.render(list, now)
+    if type(list) ~= "table" or #list == 0 then return end
+    now = tonumber(now) or GetGameTimer()
+    for i = #list, 1, -1 do
+        if now - (tonumber(list[i].at) or now) > 6000 then table.remove(list, i) end
+    end
+    if #list == 0 then return end
+    local w, h = NoticeScreen()
+    local s = math.max(0.8, math.min(1.6, h / 1080.0))
+    local size = 16.0 * s
+    local logoSize = 27.0 * s
+    local padL = 14.0 * s
+    local padR = 16.0 * s
+    local gap = 10.0 * s
+    local cardH = 54.0 * s
+    local radius = 11.0 * s
+    local stackGap = 6.0 * s
+    local logo = VGDNotice.ensureLogo()
+    local y0 = h * 0.075
+    for i = 1, #list do
+        local toast = list[i]
+        local age = now - (tonumber(toast.at) or now)
+        local alpha = math.min(1.0, math.max(0.0, age / 180.0))
+        local remaining = 6000 - age
+        if remaining < 450 then alpha = math.min(alpha, remaining / 450.0) end
+        if alpha > 0.01 then
+            local text = tostring(toast.text or "")
+            local textW = NoticeMeasure(text, size)
+            local cardW = padL + padR + textW
+            if logo then cardW = cardW + logoSize + gap end
+            if cardW < 200.0 * s then cardW = 200.0 * s end
+            local x = w * 0.5 - cardW * 0.5
+            local y = y0 + (i - 1) * (cardH + stackGap)
+            NoticeFill(x, y, cardW, cardH, 0.035, 0.05, 0.085, 0.96 * alpha, radius)
+            local textX = x + padL
+            if logo then
+                VGDNotice.drawLogo(logo, x + padL, y + (cardH - logoSize) * 0.5,
+                    logoSize, 0.98 * alpha)
+                textX = textX + logoSize + gap
+            end
+            NoticeText(textX, y + (cardH - size) * 0.5 - 1.0 * s,
+                text, size, 1.0, 1.0, 1.0, 0.97 * alpha)
+        end
+    end
+end
+
+VGDNotice.ensureLogo()
+Menu.__vgdNotice = VGDNotice
+
 -- ---------------------------------------------------------------------------
 -- PART: 00_core.lua
 -- ---------------------------------------------------------------------------
@@ -39002,8 +39121,8 @@ local FA = (function(O,S,B)
 --
 -- Cleanup
 --   Stop order is fixed: abort jobs, unlock and unhook, destroy any script
---   camera, release the body hold, clear listeners and tow, clear focus. The
---   body hold is only released if this module froze it.
+--   camera, release the on-foot body and chassis holds, clear listeners and
+--   tow, clear focus. Each hold is only released if this module set it.
 --
 -- Residual risk
 --   * Server authority over distance, vehicle ownership and damage is not
@@ -39089,13 +39208,27 @@ C.KEY_CONTROL = {
     [C.VK_SHIFT] = 21, [C.VK_LBUTTON] = 24,
 }
 
+-- Full movement, look, attack, vehicle-attack and weapon-wheel set. 24/25
+-- are re-asserted every frame even while the menu is open so a click on the
+-- action carousel can never reach the equipped weapon.
 C.SCRIPT_CONTROLS = {
-    1, 2, 14, 15, 21, 22, 24, 25,
-    30, 31, 32, 33, 34, 35, 36, 37, 44, 45,
+    1, 2, 14, 15, 16, 17, 21, 22, 24, 25,
+    30, 31, 32, 33, 34, 35, 36, 37, 38, 44, 45,
+    68, 69, 70, 91, 92,
+    99, 100, 115, 116, 140, 141, 142,
+    241, 242, 257, 261, 262, 263, 264,
 }
 C.NATIVE_CONTROLS = {
-    14, 15, 21, 22, 24, 25,
-    30, 31, 32, 33, 34, 35, 36, 37, 44, 45,
+    14, 15, 16, 17, 21, 22, 24, 25,
+    30, 31, 32, 33, 34, 35, 36, 37, 38, 44, 45,
+    68, 69, 70, 91, 92,
+    99, 100, 115, 116, 140, 141, 142,
+    241, 242, 257, 261, 262, 263, 264,
+}
+-- Group 2 is the frontend/weapon-wheel layer. Blocking it on both groups is
+-- what stops the wheel HUD flashing through the freecam.
+C.FRONTEND_CONTROLS = {
+    14, 15, 16, 17, 241, 242, 261, 262,
 }
 
 D.planes = {
@@ -39213,6 +39346,9 @@ FA.alphaAt = 0
 FA.heldPed = 0
 FA.heldOwn = false
 FA.heldAt = 0
+FA.heldVeh = 0
+FA.heldVehOwn = false
+FA.heldVehAt = 0
 FA.bodyX = 0.0
 FA.bodyY = 0.0
 FA.bodyZ = 0.0
@@ -39288,21 +39424,42 @@ H.controlAxis = function(pad, control)
     return value
 end
 
-H.disableControls = function(list)
+H.disableControls = function(list, pad)
     if type(DisableControlAction) ~= "function" then return end
     for i = 1, #list do
-        pcall(DisableControlAction, 0, list[i], true)
+        pcall(DisableControlAction, pad or 0, list[i], true)
     end
 end
 
 H.disableScriptControls = function()
     if FA.blockControls == false then return end
-    H.disableControls(C.SCRIPT_CONTROLS)
+    H.disableControls(C.SCRIPT_CONTROLS, 0)
+    H.disableControls(C.FRONTEND_CONTROLS, 2)
 end
 
 H.disableNativeControls = function()
     if FA.blockControls == false then return end
-    H.disableControls(C.NATIVE_CONTROLS)
+    H.disableControls(C.NATIVE_CONTROLS, 0)
+    H.disableControls(C.FRONTEND_CONTROLS, 2)
+end
+
+-- The carousel click and the weapon trigger share the left mouse button. The
+-- control block stops the attack control, but it is applied after the game may
+-- already have latched the click for the frame. DisablePlayerFiring closes that
+-- window: the physical click still reaches the carousel through
+-- GetAsyncKeyState, while the equipped weapon can never discharge.
+H.blockFiring = function()
+    if type(DisablePlayerFiring) == "function" then
+        local player = PlayerId()
+        if type(player) == "number" and player >= 0 then
+            pcall(DisablePlayerFiring, player, true)
+        end
+    end
+    if type(DisableControlAction) ~= "function" then return end
+    pcall(DisableControlAction, 0, 24, true)
+    pcall(DisableControlAction, 0, 257, true)
+    pcall(DisableControlAction, 0, 69, true)
+    pcall(DisableControlAction, 0, 92, true)
 end
 
 H.screenSize = function()
@@ -39330,6 +39487,17 @@ H.shadowText = function(x, y, str, size, r, g, b, a)
     H.text(x + offset, y + offset, str, size, 0.0, 0.0, 0.0,
         (tonumber(a) or 1.0) * 0.62)
     H.text(x, y, str, size, r, g, b, a)
+end
+
+-- DrawTextOutlined gives the carousel the hard 1 px contour the reference
+-- style uses; the shadow fallback keeps older builds drawable.
+H.outlinedText = function(x, y, str, size, r, g, b, a)
+    if type(Susano) == "table" and type(Susano.DrawTextOutlined) == "function" then
+        pcall(Susano.DrawTextOutlined, x, y, tostring(str), size,
+            r, g, b, a, 0.0, 0.0, 0.0, (tonumber(a) or 1.0) * 0.86)
+        return
+    end
+    H.shadowText(x, y, str, size, r, g, b, a)
 end
 
 H.measure = function(str, size)
@@ -39416,7 +39584,7 @@ H.saveBody = function(ped)
     end
 end
 
-H.releaseBody = function()
+H.releaseHeldPed = function()
     local ped = FA.heldPed
     local own = FA.heldOwn
     FA.heldPed = 0
@@ -39426,29 +39594,73 @@ H.releaseBody = function()
     pcall(FreezeEntityPosition, ped, false)
 end
 
+H.releaseHeldVehicle = function()
+    local veh = FA.heldVeh
+    local own = FA.heldVehOwn
+    FA.heldVeh = 0
+    FA.heldVehOwn = false
+    FA.heldVehAt = 0
+    if not own or not veh or veh == 0 or not DoesEntityExist(veh) then return end
+    pcall(FreezeEntityPosition, veh, false)
+end
+
+H.releaseBody = function()
+    H.releaseHeldPed()
+    H.releaseHeldVehicle()
+end
+
 H.holdBody = function(ped, now)
     if not ped or ped == 0 or not DoesEntityExist(ped) then return end
+    if FA.heldPed ~= ped then
+        H.releaseHeldPed()
+        FA.heldPed = ped
+        FA.heldAt = 0
+    end
     now = now or O.now()
-    if FA.heldPed == ped and now - FA.heldAt < C.HOLD_MS then return end
+    if now - FA.heldAt < C.HOLD_MS then return end
+    FA.heldAt = now
     local okRead, frozen = pcall(IsEntityPositionFrozen, ped)
     if okRead and frozen == true then
-        if FA.heldPed ~= ped then FA.heldOwn = false end
-        FA.heldPed = ped
-        FA.heldAt = now
+        FA.heldOwn = false
         return
     end
     local okFreeze = pcall(FreezeEntityPosition, ped, true)
-    if okFreeze then
-        FA.heldPed = ped
-        FA.heldOwn = true
-        FA.heldAt = now
+    if okFreeze then FA.heldOwn = true end
+end
+
+-- In a vehicle the ped is held by the chassis, so the chassis is the object
+-- that must stop. Freezing the ped itself would not stop the vehicle. The
+-- hold is owned and released only when this module set it.
+H.holdVehicle = function(veh, now)
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return end
+    if FA.heldVeh ~= veh then
+        H.releaseHeldVehicle()
+        FA.heldVeh = veh
+        FA.heldVehAt = 0
     end
+    now = now or O.now()
+    if now - FA.heldVehAt < C.HOLD_MS then return end
+    FA.heldVehAt = now
+    local okRead, frozen = pcall(IsEntityPositionFrozen, veh)
+    if okRead and frozen == true then
+        FA.heldVehOwn = false
+        return
+    end
+    local okFreeze = pcall(FreezeEntityPosition, veh, true)
+    if okFreeze then FA.heldVehOwn = true end
 end
 
 H.maintainBody = function(now, ped)
-    if O.Ctx.inVehicle then
-        H.releaseBody()
+    local veh = 0
+    if type(GetVehiclePedIsIn) == "function" then
+        local ok, value = pcall(GetVehiclePedIsIn, ped, false)
+        if ok and type(value) == "number" then veh = value end
+    end
+    if veh ~= 0 then
+        H.releaseHeldPed()
+        H.holdVehicle(veh, now)
     else
+        H.releaseHeldVehicle()
         H.holdBody(ped, now)
     end
 end
@@ -40351,28 +40563,38 @@ H.rayAim = function()
     local hit = false
     local entity = 0
     local hx, hy, hz = ex, ey, ez
+    local ped = PlayerPedId()
 
+    -- GetShapeTestResult status: 0 invalid, 1 pending, 2 complete. The old
+    -- read tested == 0, so every completed probe was discarded and only the
+    -- projectile actions (which fall back to the ray end point) produced an
+    -- effect. The synchronous probe answers on the first read; the async
+    -- fallback is polled until it completes.
     local handle = nil
     if type(StartExpensiveSynchronousShapeTestLosProbe) == "function" then
         local ok, created = pcall(StartExpensiveSynchronousShapeTestLosProbe,
-            FA.x, FA.y, FA.z, ex, ey, ez, 31, PlayerPedId(), 1)
-        if ok and type(created) == "number" then handle = created end
+            FA.x, FA.y, FA.z, ex, ey, ez, -1, ped, 7)
+        if ok and type(created) == "number" and created ~= 0 then handle = created end
     end
     if not handle and type(StartShapeTestRay) == "function" then
         local ok, created = pcall(StartShapeTestRay,
-            FA.x, FA.y, FA.z, ex, ey, ez, 31, PlayerPedId(), 7)
-        if ok and type(created) == "number" then handle = created end
+            FA.x, FA.y, FA.z, ex, ey, ez, -1, ped, 7)
+        if ok and type(created) == "number" and created ~= 0 then handle = created end
     end
-    if handle then
-        for _ = 1, 3 do
+
+    if handle and type(GetShapeTestResult) == "function" then
+        for _ = 1, 12 do
             local okRes, status, didHit, coords, _, ent = pcall(GetShapeTestResult, handle)
-            if okRes and status == 0 then
-                if didHit == true or didHit == 1 then hit = true end
-                if coords and type(coords.x) == "number" then
-                    hx, hy, hz = coords.x, coords.y, coords.z
+            if okRes then
+                if status == 2 or status == true then
+                    hit = didHit == true or didHit == 1
+                    if coords and type(coords.x) == "number" then
+                        hx, hy, hz = coords.x, coords.y, coords.z
+                    end
+                    if type(ent) == "number" then entity = ent end
+                    break
                 end
-                if type(ent) == "number" then entity = ent end
-                break
+                if status == 0 or status == false then break end
             end
             H.wait(0)
         end
@@ -41749,18 +41971,24 @@ H.render = function(now)
 
     local w, h = H.screenSize()
     local s = math.max(0.8, math.min(1.6, h / 1080.0))
-    local size = 13.5 * s
-    local line = 21.0 * s
+    local size = 19.5 * s
+    local line = 30.0 * s
 
-    local function centered(text, y, textSize, alpha)
+    local function centered(text, y, textSize, alpha, weight)
         local width = H.measure(text, textSize)
-        H.shadowText((w - width) * 0.5, y, text, textSize, 1.0, 1.0, 1.0, alpha)
+        local x = (w - width) * 0.5
+        H.outlinedText(x, y, text, textSize, 1.0, 1.0, 1.0, alpha)
+        if weight then
+            local off = math.min(0.75, math.max(0.4, 0.45 * s))
+            H.outlinedText(x - off, y, text, textSize, 1.0, 1.0, 1.0, alpha)
+            H.outlinedText(x + off, y, text, textSize, 1.0, 1.0, 1.0, alpha)
+        end
     end
 
     if FA.pending then
-        local y = h - 92.0 * s
-        centered("LINKING CAMERA", y, 15.0 * s, 0.95)
-        centered("WAITING FOR THE DECLARATION", y + 20.0 * s, 10.5 * s, 0.42)
+        local y = h - 104.0 * s
+        centered("LINKING CAMERA", y, size, 0.95, true)
+        centered("WAITING FOR THE DECLARATION", y + 28.0 * s, 13.5 * s, 0.42)
         return
     end
 
@@ -41774,15 +42002,19 @@ H.render = function(now)
     if start < 1 then start = 1 end
     FA.scroll = start
 
-    local baseY = h - 46.0 * s - (window - 1) * line
+    local baseY = h - 48.0 * s - (window - 1) * line
     for i = start, start + window - 1 do
         local selected = (i == FA.action)
+        local distance = math.abs(i - FA.action)
+        local alpha = 0.44
+        if distance == 1 then alpha = 0.62 end
+        if selected then alpha = 1.0 end
         centered(D.actions[i].label, baseY + (i - start) * line, size,
-            selected and 1.0 or 0.42)
+            alpha, selected)
     end
 
     if FA.toastText and now < FA.toastUntil then
-        centered(FA.toastText, baseY - line * 1.05, 11.5 * s, 0.92)
+        centered(FA.toastText, baseY - line * 1.02, 15.0 * s, 0.92)
     end
 end
 
@@ -41872,6 +42104,7 @@ H.tick = function(now, dt)
 
     if type(Menu) == "table" then Menu.PreventResetFrame = true end
 
+    H.blockFiring()
     H.maintainBody(now, ped)
     H.holdAlpha(ped, now)
     if now >= FA.nextCamGrace then
@@ -53270,18 +53503,6 @@ local function installLumiaFeatures()
         return out
     end
 
-    local function LFRect(x, y, w, h, r, g, b, a)
-        if type(Menu.DrawRect) == "function" then
-            Menu.DrawRect(x, y, w, h, r, g, b, a or 255)
-        end
-    end
-
-    local function LFText(x, y, text, size, r, g, b, a)
-        if type(Menu.DrawText) == "function" then
-            Menu.DrawText(x, y, tostring(text), size or 14, r or 245, g or 245, b or 245, a or 1.0)
-        end
-    end
-
     local function LFLoadModel(hash)
         RequestModel(hash)
         local deadline = GetGameTimer() + 3000
@@ -53793,18 +54014,9 @@ local function installLumiaFeatures()
     end
 
     local function LFDrawToasts()
-        if #LF.toasts == 0 then return end
-        local now = GetGameTimer()
-        for i = #LF.toasts, 1, -1 do
-            if now - LF.toasts[i].at > 6000 then table.remove(LF.toasts, i) end
-        end
-        for i = 1, #LF.toasts do
-            local toast = LF.toasts[i]
-            local y = 150 + (i - 1) * 30
-            local c = toast.colour or LF_COLORS.white
-            LFRect(22, y, 340, 24, 12, 12, 14, 220)
-            LFRect(22, y, 3, 24, c[1], c[2], c[3], 255)
-            LFText(34, y + 5, toast.text, 15, c[1], c[2], c[3], 1.0)
+        local style = Menu.__vgdNotice
+        if style and type(style.render) == "function" then
+            style.render(LF.toasts, GetGameTimer())
         end
     end
 
@@ -60291,7 +60503,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-06-r152"
+local MENU_REV = "2026-12-06-r153"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
