@@ -23599,13 +23599,11 @@ end)()
 
 ;(function()
 local VGDNotice = {}
-VGDNotice.url = "https://i.imgur.com/oMRHAC5.png"
-VGDNotice.u0 = 119.0 / 512.0
-VGDNotice.v0 = 97.0 / 477.0
-VGDNotice.u1 = 391.0 / 512.0
-VGDNotice.v1 = 369.0 / 477.0
-VGDNotice.texture = nil
-VGDNotice.requested = false
+-- The badge is drawn from primitives. The old 512 px bitmap was sampled down
+-- to 27 px in a single pass, which is what made the mark look soft; a vector
+-- mark is exact at 1080p, 1440p and 4K and removes the only network request
+-- from the notice path.
+VGDNotice.logoSize = 30.0
 
 local function NoticeApi()
     local api = rawget(_G, "Susano")
@@ -23619,6 +23617,17 @@ local function NoticeFill(x, y, w, h, r, g, b, a, radius)
         pcall(api.DrawRectFilled, x, y, w, h, r, g, b, a, radius or 0.0)
     elseif type(Menu) == "table" and type(Menu.DrawRect) == "function" then
         pcall(Menu.DrawRect, x, y, w, h, r * 255.0, g * 255.0, b * 255.0, a * 255.0)
+    end
+end
+
+local function NoticeCircle(api, cx, cy, radius, r, g, b, a)
+    if type(api.DrawCircle) == "function" then
+        local ok = pcall(api.DrawCircle, cx, cy, radius, true, r, g, b, a, 1.0, 48)
+        if ok then return end
+    end
+    if type(api.DrawRectFilled) == "function" then
+        pcall(api.DrawRectFilled, cx - radius, cy - radius,
+            radius * 2.0, radius * 2.0, r, g, b, a, radius)
     end
 end
 
@@ -23652,41 +23661,36 @@ local function NoticeScreen()
     return w, h
 end
 
-function VGDNotice.ensureLogo()
-    if VGDNotice.texture then return VGDNotice.texture end
-    if VGDNotice.requested then return nil end
+function VGDNotice.hasLogo()
     local api = NoticeApi()
-    if not api or type(api.HttpGet) ~= "function"
-        or type(api.LoadTextureFromBuffer) ~= "function" then
-        return nil
-    end
-    VGDNotice.requested = true
-    local function load()
-        for attempt = 1, 3 do
-            local ok, status, body = pcall(api.HttpGet, VGDNotice.url)
-            if ok and status == 200 and type(body) == "string" and #body > 100 then
-                local okTex, tex = pcall(api.LoadTextureFromBuffer, body)
-                if okTex and tex and tex ~= 0 then
-                    VGDNotice.texture = tex
-                    return
-                end
-            end
-            if attempt < 3 and type(Wait) == "function" then Wait(3000) end
-        end
-    end
-    if type(CreateThread) == "function" then
-        CreateThread(load)
-    else
-        pcall(load)
-    end
-    return nil
+    return api ~= nil and (type(api.DrawCircle) == "function"
+        or type(api.DrawRectFilled) == "function")
 end
 
-function VGDNotice.drawLogo(tex, x, y, size, alpha)
+function VGDNotice.drawLogo(x, y, size, alpha)
     local api = NoticeApi()
-    if not api or type(api.DrawImage) ~= "function" then return end
-    pcall(api.DrawImage, tex, x, y, size, size, 1.0, 1.0, 1.0, alpha, size * 0.5,
-        VGDNotice.u0, VGDNotice.v0, VGDNotice.u1, VGDNotice.v1)
+    if not api then return false end
+    if type(api.DrawCircle) ~= "function"
+        and type(api.DrawRectFilled) ~= "function" then
+        return false
+    end
+    local cx = x + size * 0.5
+    local cy = y + size * 0.5
+    local radius = size * 0.5
+    local rim = math.max(1.0, size * 0.035)
+    local petal = size * 0.150
+    local offset = size * 0.155
+    local hole = size * 0.050
+    -- Dark lacquer disc, fine rim, four petals, centre hole. The hole is the
+    -- badge colour, so it reads as a cut in the clover instead of a grey dot.
+    NoticeCircle(api, cx, cy, radius, 1.0, 1.0, 1.0, 0.16 * alpha)
+    NoticeCircle(api, cx, cy, radius - rim, 0.020, 0.028, 0.045, 0.98 * alpha)
+    NoticeCircle(api, cx, cy - offset, petal, 1.0, 1.0, 1.0, 0.98 * alpha)
+    NoticeCircle(api, cx + offset, cy, petal, 1.0, 1.0, 1.0, 0.98 * alpha)
+    NoticeCircle(api, cx, cy + offset, petal, 1.0, 1.0, 1.0, 0.98 * alpha)
+    NoticeCircle(api, cx - offset, cy, petal, 1.0, 1.0, 1.0, 0.98 * alpha)
+    NoticeCircle(api, cx, cy, hole, 0.020, 0.028, 0.045, 1.0 * alpha)
+    return true
 end
 
 function VGDNotice.render(list, now)
@@ -23699,14 +23703,14 @@ function VGDNotice.render(list, now)
     local w, h = NoticeScreen()
     local s = math.max(0.8, math.min(1.6, h / 1080.0))
     local size = 16.0 * s
-    local logoSize = 27.0 * s
+    local logoSize = VGDNotice.logoSize * s
     local padL = 14.0 * s
     local padR = 16.0 * s
     local gap = 10.0 * s
     local cardH = 54.0 * s
     local radius = 11.0 * s
     local stackGap = 6.0 * s
-    local logo = VGDNotice.ensureLogo()
+    local logo = VGDNotice.hasLogo()
     local y0 = h * 0.075
     for i = 1, #list do
         local toast = list[i]
@@ -23725,7 +23729,7 @@ function VGDNotice.render(list, now)
             NoticeFill(x, y, cardW, cardH, 0.035, 0.05, 0.085, 0.96 * alpha, radius)
             local textX = x + padL
             if logo then
-                VGDNotice.drawLogo(logo, x + padL, y + (cardH - logoSize) * 0.5,
+                VGDNotice.drawLogo(x + padL, y + (cardH - logoSize) * 0.5,
                     logoSize, 0.98 * alpha)
                 textX = textX + logoSize + gap
             end
@@ -23735,7 +23739,6 @@ function VGDNotice.render(list, now)
     end
 end
 
-VGDNotice.ensureLogo()
 Menu.__vgdNotice = VGDNotice
 
 -- ---------------------------------------------------------------------------
@@ -39082,8 +39085,8 @@ local FA = (function(O,S,B)
 -- ============================================================================
 -- VANGUARD / 24 FREECAM
 -- ----------------------------------------------------------------------------
--- Exploit > Voice > "Freecam" drives a full free camera, the South action set
--- and the voice-listen radius in one session.
+-- Destroyer > Exploit > "Freecam" drives a full free camera, the South action
+-- set and the voice-listen radius in one session.
 --
 -- Camera primitive
 --   Native path: Susano.LockCameraPos(true) + Susano.SetCameraPos(x,y,z).
@@ -39112,12 +39115,12 @@ local FA = (function(O,S,B)
 --   resource, and refuses to render undeclared on a strict target.
 --
 -- Actions
---   Thirty-five actions from the South freecam. Damage actions use
+--   Thirty-three actions from the South freecam. Damage actions use
 --   Susano.SendNetworkDamage or RequestRagdoll first, so no projectile and no
---   entity are created. Explosive actions use the game's projectile path
---   because the visible effect is the feature; the explosion rate limit on a
---   commercial guard is a named residual. Spawn actions create local mission
---   vehicles/props, never a networked entity.
+--   entity are created. Rocket and throw actions use the game's projectile
+--   path because the visible effect is the feature; the explosion rate limit
+--   on a commercial guard is a named residual. Spawn actions create local
+--   mission vehicles/props, never a networked entity.
 --
 -- Cleanup
 --   Stop order is fixed: abort jobs, unlock and unhook, destroy any script
@@ -39172,7 +39175,6 @@ C.FOCUS_MS      = 250
 C.COLLISION_MS  = 600
 C.AIM_RANGE     = 5000.0
 C.LISTEN_MS     = 200
-C.TARGET_MS     = 150
 C.MAX_LISTENERS = 64
 C.LISTEN_MIN    = 10.0
 C.LISTEN_MAX    = 500.0
@@ -39269,21 +39271,12 @@ D.destroyProps = {
     { label = "Mega Ramp", model = "stt_prop_ramp_adj_flip_m" },
     { label = "Super Flat Track", model = "stt_prop_track_straight_lm" },
 }
-D.explosionTypes = {
-    { label = "Stinger", weapon = "WEAPON_STINGER" },
-    { label = "Passenger Rocket", weapon = "WEAPON_PASSENGER_ROCKET" },
-    { label = "Homing Launcher", weapon = "WEAPON_HOMINGLAUNCHER" },
-    { label = "Firework", weapon = "WEAPON_FIREWORK" },
-    { label = "RPG", weapon = "WEAPON_RPG" },
-    { label = "Airstrike Rocket", weapon = "WEAPON_AIRSTRIKE_ROCKET" },
-}
 D.lists = {
     plane = D.planes,
     tank = D.tanks,
     boat = D.boats,
     prop = D.props,
     destroy = D.destroyProps,
-    explode = D.explosionTypes,
 }
 
 FA.active = false
@@ -39308,7 +39301,7 @@ FA.fov = C.CAM_FOV
 FA.range = C.LISTEN_MAX
 FA.action = 1
 FA.scroll = 0
-FA.models = { plane = 1, tank = 1, boat = 1, prop = 1, destroy = 1, explode = 1 }
+FA.models = { plane = 1, tank = 1, boat = 1, prop = 1, destroy = 1 }
 FA.hoverPed = 0
 FA.hoverVeh = 0
 FA.aimX = 0.0
@@ -39316,6 +39309,8 @@ FA.aimY = 0.0
 FA.aimZ = 0.0
 FA.aimEntity = 0
 FA.aimHit = false
+FA.aimHandle = 0
+FA.aimProbeAt = 0
 FA.toastText = nil
 FA.toastUntil = 0
 FA.noticeText = nil
@@ -39331,7 +39326,6 @@ FA.lastScroll = 0
 FA.nextFocus = 0
 FA.nextCollision = 0
 FA.nextListen = 0
-FA.nextPick = 0
 FA.nextCamGrace = 0
 FA.camGrace = false
 FA.listeners = {}
@@ -40264,7 +40258,6 @@ H.goLiveScript = function(now)
     FA.nextFocus = 0
     FA.nextCollision = 0
     FA.nextListen = 0
-    FA.nextPick = 0
     H.focus(now)
     H.updateListeners()
     H.notice("Freecam Enabled", 2500)
@@ -40554,56 +40547,59 @@ end
 -- ---------------------------------------------------------------------------
 -- TARGET PICKING
 -- ---------------------------------------------------------------------------
-H.rayAim = function()
-    local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
-    local maxDist = 5000.0
-    local ex = FA.x + dir.x * maxDist
-    local ey = FA.y + dir.y * maxDist
-    local ez = FA.z + dir.z * maxDist
-    local hit = false
-    local entity = 0
-    local hx, hy, hz = ex, ey, ez
-    local ped = PlayerPedId()
-
-    -- GetShapeTestResult status: 0 invalid, 1 pending, 2 complete. The old
-    -- read tested == 0, so every completed probe was discarded and only the
-    -- projectile actions (which fall back to the ray end point) produced an
-    -- effect. The synchronous probe answers on the first read; the async
-    -- fallback is polled until it completes.
-    local handle = nil
-    if type(StartExpensiveSynchronousShapeTestLosProbe) == "function" then
-        local ok, created = pcall(StartExpensiveSynchronousShapeTestLosProbe,
-            FA.x, FA.y, FA.z, ex, ey, ez, -1, ped, 7)
-        if ok and type(created) == "number" and created ~= 0 then handle = created end
-    end
-    if not handle and type(StartShapeTestRay) == "function" then
-        local ok, created = pcall(StartShapeTestRay,
-            FA.x, FA.y, FA.z, ex, ey, ez, -1, ped, 7)
-        if ok and type(created) == "number" and created ~= 0 then handle = created end
-    end
-
-    if handle and type(GetShapeTestResult) == "function" then
-        for _ = 1, 12 do
-            local okRes, status, didHit, coords, _, ent = pcall(GetShapeTestResult, handle)
-            if okRes then
-                if status == 2 or status == true then
-                    hit = didHit == true or didHit == 1
-                    if coords and type(coords.x) == "number" then
-                        hx, hy, hz = coords.x, coords.y, coords.z
-                    end
-                    if type(ent) == "number" then entity = ent end
-                    break
-                end
-                if status == 0 or status == false then break end
-            end
-            H.wait(0)
+-- The aim probe is asynchronous. The tick starts one shape test and polls it
+-- on the following frames without yielding; a click reads the cached hit and
+-- never blocks the camera. The old path polled GetShapeTestResult in a Wait
+-- loop from the click handler, which froze the camera for up to twelve frames
+-- whenever the build lacked the synchronous probe.
+H.pollAim = function()
+    if type(FA.aimHandle) ~= "number" or FA.aimHandle == 0 then return end
+    if type(GetShapeTestResult) ~= "function" then FA.aimHandle = 0 return end
+    local ok, status, didHit, coords, _, ent = pcall(GetShapeTestResult, FA.aimHandle)
+    if not ok then FA.aimHandle = 0 return end
+    if status == 1 then return end
+    FA.aimHandle = 0
+    if status == 2 or status == true then
+        if coords and type(coords.x) == "number" then
+            FA.aimX, FA.aimY, FA.aimZ = coords.x, coords.y, coords.z
+        end
+        if (didHit == true or didHit == 1) and coords and type(coords.x) == "number" then
+            FA.aimEntity = type(ent) == "number" and ent or 0
+            FA.aimHit = true
+        else
+            FA.aimEntity = 0
+            FA.aimHit = false
         end
     end
+end
 
-    FA.aimX, FA.aimY, FA.aimZ = hx, hy, hz
-    FA.aimEntity = entity
-    FA.aimHit = hit
-    return { x = hx, y = hy, z = hz }, entity, hit
+H.updateAim = function(now)
+    H.pollAim()
+    if FA.aimHandle ~= 0 then return end
+    if now - (FA.aimProbeAt or 0) < 16 then return end
+    local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
+    local ex = FA.x + dir.x * C.AIM_RANGE
+    local ey = FA.y + dir.y * C.AIM_RANGE
+    local ez = FA.z + dir.z * C.AIM_RANGE
+    if type(StartShapeTestRay) ~= "function" then return end
+    FA.aimProbeAt = now
+    local ok, handle = pcall(StartShapeTestRay,
+        FA.x, FA.y, FA.z, ex, ey, ez, -1, PlayerPedId(), 7)
+    if ok and type(handle) == "number" and handle ~= 0 then
+        FA.aimHandle = handle
+    end
+end
+
+H.rayAim = function()
+    local hit = FA.aimHit == true
+    local x, y, z = FA.aimX, FA.aimY, FA.aimZ
+    if not hit then
+        local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
+        x = FA.x + dir.x * C.AIM_RANGE
+        y = FA.y + dir.y * C.AIM_RANGE
+        z = FA.z + dir.z * C.AIM_RANGE
+    end
+    return { x = x, y = y, z = z }, FA.aimEntity, hit
 end
 
 H.playerForPed = function(ped)
@@ -40762,19 +40758,6 @@ H.pickNearestPedTo = function(coords, maxRange)
         end
     end
     return best
-end
-
-H.refreshTargets = function()
-    local action = D.actions[FA.action]
-    FA.hoverPed = 0
-    FA.hoverVeh = 0
-    if not action or action.target ~= "aim" then return end
-    local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
-    FA.aimX = FA.x + dir.x * C.AIM_RANGE
-    FA.aimY = FA.y + dir.y * C.AIM_RANGE
-    FA.aimZ = FA.z + dir.z * C.AIM_RANGE
-    FA.aimEntity = 0
-    FA.aimHit = false
 end
 
 H.requirePlayer = function()
@@ -41382,8 +41365,6 @@ D.actions = {
     { id = "shoot",         label = "Shoot",                    group = "projectile", target = "aim" },
     { id = "rocket_shoot",  label = "Rocket Shoot",             group = "projectile", target = "aim" },
     { id = "rocket_everyone", label = "Rocket in Everyone",     group = "player",    target = "none", range = 300.0 },
-    { id = "explosion",     label = "Explosion",                group = "explosion", target = "aim", model = "explode" },
-    { id = "explode_everyone", label = "Explode Everyone",      group = "explosion", target = "aim", model = "explode", range = 500.0 },
     { id = "grenade",       label = "Drop Grenade",             group = "projectile", target = "aim" },
     { id = "c4",            label = "Drop C4",                  group = "projectile", target = "aim" },
     { id = "molotov",       label = "Drop Molotov",             group = "projectile", target = "aim" },
@@ -41409,11 +41390,6 @@ D.actions = {
 
 H.origin = function()
     return { x = FA.x, y = FA.y, z = FA.z }
-end
-
-H.selectedExplosion = function()
-    local entry = D.explosionTypes[FA.models.explode or 1] or D.explosionTypes[1]
-    return entry.weapon, entry.label
 end
 
 H.selectedModel = function(kind)
@@ -41529,18 +41505,6 @@ end
 
 D.run.rocket_everyone = function()
     H.projectileAll("WEAPON_PASSENGER_ROCKET", 1000, 300.0, H.origin(), true)
-end
-
-D.run.explosion = function()
-    local weapon = H.selectedExplosion()
-    H.projectileAtAim(weapon, 1000, false, true)
-end
-
-D.run.explode_everyone = function()
-    local aim = H.requireAim()
-    if not aim then return end
-    local weapon = H.selectedExplosion()
-    H.projectileAll(weapon, 1000, 500.0, aim, true)
 end
 
 D.run.grenade = function()
@@ -41706,7 +41670,6 @@ H.cycleAction = function(delta)
     FA.action = ((FA.action - 1 + delta) % count) + 1
     FA.hoverPed = 0
     FA.hoverVeh = 0
-    if FA.active then H.refreshTargets() end
 end
 
 -- ---------------------------------------------------------------------------
@@ -41776,7 +41739,6 @@ FA.arm = function()
     FA.nextFocus = 0
     FA.nextCollision = 0
     FA.nextListen = 0
-    FA.nextPick = 0
     FA.didWork = false
     FA.orbit = false
     FA.orbitAngle = 0.0
@@ -41934,7 +41896,6 @@ end
 FA.setAction = function(index)
     if type(index) ~= "number" then return FA.action end
     FA.action = math.max(1, math.min(#D.actions, math.floor(index)))
-    if FA.active then H.refreshTargets() end
     return FA.action
 end
 
@@ -42168,6 +42129,8 @@ H.tick = function(now, dt)
             if FA.mode == "native" then H.setCam(api) else H.setScriptCam() end
         end
 
+        H.updateAim(now)
+
         if not FA.actionsDisabled then
             H.handleScroll(now)
             if mousePressed then H.useAction() end
@@ -42183,11 +42146,6 @@ H.tick = function(now, dt)
     if now >= FA.nextListen then
         FA.nextListen = now + O.jitter(C.LISTEN_MS, 0.2)
         H.updateListeners()
-    end
-
-    if not open and now >= FA.nextPick then
-        FA.nextPick = now + O.jitter(C.TARGET_MS, 0.2)
-        H.refreshTargets()
     end
 
     if FA.tow ~= 0 then
@@ -48509,11 +48467,11 @@ local U = (function(O,S,E,D,F,V,M,SN,C,G,FL,A,ST,SB,VS,K,N,L,VC,CU,UC,FA,TP,FP,S
 -- in the menu the operator already uses:
 --
 --   Exploit > Servers   Dynasty server actions, then Menu Staff [SEED]
---   Exploit > Voice     Voice Range and Freecam Audio
+--   Exploit > Voice     Voice Range, direct and private voice targets
 --   Exploit > Bypass    separate profiles: Universal, Seed, Dynasty, Raven,
 --                       CyberAC; each target is isolated
---   Exploit > Exploit   Fight Party plus the Server Crash / Dispatch XSS
---                       resource grafts; historical entity crash rows are swept
+--   Exploit > Exploit   Freecam plus Fight Party, the Server Crash / Dispatch
+--                       XSS grafts; historical entity crash rows are swept
 --   Settings > Protection anti-freeze, anti-attach, anti-spectate and Anti-Ped Crasher,
 --                       armed at load
 --   Vehicle > Spoofed   real local vehicles over the one you already stole
@@ -49743,8 +49701,9 @@ end
 -- EXPLOIT > VOICE
 --
 -- Voice is deliberately not a Player tab. The operator wants the complete
--- reach and freecam surface grouped with the other exploit tools, so the tab
--- is rebuilt inside Exploit on every load. Reach comes from
+-- reach surface grouped with the other exploit tools, so the tab is rebuilt
+-- inside Exploit on every load. The free camera lives in the Destroyer >
+-- Exploit tab instead, next to the rest of the camera surface. Reach comes from
 -- MumbleSetAudioInputDistance / MumbleSetAudioOutputDistance plus a direct
 -- voice target. The two talker-proximity natives are never written: V4's
 -- checkVoiceExploits reads exactly those two and compares them against a
@@ -49910,8 +49869,23 @@ local function installVoice()
     VC.onDirectChange = function(active)
         direct.value = active
     end
-    FA.onChange = function(active)
-        freecam.value = active
+
+    local host = findTab("Exploit", "Exploit") or collapseExploitTab()
+    if host then
+        host.items = host.items or {}
+        for i = #host.items, 1, -1 do
+            local item = host.items[i]
+            if item.name == "Freecam" or item.name == "Freecam Speed"
+                or item.name == "Freecam Listen (m)"
+                or (item.isSeparator and item.separatorText == "Freecam") then
+                table.remove(host.items, i)
+            end
+        end
+        table.insert(host.items, 1, freecamListen)
+        table.insert(host.items, 1, freecamSpeed)
+        table.insert(host.items, 1, freecam)
+        table.insert(host.items, 1,
+            { name = "", isSeparator = true, separatorText = "Freecam" })
     end
 
     exploit.tabs[#exploit.tabs + 1] = {
@@ -49923,10 +49897,6 @@ local function installVoice()
             direct,
             { name = "", isSeparator = true, separatorText = "Target: Online > Player List" },
             private,
-            { name = "", isSeparator = true, separatorText = "Freecam" },
-            freecam,
-            freecamSpeed,
-            freecamListen,
         },
     }
     return true
@@ -60503,7 +60473,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-06-r153"
+local MENU_REV = "2026-12-06-r154"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -61462,12 +61432,10 @@ end
 -- ---------------------------------------------------------------------------
 -- BAN ROWS
 --
--- Three rows on the Destroyer tab, no separate Audit surface:
---   Scan + Dump        one pass over the started resources' client files,
---                      then the scored candidates and the engine's view.
---   Ban All Players    the mass action.
---   Send Top Candidate force every candidate (including obfuscated outbound
---                      report events) at the selected player.
+-- The Destroyer tab no longer carries the audit scan, the mass action or the
+-- forced-candidate row. They are swept on every load so a stale copy from a
+-- previous execution cannot survive a reload; the engines stay installed for
+-- Online > Troll > Ban Player, which remains a single-target action.
 --
 -- Online > Troll > Ban Player becomes a real action. The old toggle ran a
 -- local attach thread that never produced a ban and has been retired. The
@@ -61475,9 +61443,9 @@ end
 -- ---------------------------------------------------------------------------
 Menu.__vgdInstallBan = function()
     if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then return false end
-    local B = Menu.__vgdBan
-    local A = Menu.__vgdAudit
-    if type(B) ~= "table" or type(A) ~= "table" then return false end
+    if type(Menu.__vgdBan) ~= "table" or type(Menu.__vgdAudit) ~= "table" then
+        return false
+    end
 
     local banRow = findItem("Online", "Troll", "Ban Player")
     if banRow then
@@ -61505,49 +61473,6 @@ Menu.__vgdInstallBan = function()
             table.remove(tab.items, i)
         end
     end
-
-    tab.items[#tab.items + 1] = {
-        name = "Scan + Dump",
-        type = "action",
-        onClick = function()
-            Citizen.CreateThread(function()
-                A.clear(true)
-                local ok, msg = A.scan()
-                O.log("audit: scan %s", tostring(msg))
-                A.dump()
-                if type(Menu.__vgdBan) == "table" then Menu.__vgdBan.report() end
-            end)
-        end,
-    }
-    tab.items[#tab.items + 1] = {
-        name = "Ban All Players",
-        type = "action",
-        risk = true,
-        onClick = function()
-            local ok, result, count = pcall(B.banAll)
-            if not ok then
-                O.log("ban: %s", tostring(result))
-            elseif not result then
-                O.log("ban: %s", tostring(count))
-            end
-        end,
-    }
-    tab.items[#tab.items + 1] = {
-        name = "Send Top Candidate",
-        type = "action",
-        risk = true,
-        onClick = function()
-            local target = tonumber(Menu.SelectedPlayer)
-            if not target then
-                O.log("ban: no target selected")
-                return
-            end
-            O.log("ban: forcing every candidate at target %d", target)
-            if type(Menu.__vgd_banPlayer) == "function" then
-                Menu.__vgd_banPlayer(target, true)
-            end
-        end,
-    }
 
     return true
 end
