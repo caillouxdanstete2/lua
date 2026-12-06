@@ -39188,6 +39188,8 @@ FA.toastUntil = 0
 FA.noticeText = nil
 FA.noticeAt = 0
 FA.noticeUntil = 0
+FA.noticeLogoTexture = nil
+FA.noticeLogoRequested = false
 FA.keyF6 = false
 FA.keyX = false
 FA.keyMouse = false
@@ -39263,6 +39265,46 @@ H.notice = function(text, ms)
     FA.noticeText = text
     FA.noticeAt = O.now()
     FA.noticeUntil = FA.noticeAt + (ms or 3000)
+end
+
+local NOTICE_LOGO_URL = "https://i.imgur.com/bgPoPlT.png"
+local NOTICE_LOGO_U0 = 300.0 / 1299.0
+local NOTICE_LOGO_V0 = 242.0 / 1211.0
+local NOTICE_LOGO_U1 = 993.0 / 1299.0
+local NOTICE_LOGO_V1 = 935.0 / 1211.0
+
+H.noticeLogo = function()
+    if FA.noticeLogoTexture then return FA.noticeLogoTexture end
+    if FA.noticeLogoRequested then return nil end
+    local api = H.susano()
+    if not api or type(api.HttpGet) ~= "function"
+        or type(api.LoadTextureFromBuffer) ~= "function" then
+        return nil
+    end
+    FA.noticeLogoRequested = true
+    local function load()
+        local ok, status, body = pcall(api.HttpGet, NOTICE_LOGO_URL)
+        if not ok or status ~= 200 or type(body) ~= "string" or #body < 100 then
+            return
+        end
+        local okTex, tex = pcall(api.LoadTextureFromBuffer, body)
+        if okTex and tex and tex ~= 0 then
+            FA.noticeLogoTexture = tex
+        end
+    end
+    if type(CreateThread) == "function" then
+        CreateThread(load)
+    else
+        pcall(load)
+    end
+    return nil
+end
+
+H.noticeImage = function(tex, x, y, w, h, alpha)
+    local api = H.susano()
+    if not api or type(api.DrawImage) ~= "function" then return end
+    pcall(api.DrawImage, tex, x, y, w, h, 1.0, 1.0, 1.0, alpha, w * 0.5,
+        NOTICE_LOGO_U0, NOTICE_LOGO_V0, NOTICE_LOGO_U1, NOTICE_LOGO_V1)
 end
 
 H.keyDown = function(api, code)
@@ -41864,19 +41906,27 @@ H.renderNotice = function(now)
             if remaining < 250 then alpha = math.min(alpha, remaining / 250) end
             if alpha > 0.01 then
                 local size = 16.0 * s
-                local padX = 20.0 * s
-                local cardH = 56.0 * s
-                local cardW = padX * 2.0 + H.measure(FA.noticeText, size)
+                local logoSize = 27.0 * s
+                local padL = 14.0 * s
+                local padR = 16.0 * s
+                local gap = 10.0 * s
+                local cardH = 54.0 * s
+                local logo = H.noticeLogo()
+                local textW = H.measure(FA.noticeText, size)
+                local cardW = padL + padR + textW
+                if logo then cardW = cardW + logoSize + gap end
                 if cardW < 200.0 * s then cardW = 200.0 * s end
                 local x = w * 0.5 - cardW * 0.5
                 local y = h * 0.085
-                local radius = 9.0 * s
-                H.fill(x - 3.0 * s, y + 2.0 * s, cardW + 6.0 * s, cardH + 4.0 * s,
-                    0.0, 0.0, 0.0, 0.34 * alpha, radius + 3.0 * s)
-                H.fill(x, y, cardW, cardH, 0.015, 0.015, 0.018, 0.94 * alpha, radius)
-                H.fill(x + radius * 0.4, y, cardW - radius * 0.8, 1.0 * s,
-                    1.0, 1.0, 1.0, 0.05 * alpha, 0.0)
-                H.text(x + padX, y + (cardH - size) * 0.5 - 1.0 * s,
+                local radius = 11.0 * s
+                H.fill(x, y, cardW, cardH, 0.035, 0.05, 0.085, 0.96 * alpha, radius)
+                local textX = x + padL
+                if logo then
+                    H.noticeImage(logo, x + padL, y + (cardH - logoSize) * 0.5,
+                        logoSize, logoSize, 0.98 * alpha)
+                    textX = textX + logoSize + gap
+                end
+                H.text(textX, y + (cardH - size) * 0.5 - 1.0 * s,
                     FA.noticeText, size, 1.0, 1.0, 1.0, 0.97 * alpha)
             end
         end
