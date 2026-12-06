@@ -9967,7 +9967,12 @@ function Menu.ActionTPAllVehiclesToMe()
     end
 end
 
+function Menu.MarkTeleportIntent(ms)
+    Menu.__vgdTeleportUntil = GetGameTimer() + (tonumber(ms) or 2500)
+end
+
 function Menu.ActionTPToWaypoint()
+    Menu.MarkTeleportIntent()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
         RunInSandbox([[
             local playerPed = PlayerPedId()
@@ -9990,6 +9995,7 @@ function Menu.ActionTPToWaypoint()
 end
 
 function Menu.ActionTPToFIB()
+    Menu.MarkTeleportIntent()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
         RunInSandbox([[
             local playerPed = PlayerPedId()
@@ -10000,6 +10006,7 @@ function Menu.ActionTPToFIB()
 end
 
 function Menu.ActionTPToMissionRowPD()
+    Menu.MarkTeleportIntent()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
         RunInSandbox([[
             local playerPed = PlayerPedId()
@@ -10010,6 +10017,7 @@ function Menu.ActionTPToMissionRowPD()
 end
 
 function Menu.ActionTPToPillboxHospital()
+    Menu.MarkTeleportIntent()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
         RunInSandbox([[
             local playerPed = PlayerPedId()
@@ -10020,6 +10028,7 @@ function Menu.ActionTPToPillboxHospital()
 end
 
 function Menu.ActionTPToGroveStreet()
+    Menu.MarkTeleportIntent()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
         RunInSandbox([[
             local playerPed = PlayerPedId()
@@ -10030,6 +10039,7 @@ function Menu.ActionTPToGroveStreet()
 end
 
 function Menu.ActionTPToLegionSquare()
+    Menu.MarkTeleportIntent()
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
         RunInSandbox([[
             local playerPed = PlayerPedId()
@@ -13042,6 +13052,9 @@ function StopFreecam()
 end
 
 function TeleportToFreecam()
+    if type(Menu) == "table" and type(Menu.MarkTeleportIntent) == "function" then
+        Menu.MarkTeleportIntent()
+    end
     if type(Susano) ~= "table" or type(Susano.InjectResource) ~= "function" then
         return
     end
@@ -23158,6 +23171,10 @@ end
 
 -- 6. Decoy: a spoofed copy of the target, outfit included.
 local function DeleteClone(clone)
+    if clone and type(Menu) == "table"
+        and type(Menu.__vgdClonePeds) == "table" then
+        Menu.__vgdClonePeds[clone] = nil
+    end
     if clone and clone ~= 0 and DoesEntityExist(clone) then
         pcall(SetEntityAsMissionEntity, clone, true, true)
         pcall(DeletePed, clone)
@@ -23261,6 +23278,8 @@ local function SpawnClone()
         ped = clone,
         at = GetGameTimer() + 60000,
     }
+    Menu.__vgdClonePeds = Menu.__vgdClonePeds or {}
+    Menu.__vgdClonePeds[clone] = true
 
     Notify(("Clone spawned (%s)%s"):format(
         network and "net" or "local",
@@ -25083,6 +25102,9 @@ end
 function M.warp(target, opts)
     if busy or not target then return false end
     if not DoesEntityExist(PlayerPedId()) then return false end
+    if type(Menu) == "table" and type(Menu.MarkTeleportIntent) == "function" then
+        Menu.MarkTeleportIntent(5000)
+    end
 
     opts = opts or {}
     local start = GetEntityCoords(PlayerPedId())
@@ -31042,9 +31064,9 @@ local A = (function(O,S,Menu)
 -- VANGUARD / 11 EVASION
 -- ----------------------------------------------------------------------------
 -- Internal module. The menu exposes anti-freeze, anti-attach, anti-spectate,
--- the opt-in Anti-Block-Ctrl and the single Anti-Ped Crasher row in
--- Settings > Protection. The first three and the ped guard are armed at load
--- (A.boot -> A.defaultsOn); Anti-Block-Ctrl is opt-in.
+-- Anti-Block-Ctrl and the single Anti-Ped Crasher row in Settings >
+-- Protection. Every protection row is armed at load (A.boot -> A.defaultsOn);
+-- firewall, Known Events and bounded anti-teleport arm with them.
 --
 --   * anti-freeze/anti-attach - release our own ped, never someone else's;
 --                               anti-freeze also installs scoped native hooks
@@ -31054,9 +31076,9 @@ local A = (function(O,S,Menu)
 --   * Anti-Block-Ctrl         - drop a foreign DISABLE_ALL_CONTROL_ACTIONS
 --                               call on pads 0/1 while the row is armed, so
 --                               the operator keeps movement, aim and fire.
---                               Opt-in: the same lock is used by legitimate
---                               server UIs, so arming it at load would unlock
---                               every one of them.
+--                               Default-on with the rest of the tab; the same
+--                               lock is used by legitimate server UIs, so the
+--                               row can be turned off per session.
 --   * Anti-Ped Crasher        - model/owner/burst cull of flood peds from our
 --                               local CPed pool; no ped is created and no
 --                               script event is sent. Story/cutscene models stay
@@ -31068,10 +31090,11 @@ local A = (function(O,S,Menu)
 -- player ped or an invalid handle; mission/vehicle peds are excluded unless
 -- the model is a story/cutscene crash model.
 --
--- Ghost, hardening, firewall and the deep shim remain in this file as dormant
--- code; no menu row calls them. The hooks installed by this module are the
--- scoped anti-freeze/anti-spectate hooks and the opt-in Anti-Block-Ctrl hook;
--- they are removed on toggle-off and panic.
+-- Ghost, hardening and the deep shim remain in this file as dormant code; the
+-- firewall is armed with the protection defaults and exposed by the Lumia
+-- Protection tab. The hooks installed by this module are the scoped
+-- anti-freeze/anti-spectate hooks and the Anti-Block-Ctrl hook; they are
+-- removed on toggle-off and panic.
 --
 -- What this file deliberately does not do:
 --   * no StopResource, no UnhookAllNatives on foreign scripts
@@ -31093,6 +31116,12 @@ A.flags = {
     antiBlockCtrl = false,
     pedGuard      = false,
     pedEvents     = false,
+    objectGuard   = false,
+    antiCage      = false,
+    antiClone     = false,
+    antiTeleport  = false,
+    antiParticles = false,
+    knownEvents   = false,
     firewall      = false,
     networkLaunder = false,
 }
@@ -31100,7 +31129,10 @@ A.flags = {
 A.stats = { blocked = 0, shims = 0, scans = 0, lastScan = 0,
     pedGuard = { scans = 0, triggers = 0, quarantined = 0, peak = 0,
         lastTrigger = 0, culled = 0, owners = 0, eventBlocked = 0,
-        lastEventScan = 0 } }
+        lastEventScan = 0 },
+    objectGuard = { scans = 0, triggers = 0, quarantined = 0, peak = 0,
+        lastTrigger = 0, culled = 0, owners = 0 },
+    antiCage = 0, antiClone = 0, antiTeleport = 0, antiParticles = 0 }
 A._ghostVehicle = 0
 A._hardenVehicle = 0
 A._booted = false
@@ -31123,6 +31155,28 @@ A._spectateEventBlocked = {}
 A._freezeEventScanAt = 0
 A._spectateEventScanAt = 0
 A._pedEventScanAt = 0
+A._knownEventBlocked = {}
+A._knownEventScanAt = 0
+A._knownEventSet = nil
+A._objectSeen = {}
+A._objectQuarantine = {}
+A._objectOwner = {}
+A._objectHostile = {}
+A._objectLastCount = 0
+A._objectLastAt = 0
+A._objectLastLog = 0
+A._objectPoolLast = 0
+A._objectHoldScheduled = false
+A._objectGuardReadyAt = 0
+A._objectHashSet = nil
+A._cageHashSet = nil
+A._antiTeleportPos = nil
+A._antiTeleportAt = 0
+A._antiTeleportFixAt = 0
+A._antiTeleportFixes = 0
+A._antiCageAt = 0
+A._antiCloneAt = 0
+A._antiParticlesAt = 0
 A._hooks = { freeze = false, spectate = false, blockCtrl = false }
 
 -- Shared inbound bridge. The Seed profile has its own event set; releasing it
@@ -31135,7 +31189,7 @@ function Menu.__vgdEventHeld(name)
     if type(name) ~= "string" then return false end
     if S.blocked[name] then return true end
     if A._pedEventBlocked[name] or A._freezeEventBlocked[name]
-        or A._spectateEventBlocked[name] then
+        or A._spectateEventBlocked[name] or A._knownEventBlocked[name] then
         return true
     end
     if Menu.__vgdAcEventBlocked[name] then return true end
@@ -31336,6 +31390,88 @@ local PED_GUARD = {
 }
 A.PED_GUARD = PED_GUARD
 
+-- ---------------------------------------------------------------------------
+-- OBJECT CRASH GUARD
+--
+-- CObject pools are much denser than CPed pools: a normal city block already
+-- carries hundreds of streamed props. The guard therefore never triggers on
+-- the raw pool size. It triggers only on new material: a new known crash
+-- model, a new object from an owner that crossed the per-sender budget, a
+-- burst of new props inside the dense ring, or a hard new-object count. The
+-- warm-up absorbs the props already present when the row arms.
+--
+-- The cull is local: hide, drop collision for the frame, then delete the copy
+-- when control is available. No entity is created, no event is sent, and the
+-- server keeps its own object. This is the object analogue of the CPed guard.
+-- ---------------------------------------------------------------------------
+local OBJECT_GUARD = {
+    radius = 70.0,
+    denseRadius = 30.0,
+    maxScan = 2048,
+    maxQuarantine = 192,
+    maxCullPerPass = 48,
+    ttl = 15000,
+    knownCount = 4,
+    knownNear = 3,
+    burstNew = 24,
+    burstNear = 12,
+    burstDelta = 12,
+    hardNew = 40,
+    ownerWindow = 5000,
+    ownerLimit = 8,
+    ownerHostileMs = 20000,
+    knownModels = {
+        "prop_container_01a", "prop_container_03a", "prop_container_05a",
+        "prop_container_ld_pu", "prop_rub_cage01b", "prop_const_fence03b_cr",
+        "prop_fnclink_03gate5", "prop_arm_gate_l", "prop_facgate_01",
+        "prop_doghouse_01", "hei_prop_heist_apecrate",
+        "bkr_prop_bkr_cashpile_07", "imp_prop_impexp_boxpile_01",
+        "prop_air_bag_01a", "prop_barrel_01a", "prop_windmill_01",
+        "prop_roadcone01a", "prop_tyre_01a", "prop_ball_01a",
+        "prop_skip_01a", "prop_rub_carpart_01", "v_res_tre_stool",
+    },
+}
+A.OBJECT_GUARD = OBJECT_GUARD
+
+-- Models used by the common cage grief. Anti-cage only touches a piece that
+-- is attached to the local ped, attached to the vehicle the local ped is in,
+-- inside 1.4 m, or part of a cluster of five around the ped. A piece attached
+-- to another ped is left alone: that is the menu's own cage on a target.
+local CAGE_MODELS = {
+    "imp_prop_impexp_boxpile_01", "prop_container_ld_pu",
+    "prop_container_01a", "prop_container_05a", "prop_container_03a",
+    "prop_const_fence03b_cr", "prop_fnclink_03gate5", "prop_arm_gate_l",
+    "prop_facgate_01", "prop_doghouse_01", "prop_rub_cage01b",
+    "bkr_prop_bkr_cashpile_07", "hei_prop_heist_apecrate",
+    "prop_mp_cone_01", "prop_mp_cone_02",
+}
+
+-- Exact inbound names used by the admin/AC report paths. The RedEngine list
+-- had "something"/"somfing" placeholders and a duplicate; both are dropped.
+-- Exact match only: the substring classifier in A.isReportName keeps the
+-- heartbeat guard. This set is default-on with the protection tab; dropping
+-- an inbound admin event is a network-layer change, so the row can be turned
+-- off per session.
+local KNOWN_EVENTS = {
+    "screenshot_basic:requestScreenshot",
+    "screenshot-basic:requestScreenshot",
+    "screenshot_basic:requestScreenshotUpload",
+    "screenshot-basic:requestScreenshotUpload",
+    "anticheat:kick",
+    "anticheat:ban",
+    "el_bwh:ban",
+    "el_bwh:warn",
+    "EasyAdmin:CaptureScreenshot",
+    "EasyAdmin:requestSpectate",
+    "EasyAdmin:kickPlayer",
+    "EasyAdmin:banPlayer",
+    "EasyAdmin:TeleportAdminToPlayer",
+    "EasyAdmin:SlapPlayer",
+    "tigoanticheat:banPlayer",
+    "tigoanticheat:logToConsole",
+    "AntiCheese:RemoveInventoryWeapons",
+}
+
 local REPORT_PATTERNS = {
     "report", "ac_report", "ac_flag", "anticheat", "anti_cheat", "anti-cheat",
     "violation", "cheat_detect", "flag_player", "screenshot", "screen_shot",
@@ -31395,6 +31531,22 @@ end
 
 local function lower(value)
     return string.lower(tostring(value or ""))
+end
+
+-- Exact-match classifier for the known report/admin event list. The set is
+-- built once on first use; a server that adds a name at runtime is picked up
+-- by the next A.scanKnownEvents pass because the scan reads GetAllEvent again.
+A.isKnownEvent = function(name)
+    local n = lower(name)
+    if n == "" then return false end
+    if not A._knownEventSet then
+        local set = {}
+        for i = 1, #KNOWN_EVENTS do
+            set[string.lower(KNOWN_EVENTS[i])] = true
+        end
+        A._knownEventSet = set
+    end
+    return A._knownEventSet[n] == true
 end
 
 -- ---------------------------------------------------------------------------
@@ -32097,7 +32249,7 @@ local function removeSpectateHooks()
 end
 
 -- ---------------------------------------------------------------------------
--- ANTI-BLOCK-CTRL (opt-in)
+-- ANTI-BLOCK-CTRL (default-on)
 --
 -- WaveShield V4's movement punishment and any script that uses the same
 -- all-control lock call DISABLE_ALL_CONTROL_ACTIONS on pads 0 and 1: the caller
@@ -32111,8 +32263,11 @@ end
 -- DISABLE_CONTROL_ACTION calls and SET_PLAYER_CONTROL are not touched either;
 -- blocking those would break every legitimate server UI (safe zones, shops,
 -- cutscenes), and the all-control lock is the primitive this row exists to
--- counter. The hook is opt-in for the same reason: a legitimate server UI that
--- locks controls while it is open will also be unlocked.
+-- counter. The row is default-on with the rest of the protection tab; a
+-- legitimate server UI that locks controls while it is open will also be
+-- unlocked, so the operator can turn it off per session. The local menu is
+-- exempt: while Menu.Visible is true the lock is allowed so the menu's own
+-- input lock still works.
 --
 -- The callback reads only Lua state. A native call inside a Susano.HookNative
 -- callback is a deadlock path.
@@ -32126,6 +32281,7 @@ local function installBlockCtrlHook()
     end
     if pcall(api.HookNative, H_DISABLE_ALL_CONTROLS, function(padIndex)
         if not A.flags.antiBlockCtrl then return true end
+        if type(Menu) == "table" and Menu.Visible == true then return true end
         if padIndex ~= 0 and padIndex ~= 1 then return true end
         return false
     end) then
@@ -32465,6 +32621,7 @@ local function clearBlockedByA()
         local held = A._pedEventBlocked[name]
             or A._freezeEventBlocked[name]
             or A._spectateEventBlocked[name]
+            or A._knownEventBlocked[name]
             or (type(Menu.__vgdSeedEventHeld) == "function"
                 and Menu.__vgdSeedEventHeld(name))
             or (type(Menu.__vgdAcEventBlocked) == "table"
@@ -32486,6 +32643,7 @@ local function eventSetHolds(name, except)
     if A._pedEventBlocked[name] and except ~= A._pedEventBlocked then return true end
     if A._freezeEventBlocked[name] and except ~= A._freezeEventBlocked then return true end
     if A._spectateEventBlocked[name] and except ~= A._spectateEventBlocked then return true end
+    if A._knownEventBlocked[name] and except ~= A._knownEventBlocked then return true end
     if type(Menu.__vgdSeedEventHeld) == "function"
         and Menu.__vgdSeedEventHeld(name) then
         return true
@@ -33083,6 +33241,7 @@ end
 -- This closes the 900 ms gap between evasion ticks for a fast burst without
 -- paying a full 4096-entry scan every frame during normal play.
 function A.pedGuardWatch()
+    if A.flags.objectGuard then A.objectGuardWatch() end
     if not A.flags.pedGuard then return end
     if type(GetGamePool) ~= "function" then return end
 
@@ -33184,11 +33343,744 @@ function A.setPedEvents(state)
 end
 
 -- ---------------------------------------------------------------------------
+-- KNOWN EVENT FILTER (default-on)
+--
+-- Exact-match sibling of the ped filter. It arms with A.boot and shares the
+-- BlockServerEvent bridge with the report firewall, the ped filter and the
+-- Seed shield, so the release path in clearEventSet checks every owner before
+-- it unblocks a name.
+-- ---------------------------------------------------------------------------
+function A.scanKnownEvents()
+    if not A.flags.knownEvents then return 0 end
+    local added = scanEventSet(A._knownEventBlocked, A.isKnownEvent,
+        "_knownEventScanAt")
+    if added > 0 then
+        O.log("protection: blocked %d known event(s)", added)
+    end
+    return added
+end
+
+function A.setKnownEvents(state)
+    A.flags.knownEvents = state and true or false
+    A._knownEventScanAt = 0
+    if A.flags.knownEvents then
+        if not has("BlockServerEvent") then
+            A.flags.knownEvents = false
+            O.log("protection: known-event filter unavailable")
+            return false
+        end
+        A.scanKnownEvents()
+    else
+        clearEventSet(A._knownEventBlocked)
+    end
+    return A.flags.knownEvents
+end
+
+-- ---------------------------------------------------------------------------
+-- OBJECT CRASH GUARD
+-- ---------------------------------------------------------------------------
+A._objectQuarantineCount = function()
+    local count = 0
+    for _ in pairs(A._objectQuarantine) do count = count + 1 end
+    return count
+end
+
+A._objectKnownHashes = function()
+    if A._objectHashSet then return A._objectHashSet end
+    local set = {}
+    addModelHashes(set, OBJECT_GUARD.knownModels)
+    A._objectHashSet = set
+    return set
+end
+
+A._holdObject = function(entity, selfPed, entry)
+    if not entry or entry.hidden ~= true then
+        if type(SetEntityLocallyInvisible) == "function" then
+            pcall(SetEntityLocallyInvisible, entity)
+        end
+        if entry then entry.hidden = true end
+    end
+    if type(SetEntityNoCollisionEntity) == "function" then
+        pcall(SetEntityNoCollisionEntity, entity, selfPed, true)
+    end
+    if not entry or entry.delete ~= true or type(DeleteEntity) ~= "function" then
+        return
+    end
+
+    local clock = now()
+    local control = nil
+    if type(NetworkGetEntityIsNetworked) == "function" then
+        local ok, networked = pcall(NetworkGetEntityIsNetworked, entity)
+        if ok and networked == false then control = true end
+    end
+    if control == nil and type(NetworkHasControlOfEntity) == "function" then
+        local ok, value = pcall(NetworkHasControlOfEntity, entity)
+        control = ok and value == true or false
+    end
+
+    if not entry.deleteAt then entry.deleteAt = clock end
+
+    if control == false then
+        if type(NetworkRequestControlOfEntity) == "function"
+            and (not entry.controlAt or clock - entry.controlAt >= 300) then
+            entry.controlAt = clock
+            pcall(NetworkRequestControlOfEntity, entity)
+        end
+        if clock - entry.deleteAt >= 900
+            and (not entry.fallbackAt or clock - entry.fallbackAt >= 1000) then
+            entry.fallbackAt = clock
+            if type(SetEntityAsMissionEntity) == "function" then
+                pcall(SetEntityAsMissionEntity, entity, true, true)
+            end
+            pcall(DeleteEntity, entity)
+        end
+        return
+    end
+
+    if type(SetEntityAsMissionEntity) == "function" then
+        pcall(SetEntityAsMissionEntity, entity, true, true)
+    end
+    if pcall(DeleteEntity, entity) then
+        A.stats.objectGuard.culled = A.stats.objectGuard.culled + 1
+    end
+end
+
+A._clearObjectQuarantine = function()
+    if type(DoesEntityExist) ~= "function" then
+        A._objectQuarantine = {}
+        A._objectOwner = {}
+        A._objectHostile = {}
+        A.stats.objectGuard.quarantined = 0
+        return
+    end
+    local selfPed = PlayerPedId()
+    if type(selfPed) ~= "number" then selfPed = 0 end
+    for entity in pairs(A._objectQuarantine) do
+        if DoesEntityExist(entity) then
+            if type(SetEntityLocallyVisible) == "function" then
+                pcall(SetEntityLocallyVisible, entity)
+            end
+            if selfPed ~= 0 and type(SetEntityNoCollisionEntity) == "function" then
+                pcall(SetEntityNoCollisionEntity, entity, selfPed, false)
+            end
+        end
+    end
+    A._objectQuarantine = {}
+    A._objectOwner = {}
+    A._objectHostile = {}
+    A.stats.objectGuard.quarantined = 0
+end
+
+A._ensureObjectHold = function()
+    if A._objectHoldScheduled then return end
+    A._objectHoldScheduled = true
+    Citizen.CreateThread(function()
+        while A.flags.objectGuard and next(A._objectQuarantine) ~= nil do
+            A.objectGuardHold()
+            Citizen.Wait(0)
+        end
+        A._objectHoldScheduled = false
+    end)
+end
+
+function A.objectGuardScan(warmup)
+    if not A.flags.objectGuard then return 0 end
+    if type(GetGamePool) ~= "function" or type(GetEntityCoords) ~= "function" then
+        return 0
+    end
+    if type(DoesEntityExist) ~= "function" then return 0 end
+
+    local selfPed = PlayerPedId()
+    if type(selfPed) ~= "number" or selfPed == 0 then return 0 end
+    local okOrigin, origin = pcall(GetEntityCoords, selfPed)
+    if not okOrigin or not origin or origin.x == nil then return 0 end
+
+    local okPool, pool = pcall(GetGamePool, "CObject")
+    if not okPool or type(pool) ~= "table" then return 0 end
+
+    local clock = now()
+    local localPlayer = type(PlayerId) == "function" and PlayerId() or -1
+    local knownHashes = A._objectKnownHashes()
+    local seen = {}
+    local candidates = {}
+    local total, newCount, nearNew = 0, 0, 0
+    local knownNew, knownNear, crashNew = 0, 0, 0
+    local hostileHit = false
+    local limit = math.min(#pool, OBJECT_GUARD.maxScan)
+
+    for i = 1, limit do
+        local entity = pool[i]
+        if type(entity) == "number" and entity ~= 0
+            and DoesEntityExist(entity) then
+            local okPos, coords = pcall(GetEntityCoords, entity)
+            if okPos and coords and coords.x ~= nil then
+                local dist = O.distance(coords, origin)
+                if dist <= OBJECT_GUARD.radius then
+                    total = total + 1
+                    local hash = modelOf(entity)
+                    local isKnown = type(hash) == "number"
+                        and knownHashes[hash] == true
+                    local isCrash = hash == 0
+                    local isNew = not A._objectSeen[entity]
+                    local owner = ownerOf(entity)
+                    local localOwned = owner == -1 or owner == localPlayer
+                    seen[entity] = true
+
+                    if isNew and not localOwned then
+                        newCount = newCount + 1
+                        if dist <= OBJECT_GUARD.denseRadius then
+                            nearNew = nearNew + 1
+                        end
+                        if isKnown then
+                            knownNew = knownNew + 1
+                            if dist <= 2.5 then knownNear = knownNear + 1 end
+                        end
+                        if isCrash then crashNew = crashNew + 1 end
+                    end
+
+                    if isNew and owner >= 0 and owner ~= localPlayer then
+                        local record = A._objectOwner[owner]
+                        if not record or clock - record.at > OBJECT_GUARD.ownerWindow then
+                            record = { at = clock, count = 0 }
+                            A._objectOwner[owner] = record
+                        end
+                        record.count = record.count + 1
+                        if record.count >= OBJECT_GUARD.ownerLimit then
+                            if clock >= (A._objectHostile[owner] or 0) then
+                                A.stats.objectGuard.owners =
+                                    A.stats.objectGuard.owners + 1
+                            end
+                            A._objectHostile[owner] =
+                                clock + OBJECT_GUARD.ownerHostileMs
+                        end
+                    end
+                    local hostile = owner >= 0 and owner ~= localPlayer
+                        and clock < (A._objectHostile[owner] or 0)
+                    if hostile then hostileHit = true end
+
+                    -- An object attached to another ped is a cage on a target
+                    -- or a legitimate accessory. The local cage path handles
+                    -- the local ped; this guard leaves the other parent alone.
+                    local attachedToOther = false
+                    if type(IsEntityAttached) == "function" then
+                        local okAttached, attached = pcall(IsEntityAttached, entity)
+                        if okAttached and attached then
+                            local okTo, parent = pcall(GetEntityAttachedTo, entity)
+                            if okTo and type(parent) == "number" and parent ~= 0
+                                and parent ~= selfPed then
+                                attachedToOther = true
+                            end
+                        end
+                    end
+
+                    local candidate = (isNew or hostile
+                        or (isKnown and dist <= 2.5)) and not localOwned
+                    if candidate and (not attachedToOther or hostile) then
+                        candidates[#candidates + 1] = {
+                            entity = entity, dist = dist,
+                            known = isKnown or isCrash, crash = isCrash,
+                            new = isNew, owner = owner, hostile = hostile,
+                        }
+                    end
+                end
+            end
+        end
+    end
+
+    for owner, record in pairs(A._objectOwner) do
+        if clock - record.at > OBJECT_GUARD.ownerWindow * 2 then
+            A._objectOwner[owner] = nil
+        end
+    end
+    for owner, untilAt in pairs(A._objectHostile) do
+        if clock >= untilAt then A._objectHostile[owner] = nil end
+    end
+
+    local settle = A._objectGuardReadyAt > 0 and clock < A._objectGuardReadyAt
+    if settle then warmup = true end
+    local baseline = warmup == true and (A._objectLastAt or 0) == 0
+
+    local knownHit = knownNew >= OBJECT_GUARD.knownCount
+        or knownNear >= OBJECT_GUARD.knownNear
+    local crashHit = crashNew > 0
+    local burstHit = not warmup and newCount >= OBJECT_GUARD.burstNew
+        and nearNew >= OBJECT_GUARD.burstNear
+    local hardHit = not warmup and newCount >= OBJECT_GUARD.hardNew
+    local trigger = not baseline and (crashHit or knownHit or hostileHit
+        or (not settle and (burstHit or hardHit)))
+
+    A._objectSeen = seen
+    A._objectLastCount = total
+    A._objectLastAt = clock
+    if baseline then
+        A._objectOwner = {}
+        A._objectHostile = {}
+    end
+    A.stats.objectGuard.scans = A.stats.objectGuard.scans + 1
+    if total > A.stats.objectGuard.peak then
+        A.stats.objectGuard.peak = total
+    end
+
+    if not trigger then
+        A.stats.objectGuard.quarantined = A._objectQuarantineCount()
+        return 0
+    end
+
+    A.stats.objectGuard.triggers = A.stats.objectGuard.triggers + 1
+    A.stats.objectGuard.lastTrigger = clock
+    table.sort(candidates, function(a, b)
+        if a.crash ~= b.crash then return a.crash end
+        if a.hostile ~= b.hostile then return a.hostile end
+        if a.known ~= b.known then return a.known end
+        if a.new ~= b.new then return a.new end
+        return a.dist < b.dist
+    end)
+
+    local count = A._objectQuarantineCount()
+    local added = 0
+    for i = 1, #candidates do
+        if count >= OBJECT_GUARD.maxQuarantine then break end
+        local candidate = candidates[i]
+        local want = candidate.crash or candidate.hostile
+            or (knownHit and candidate.known)
+            or (burstHit and candidate.new
+                and candidate.dist <= OBJECT_GUARD.denseRadius)
+            or (hardHit and candidate.new)
+        if want then
+            local entry = A._objectQuarantine[candidate.entity]
+            if entry then
+                entry.untilAt = clock + OBJECT_GUARD.ttl
+            else
+                entry = { untilAt = clock + OBJECT_GUARD.ttl }
+                A._objectQuarantine[candidate.entity] = entry
+                count = count + 1
+                added = added + 1
+            end
+            entry.known = candidate.known
+            entry.crash = candidate.crash
+            entry.owner = candidate.owner
+            entry.hostile = candidate.hostile
+            entry.dist = candidate.dist
+            entry.delete = candidate.crash or candidate.hostile
+                or (knownHit and candidate.known)
+                or (burstHit and candidate.new
+                    and candidate.dist <= OBJECT_GUARD.denseRadius)
+                or (hardHit and candidate.new)
+        end
+    end
+
+    A.stats.objectGuard.quarantined = count
+    if added > 0 and clock - (A._objectLastLog or 0) > 5000 then
+        A._objectLastLog = clock
+        O.log("protection: object guard quarantined %d/%d new=%d known=%d",
+            added, total, newCount, knownNew)
+    end
+    if count > 0 then A._ensureObjectHold() end
+    return added
+end
+
+function A.objectGuardHold()
+    if not A.flags.objectGuard then return end
+    if next(A._objectQuarantine) == nil then return end
+    if type(DoesEntityExist) ~= "function" then return end
+
+    local selfPed = PlayerPedId()
+    if type(selfPed) ~= "number" or selfPed == 0 then return end
+    local clock = now()
+    local expired = {}
+    local budget = OBJECT_GUARD.maxCullPerPass
+
+    for entity, entry in pairs(A._objectQuarantine) do
+        local exists = DoesEntityExist(entity)
+        if clock >= entry.untilAt or not exists then
+            expired[#expired + 1] = entity
+        else
+            local deleteIt = entry.delete == true and budget > 0
+            if deleteIt then budget = budget - 1 end
+            A._holdObject(entity, selfPed, deleteIt and entry or nil)
+        end
+    end
+
+    for i = 1, #expired do A._objectQuarantine[expired[i]] = nil end
+    A.stats.objectGuard.quarantined = A._objectQuarantineCount()
+end
+
+function A.objectGuardWatch()
+    if not A.flags.objectGuard then return end
+    if type(GetGamePool) ~= "function" then return end
+    local ok, pool = pcall(GetGamePool, "CObject")
+    if not ok or type(pool) ~= "table" then return end
+    local count = #pool
+    local previous = A._objectPoolLast or 0
+    local jump = previous > 0 and count - previous >= OBJECT_GUARD.burstDelta
+    A._objectPoolLast = count
+    if not jump then return end
+    if now() - (A._objectLastAt or 0) < 250 then return end
+    A.objectGuardScan(false)
+end
+
+function A.setObjectGuard(state)
+    A.flags.objectGuard = state and true or false
+    if A.flags.objectGuard then
+        A._objectGuardReadyAt = 0
+        A._objectSeen = {}
+        A._objectOwner = {}
+        A._objectHostile = {}
+        A._objectLastCount = 0
+        A._objectLastAt = 0
+        A._objectPoolLast = 0
+        A.objectGuardScan(true)
+    else
+        A._clearObjectQuarantine()
+        A._objectSeen = {}
+        A._objectOwner = {}
+        A._objectHostile = {}
+        A._objectLastCount = 0
+        A._objectLastAt = 0
+        A._objectPoolLast = 0
+    end
+    return A.flags.objectGuard
+end
+
+-- ---------------------------------------------------------------------------
+-- ANTI-CAGE
+--
+-- A cage is a cluster of container/fence models around the local ped. The
+-- scan is bounded to the first 1024 objects and 6 m. A piece is removed when
+-- it is remote-owned and attached to the local ped, attached to the vehicle
+-- the ped is in, inside 1.4 m, or part of a cluster of five with the closest
+-- inside 2 m. Pieces attached to another ped or vehicle are left alone: that
+-- is the menu's own cage on a selected target, not a cage on us. Local map
+-- props and locally spawned props are never touched.
+-- ---------------------------------------------------------------------------
+A._cageHashes = function()
+    if A._cageHashSet then return A._cageHashSet end
+    local set = {}
+    addModelHashes(set, CAGE_MODELS)
+    A._cageHashSet = set
+    return set
+end
+
+function A.antiCageTick()
+    if not A.flags.antiCage then return 0 end
+    if type(GetGamePool) ~= "function" or type(GetEntityCoords) ~= "function" then
+        return 0
+    end
+    local ped = PlayerPedId()
+    if type(ped) ~= "number" or ped == 0 then return 0 end
+    local okOrigin, origin = pcall(GetEntityCoords, ped)
+    if not okOrigin or not origin or origin.x == nil then return 0 end
+    local okPool, pool = pcall(GetGamePool, "CObject")
+    if not okPool or type(pool) ~= "table" then return 0 end
+
+    local myVehicle = 0
+    if type(GetVehiclePedIsIn) == "function" then
+        local okV, vehicle = pcall(GetVehiclePedIsIn, ped, false)
+        if okV and type(vehicle) == "number" then myVehicle = vehicle end
+    end
+
+    local hashes = A._cageHashes()
+    local localPlayer = type(PlayerId) == "function" and PlayerId() or -1
+    local limit = math.min(#pool, 1024)
+    local pieces = {}
+    local nearCount = 0
+    local closest = 999.0
+
+    for i = 1, limit do
+        local entity = pool[i]
+        if type(entity) == "number" and entity ~= 0
+            and DoesEntityExist(entity) then
+            local hash = modelOf(entity)
+            if type(hash) == "number" and hashes[hash] then
+                local okPos, coords = pcall(GetEntityCoords, entity)
+                if okPos and coords and coords.x ~= nil then
+                    local dist = O.distance(coords, origin)
+                    if dist <= 6.0 then
+                        local parent = 0
+                        if type(IsEntityAttached) == "function" then
+                            local okAttached, attached = pcall(IsEntityAttached, entity)
+                            if okAttached and attached then
+                                local okTo, value = pcall(GetEntityAttachedTo, entity)
+                                if okTo and type(value) == "number" then
+                                    parent = value
+                                end
+                            end
+                        end
+                        local owner = ownerOf(entity)
+                        local localOwned = owner == -1 or owner == localPlayer
+                        if (parent == 0 or parent == ped or parent == myVehicle)
+                            and not localOwned then
+                            pieces[#pieces + 1] = {
+                                entity = entity, dist = dist, parent = parent,
+                            }
+                            if dist <= 5.0 then nearCount = nearCount + 1 end
+                            if dist < closest then closest = dist end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if #pieces == 0 then return 0 end
+    local forced = nearCount >= 5 and closest <= 2.0
+    local removed = 0
+    for i = 1, #pieces do
+        if removed >= 12 then break end
+        local piece = pieces[i]
+        if piece.parent == ped or piece.parent == myVehicle
+            or piece.dist <= 1.4 or forced then
+            if type(SetEntityLocallyInvisible) == "function" then
+                pcall(SetEntityLocallyInvisible, piece.entity)
+            end
+            if type(SetEntityNoCollisionEntity) == "function" then
+                pcall(SetEntityNoCollisionEntity, piece.entity, ped, true)
+            end
+            if type(SetEntityAsMissionEntity) == "function" then
+                pcall(SetEntityAsMissionEntity, piece.entity, true, true)
+            end
+            pcall(DeleteEntity, piece.entity)
+            removed = removed + 1
+        end
+    end
+
+    if removed > 0 then
+        A.stats.antiCage = A.stats.antiCage + removed
+        O.log("protection: anti-cage removed %d piece(s)", removed)
+    end
+    return removed
+end
+
+function A.setAntiCage(state)
+    A.flags.antiCage = state and true or false
+    if A.flags.antiCage then A.antiCageTick() end
+    return A.flags.antiCage
+end
+
+-- ---------------------------------------------------------------------------
+-- ANTI-CLONE
+--
+-- A clone is a non-player ped with our exact model inside 6 m. It is deleted
+-- only when it is owned by a remote client; local menu clones (owner -1 or
+-- the local player) are skipped, including the Seed decoy published in
+-- Menu.__vgdClonePeds.
+-- ---------------------------------------------------------------------------
+function A.antiCloneTick()
+    if not A.flags.antiClone then return 0 end
+    if type(GetGamePool) ~= "function" then return 0 end
+    local ped = PlayerPedId()
+    if type(ped) ~= "number" or ped == 0 then return 0 end
+    if type(GetEntityModel) ~= "function" or type(GetEntityCoords) ~= "function" then
+        return 0
+    end
+    local okModel, model = pcall(GetEntityModel, ped)
+    if not okModel or type(model) ~= "number" or model == 0 then return 0 end
+    local okOrigin, origin = pcall(GetEntityCoords, ped)
+    if not okOrigin or not origin or origin.x == nil then return 0 end
+    local okPool, pool = pcall(GetGamePool, "CPed")
+    if not okPool or type(pool) ~= "table" then return 0 end
+
+    local localPlayer = type(PlayerId) == "function" and PlayerId() or -1
+    local players = playerPedSet()
+    local own = type(Menu) == "table" and type(Menu.__vgdClonePeds) == "table"
+        and Menu.__vgdClonePeds or nil
+    local limit = math.min(#pool, 1024)
+    local removed = 0
+
+    for i = 1, limit do
+        if removed >= 4 then break end
+        local entity = pool[i]
+        if type(entity) == "number" and entity ~= 0 and entity ~= ped
+            and not players[entity] and DoesEntityExist(entity)
+            and not (own and own[entity]) then
+            local okHash, hash = pcall(GetEntityModel, entity)
+            if okHash and hash == model then
+                local okPos, coords = pcall(GetEntityCoords, entity)
+                if okPos and coords and coords.x ~= nil then
+                    local dist = O.distance(coords, origin)
+                    if dist <= 6.0 then
+                        local owner = ownerOf(entity)
+                        if owner >= 0 and owner ~= localPlayer then
+                            if type(SetEntityLocallyInvisible) == "function" then
+                                pcall(SetEntityLocallyInvisible, entity)
+                            end
+                            if type(SetEntityNoCollisionEntity) == "function" then
+                                pcall(SetEntityNoCollisionEntity, entity, ped, true)
+                            end
+                            if type(SetEntityAsMissionEntity) == "function" then
+                                pcall(SetEntityAsMissionEntity, entity, true, true)
+                            end
+                            pcall(DeleteEntity, entity)
+                            removed = removed + 1
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if removed > 0 then
+        A.stats.antiClone = A.stats.antiClone + removed
+        O.log("protection: anti-clone removed %d ped(s)", removed)
+    end
+    return removed
+end
+
+function A.setAntiClone(state)
+    A.flags.antiClone = state and true or false
+    if A.flags.antiClone then A.antiCloneTick() end
+    return A.flags.antiClone
+end
+
+-- ---------------------------------------------------------------------------
+-- ANTI-TELEPORT (default-on, bounded)
+--
+-- A troll teleport moves the local ped more than 120 m inside one sample. The
+-- correction restores the last on-foot position, zeroes velocity and stops
+-- after three corrections in an 8 s window. It yields to every explicit local
+-- movement intent (freecam, noclip, spectate, the menu's teleport rows), to a
+-- vehicle, to a dead ped and to falling/ragdoll/air state. The row is
+-- default-on with the rest of the tab; a legitimate server teleport is
+-- indistinguishable from the grief at the client layer, so the operator can
+-- turn it off per session.
+-- ---------------------------------------------------------------------------
+A._teleportIntent = function()
+    if type(Menu) ~= "table" then return false end
+    if Menu.freecamEnabled == true or Menu.__vgd_freecamAudioActive == true
+        or Menu.__vgd_playerFreezeHold == true then
+        return true
+    end
+    if Menu.PlayerListSpectateEnabled == true then return true end
+    if type(Menu.__vgdTeleportUntil) == "number"
+        and GetGameTimer() < Menu.__vgdTeleportUntil then
+        return true
+    end
+    if Menu.__vgdTeleporting == true or Menu.Teleporting == true
+        or Menu.__vgdLfTeleporting == true then
+        return true
+    end
+    if Menu.__vgdLfNoclip == true then return true end
+    if rawget(_G, "NoclipEnabled") == true then return true end
+    return false
+end
+
+function A.antiTeleportTick()
+    if not A.flags.antiTeleport then return 0 end
+    local ped = PlayerPedId()
+    if type(ped) ~= "number" or ped == 0 then return 0 end
+    if O.Ctx.dead or A._teleportIntent() then
+        A._antiTeleportPos = nil
+        return 0
+    end
+    if type(GetVehiclePedIsIn) == "function" then
+        local okV, vehicle = pcall(GetVehiclePedIsIn, ped, false)
+        if not okV or type(vehicle) ~= "number" then return 0 end
+        if vehicle ~= 0 then
+            A._antiTeleportPos = nil
+            return 0
+        end
+    end
+    if type(IsPedFalling) == "function" then
+        local ok, falling = pcall(IsPedFalling, ped)
+        if ok and falling == true then
+            A._antiTeleportPos = nil
+            return 0
+        end
+    end
+    if type(IsPedRagdoll) == "function" then
+        local ok, ragdoll = pcall(IsPedRagdoll, ped)
+        if ok and ragdoll == true then
+            A._antiTeleportPos = nil
+            return 0
+        end
+    end
+    if type(IsEntityInAir) == "function" then
+        local ok, air = pcall(IsEntityInAir, ped)
+        if ok and air == true then
+            A._antiTeleportPos = nil
+            return 0
+        end
+    end
+
+    local okPos, coords = pcall(GetEntityCoords, ped)
+    if not okPos or not coords or coords.x == nil then return 0 end
+    local clock = now()
+    local last = A._antiTeleportPos
+    if last and clock - (A._antiTeleportAt or 0) <= 2500 then
+        local dist = O.distance(coords, last)
+        if dist > 120.0 then
+            if clock - (A._antiTeleportFixAt or 0) > 8000 then
+                A._antiTeleportFixes = 0
+            end
+            if (A._antiTeleportFixes or 0) < 3 then
+                A._antiTeleportFixes = (A._antiTeleportFixes or 0) + 1
+                A._antiTeleportFixAt = clock
+                A.stats.antiTeleport = A.stats.antiTeleport + 1
+                pcall(SetEntityCoordsNoOffset, ped, last.x, last.y, last.z,
+                    false, false, false)
+                pcall(SetEntityVelocity, ped, 0.0, 0.0, 0.0)
+                O.log("protection: teleport corrected %.0fm", dist)
+                return 1
+            end
+        end
+    end
+    A._antiTeleportPos = { x = coords.x, y = coords.y, z = coords.z }
+    A._antiTeleportAt = clock
+    return 0
+end
+
+function A.setAntiTeleport(state)
+    A.flags.antiTeleport = state and true or false
+    A._antiTeleportPos = nil
+    A._antiTeleportAt = 0
+    A._antiTeleportFixAt = 0
+    A._antiTeleportFixes = 0
+    if A.flags.antiTeleport then A.antiTeleportTick() end
+    return A.flags.antiTeleport
+end
+
+-- ---------------------------------------------------------------------------
+-- ANTI-PARTICLES
+--
+-- Particle grief attaches a PTFX asset to the local ped or spawns one in a
+-- small ring. Removing the effect from the entity and from a 2.5 m area is a
+-- local render operation: no entity is created, no event is sent. The loop is
+-- rate-limited to 750 ms and only runs while the row is armed.
+-- ---------------------------------------------------------------------------
+function A.antiParticlesTick()
+    if not A.flags.antiParticles then return 0 end
+    local ped = PlayerPedId()
+    if type(ped) ~= "number" or ped == 0 then return 0 end
+    local clock = now()
+    if clock - (A._antiParticlesAt or 0) < 750 then return 0 end
+    A._antiParticlesAt = clock
+    if type(RemoveParticleFxFromEntity) == "function" then
+        pcall(RemoveParticleFxFromEntity, ped)
+    end
+    if type(RemoveParticleFxInArea) == "function"
+        and type(GetEntityCoords) == "function" then
+        local ok, coords = pcall(GetEntityCoords, ped)
+        if ok and coords and coords.x ~= nil then
+            pcall(RemoveParticleFxInArea, coords.x, coords.y, coords.z, 2.5)
+        end
+    end
+    A.stats.antiParticles = A.stats.antiParticles + 1
+    return 1
+end
+
+function A.setAntiParticles(state)
+    A.flags.antiParticles = state and true or false
+    A._antiParticlesAt = 0
+    if A.flags.antiParticles then A.antiParticlesTick() end
+    return A.flags.antiParticles
+end
+
+-- ---------------------------------------------------------------------------
 -- TICK / STATUS / PANIC
 -- ---------------------------------------------------------------------------
 function A.status()
     local f = A.flags
-    return ("Evasion g%d l%d h%d v%d f%d a%d x%d b%d e%d shim%d pg%d"):format(
+    return ("Evasion g%d l%d h%d v%d f%d a%d x%d b%d e%d shim%d pg%d og%d cg%d cl%d tp%d pt%d ke%d"):format(
         f.ghost and 1 or 0,
         f.localHidden and 1 or 0,
         f.harden and 1 or 0,
@@ -33199,7 +34091,13 @@ function A.status()
         f.antiBlockCtrl and 1 or 0,
         f.firewall and 1 or 0,
         A.stats.shims,
-        f.pedGuard and 1 or 0
+        f.pedGuard and 1 or 0,
+        f.objectGuard and 1 or 0,
+        f.antiCage and 1 or 0,
+        f.antiClone and 1 or 0,
+        f.antiTeleport and 1 or 0,
+        f.antiParticles and 1 or 0,
+        f.knownEvents and 1 or 0
     )
 end
 
@@ -33226,7 +34124,12 @@ function A.tick()
     local clock = now()
     local ped = O.Ctx.ped
     local respawned = ped ~= A._timers.ped
-    if respawned then A._timers.ped = ped end
+    if respawned then
+        A._timers.ped = ped
+        A._antiTeleportPos = nil
+        A._antiTeleportAt = 0
+        A._antiTeleportFixes = 0
+    end
 
     if A.flags.ghost and (respawned or clock - A._timers.ghost > 2400) then
         A._timers.ghost = clock
@@ -33252,6 +34155,27 @@ function A.tick()
     if A.flags.pedGuard then
         A.pedGuardScan(false)
     end
+    if A.flags.objectGuard then
+        A.objectGuardScan(false)
+    end
+    if A.flags.antiCage and clock - (A._antiCageAt or 0) > 700 then
+        A._antiCageAt = clock
+        A.antiCageTick()
+    end
+    if A.flags.antiClone and clock - (A._antiCloneAt or 0) > 1500 then
+        A._antiCloneAt = clock
+        A.antiCloneTick()
+    end
+    if A.flags.antiTeleport then
+        A.antiTeleportTick()
+    end
+    if A.flags.antiParticles then
+        A.antiParticlesTick()
+    end
+    if A.flags.knownEvents
+        and clock - (A._knownEventScanAt or 0) > 5000 then
+        A.scanKnownEvents()
+    end
 
     if A.flags.pedEvents
         and clock - (A.stats.pedGuard.lastEventScan or 0) > 5000 then
@@ -33274,11 +34198,28 @@ function A.panic()
     A.flags.antiBlockCtrl = false
     A.flags.pedGuard = false
     A.flags.pedEvents = false
+    A.flags.objectGuard = false
+    A.flags.antiCage = false
+    A.flags.antiClone = false
+    A.flags.antiTeleport = false
+    A.flags.antiParticles = false
+    A.flags.knownEvents = false
     A.flags.firewall = false
 
     A._pedGuardReadyAt = 0
+    A._objectGuardReadyAt = 0
     clearPedQuarantine()
     clearPedEvents()
+    A._clearObjectQuarantine()
+    clearEventSet(A._knownEventBlocked)
+    A._knownEventScanAt = 0
+    A._antiTeleportPos = nil
+    A._antiTeleportAt = 0
+    A._antiTeleportFixAt = 0
+    A._antiTeleportFixes = 0
+    A._objectSeen = {}
+    A._objectLastCount = 0
+    A._objectPoolLast = 0
     removeFreezeHooks()
     removeSpectateHooks()
     removeBlockCtrlHook()
@@ -33309,20 +34250,19 @@ end
 -- ---------------------------------------------------------------------------
 -- LOAD-TIME DEFAULTS
 --
--- Only local read-then-write rows arm at load: anti-freeze reads the freeze
--- bit and writes only when it is set; anti-attach detaches only when a
--- concrete parent handle exists; anti-spectate writes only when our own mode
--- is set. The Anti-Ped Crasher guard is armed with them: it deletes only a
--- ped that is already a flood copy or a hostile local entity, and creates
--- nothing.
---
--- Anti-Block-Ctrl is not in this list. The native it drops is also the one a
--- legitimate server UI uses while a NUI menu, shop or safe zone is open;
--- arming it at load would unlock every one of them. The row is opt-in and
--- installs its hook only when the operator turns it on.
+-- Every protection row arms at load. The read-then-write rows (anti-freeze,
+-- anti-attach, anti-spectate, anti-block-ctrl) write only when the local state
+-- is actually wrong; the guards (ped, object, cage, clone) quarantine only
+-- material that matches their hostile signature; the teleport and particle
+-- guards are bounded. Anti-Block-Ctrl is default-on even though the native it
+-- drops is also the one a legitimate NUI menu uses: the operator asked for the
+-- whole protection tab armed. Firewall and Known Events install their local
+-- event filters at the same time. Panic still disarms every one of them.
 -- ---------------------------------------------------------------------------
 local PROTECTION_DEFAULTS = {
-    "antiFreeze", "antiAttach", "antiSpectate", "pedGuard",
+    "antiFreeze", "antiAttach", "antiSpectate", "antiBlockCtrl", "pedGuard",
+    "objectGuard", "antiCage", "antiClone", "antiTeleport", "antiParticles",
+    "knownEvents", "firewall",
 }
 
 function A.defaultsOn()
@@ -33337,6 +34277,19 @@ function A.boot()
         clearStaleBlockCtrlHook()
     end
     A.defaultsOn()
+
+    if A.flags.antiBlockCtrl and not pcall(A.setAntiBlockCtrl, true) then
+        A.flags.antiBlockCtrl = false
+    end
+    if A.flags.firewall and not pcall(A.setFirewall, true) then
+        A.flags.firewall = false
+    end
+    if A.flags.knownEvents and not pcall(A.setKnownEvents, true) then
+        A.flags.knownEvents = false
+    end
+    if A.flags.antiTeleport and not pcall(A.setAntiTeleport, true) then
+        A.flags.antiTeleport = false
+    end
 
     -- Apply once synchronously. Each tick reads first and writes only when the
     -- local state is actually wrong, so arming at load does not add an
@@ -33356,6 +34309,11 @@ function A.boot()
     if A.flags.antiSpectate then antiSpectateTick() end
     A._pedGuardReadyAt = now() + 4000
     A.pedGuardScan(true)
+    A._objectGuardReadyAt = now() + 5000
+    if A.flags.objectGuard then A.objectGuardScan(true) end
+    if A.flags.antiCage then A.antiCageTick() end
+    if A.flags.antiClone then A.antiCloneTick() end
+    if A.flags.antiParticles then A.antiParticlesTick() end
 
     if A._booted then return end
     A._booted = true
@@ -50701,18 +51659,18 @@ end
 
 -- ---------------------------------------------------------------------------
 -- PROTECTION
--- Local-ped recovery, the opt-in Anti-Block-Ctrl native hook and the
--- client-side Anti-Ped Crasher guard. The guard reads the CPed pool, the model
--- hashes and the entity owner, then hides and, for a crash model, a hostile
--- owner or a new burst copy, deletes the local ped. It creates no ped and sends
--- no script event. It is the single ped protection row: no network-side event
--- filter is installed.
+-- Local-ped recovery, the Anti-Block-Ctrl native hook and the client-side
+-- Anti-Ped Crasher guard. The guard reads the CPed pool, the model hashes and
+-- the entity owner, then hides and, for a crash model, a hostile owner or a
+-- new burst copy, deletes the local ped. It creates no ped and sends no script
+-- event. It is the single ped protection row: no network-side event filter is
+-- installed.
 --
 -- A.boot() has already called A.defaultsOn() when this function runs, so the
 -- rows read the live flags. Hard-coding true here would show "on" even if the
 -- module failed to arm, and hard-coding false would hide the load-time state.
--- Anti-Block-Ctrl is the one row that boots off: its hook is opt-in and the
--- row mirrors A.flags.antiBlockCtrl, which stays false until the click.
+-- Anti-Block-Ctrl boots on with the rest; the row mirrors the live flag and
+-- the hook is removed on toggle-off or panic.
 -- ---------------------------------------------------------------------------
 local function installProtection()
     local antiFreeze
@@ -50749,10 +51707,10 @@ local function installProtection()
         end,
     }
 
-    -- Opt-in. The hook drops a foreign DISABLE_ALL_CONTROL_ACTIONS on pads 0/1,
-    -- so a punishment or staff-jail lock cannot take movement away. It boots
-    -- off because the same native is the legitimate lock behind NUI menus,
-    -- shops and safe zones.
+    -- Default-on. The hook drops a foreign DISABLE_ALL_CONTROL_ACTIONS on
+    -- pads 0/1, so a punishment or staff-jail lock cannot take movement away.
+    -- The same native is the legitimate lock behind NUI menus, shops and safe
+    -- zones; the row can be turned off per session.
     antiBlockCtrl = {
         name = "Anti-Block-Ctrl",
         type = "toggle",
@@ -54373,31 +55331,25 @@ local function installLumiaFeatures()
             LFNotify("Scan events first", LF_COLORS.blue)
             return false
         end
-        local code = "TriggerServerEvent(" .. string.format("%q", name)
-        if type(payload) == "string" and payload ~= "" then
-            code = code .. ", " .. string.format("%q", payload)
+        local args = {}
+        if type(payload) == "string" and payload ~= "" then args[1] = payload end
+        if type(LF.UDTriggerSend) == "function" then
+            return LF.UDTriggerSend(name, args)
         end
-        code = code .. ")"
-        local sent = false
-        if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-            local ok, result = pcall(Susano.InjectResource, "any", code)
-            sent = ok and result ~= false
-        end
-        if not sent and type(TriggerServerEvent) == "function" then
-            local ok, result
-            if type(payload) == "string" and payload ~= "" then
-                ok, result = pcall(TriggerServerEvent, name, payload)
+        if type(TriggerServerEvent) == "function" then
+            local ok
+            if #args > 0 then
+                ok = pcall(TriggerServerEvent, name, args[1])
             else
-                ok, result = pcall(TriggerServerEvent, name)
+                ok = pcall(TriggerServerEvent, name)
             end
-            sent = ok and result ~= false
+            if ok then
+                LFNotify("Event sent: " .. name, LF_COLORS.green)
+                return true
+            end
         end
-        if sent then
-            LFNotify("Event sent: " .. name, LF_COLORS.green)
-        else
-            LFNotify("Event send failed", LF_COLORS.red)
-        end
-        return sent
+        LFNotify("Event send failed", LF_COLORS.red)
+        return false
     end
 
     function LF.Distance(a, b)
@@ -56178,6 +57130,392 @@ local function installLumiaFeatures()
             count > 0 and LF_COLORS.green or LF_COLORS.grey)
     end
 
+    -- -----------------------------------------------------------------------
+    -- RESOURCE DUMPER
+    --
+    -- The resource list comes from the game's own resource registry. The file
+    -- list comes from Susano.GetResourceFiles when the build exposes it, with
+    -- a manifest parse as the fallback. A dump is read-only: LoadResourceFile,
+    -- console output and the executor clipboard. No event is sent and no file
+    -- is written to the server.
+    -- -----------------------------------------------------------------------
+    LF.dumpResources = LF.dumpResources or {}
+    LF.dumpFiles = LF.dumpFiles or {}
+    LF.dumpResource = LF.dumpResource or ""
+
+    function LF.ResourceNames()
+        local list, seen = {}, {}
+        if type(GetNumResources) == "function"
+            and type(GetResourceByFindIndex) == "function" then
+            local okCount, total = pcall(GetNumResources)
+            if okCount and type(total) == "number" then
+                for i = 0, math.min(total, 2048) - 1 do
+                    local ok, name = pcall(GetResourceByFindIndex, i)
+                    if ok and type(name) == "string" and name ~= ""
+                        and not seen[name] then
+                        seen[name] = true
+                        list[#list + 1] = name
+                    end
+                end
+            end
+        end
+        table.sort(list)
+        return list
+    end
+
+    function LF.DumpRefreshResources()
+        LF.dumpResources = LF.ResourceNames()
+        local options = {}
+        for i = 1, math.min(#LF.dumpResources, 300) do
+            options[i] = LF.dumpResources[i]
+        end
+        if #options == 0 then options[1] = "No resources" end
+        if LF.items.dumpResource then
+            LF.items.dumpResource.options = options
+            LF.items.dumpResource.selected = 1
+        end
+        LFNotify(("%d resource(s) found"):format(#LF.dumpResources),
+            LF_COLORS.green)
+        return #LF.dumpResources
+    end
+
+    function LF.DumpResourceFiles()
+        local item = LF.items.dumpResource
+        if not item or not item.options then
+            LFNotify("Refresh resources first", LF_COLORS.blue)
+            return 0
+        end
+        local resource = item.options[item.selected or 1]
+        if not resource or resource == "No resources" then
+            LFNotify("No resource selected", LF_COLORS.blue)
+            return 0
+        end
+
+        local files = {}
+        local seen = {}
+        if type(Susano) == "table"
+            and type(Susano.GetResourceFiles) == "function" then
+            local ok, list = pcall(Susano.GetResourceFiles, resource)
+            if ok and type(list) == "table" then
+                for i = 1, #list do
+                    local path = list[i]
+                    if type(path) == "string" and path ~= ""
+                        and not seen[path] then
+                        seen[path] = true
+                        files[#files + 1] = path
+                    end
+                end
+            end
+        end
+        if type(LoadResourceFile) == "function" then
+            local manifest = nil
+            local ok, content = pcall(LoadResourceFile, resource, "fxmanifest.lua")
+            if ok and type(content) == "string" then manifest = content end
+            if not manifest then
+                ok, content = pcall(LoadResourceFile, resource, "__resource.lua")
+                if ok and type(content) == "string" then manifest = content end
+            end
+            if manifest then
+                for path in manifest:gmatch("[\"']([^\"']+)[\"']") do
+                    if type(path) == "string" and path ~= ""
+                        and not seen[path] then
+                        local low = string.lower(path)
+                        local tail = low:sub(-4)
+                        local tail5 = low:sub(-5)
+                        if tail == ".lua" or tail == ".cfg" or tail == ".txt"
+                            or tail == ".xml" or tail == ".yml" or tail == ".ini"
+                            or tail5 == ".json" or tail5 == ".html"
+                            or tail5 == ".yaml" then
+                            seen[path] = true
+                            files[#files + 1] = path
+                        end
+                    end
+                end
+            end
+        end
+        table.sort(files)
+        LF.dumpFiles = files
+        LF.dumpResource = resource
+
+        local options = {}
+        for i = 1, math.min(#files, 300) do options[i] = files[i] end
+        if #options == 0 then options[1] = "No files" end
+        if LF.items.dumpFile then
+            LF.items.dumpFile.options = options
+            LF.items.dumpFile.selected = 1
+        end
+        LFNotify(("%d file(s) in %s"):format(#files, resource), LF_COLORS.green)
+        return #files
+    end
+
+    function LF.DumpFile()
+        local item = LF.items.dumpFile
+        if not item or not item.options then
+            LFNotify("List files first", LF_COLORS.blue)
+            return false
+        end
+        local file = item.options[item.selected or 1]
+        local resource = LF.dumpResource
+        if not resource or resource == "" or not file or file == "No files" then
+            LFNotify("No file selected", LF_COLORS.blue)
+            return false
+        end
+        if type(LoadResourceFile) ~= "function" then
+            LFNotify("Resource file access unavailable", LF_COLORS.red)
+            return false
+        end
+        local ok, content = pcall(LoadResourceFile, resource, file)
+        if not ok or type(content) ~= "string" or #content == 0 then
+            LFNotify("Read failed: " .. file, LF_COLORS.red)
+            return false
+        end
+
+        local limit = 262144
+        local truncated = false
+        if #content > limit then
+            content = content:sub(1, limit)
+            truncated = true
+        end
+        if type(Susano) == "table"
+            and type(Susano.CopyToClipboard) == "function" then
+            pcall(Susano.CopyToClipboard, content)
+        end
+        print(("[dumper] %s/%s  %d bytes%s"):format(resource, file, #content,
+            truncated and " (truncated)" or ""))
+        local pos = 1
+        local printed = 0
+        while pos <= #content and printed < 400 do
+            local nl = content:find("\n", pos, true)
+            local line = nl and content:sub(pos, nl - 1) or content:sub(pos)
+            if #line > 512 then line = line:sub(1, 512) .. "..." end
+            print(line)
+            printed = printed + 1
+            if not nl then break end
+            pos = nl + 1
+        end
+        LFNotify(("Dumped %s (%d bytes%s)"):format(file, #content,
+            truncated and ", truncated" or ""), LF_COLORS.green)
+        return true
+    end
+
+    function LF.DumpServerInfo()
+        local resources = #LF.ResourceNames()
+        local build = "?"
+        if type(GetGameBuildNumber) == "function" then
+            local ok, value = pcall(GetGameBuildNumber)
+            if ok and value ~= nil then build = tostring(value) end
+        end
+        local endpoint = "?"
+        if type(GetCurrentServerEndpoint) == "function" then
+            local ok, value = pcall(GetCurrentServerEndpoint)
+            if ok and value ~= nil then endpoint = tostring(value) end
+        end
+        local current = "?"
+        if type(GetCurrentResourceName) == "function" then
+            local ok, value = pcall(GetCurrentResourceName)
+            if ok and value ~= nil then current = tostring(value) end
+        end
+        print(("[server] resources=%d build=%s endpoint=%s current=%s"):format(
+            resources, build, endpoint, current))
+        LFNotify(("%d resources | build %s | %s"):format(resources, build,
+            endpoint), LF_COLORS.green)
+        return true
+    end
+
+    -- -----------------------------------------------------------------------
+    -- UD TRIGGER SEND
+    --
+    -- Susano's sandbox TriggerServerEvent is the call site the guard sees. The
+    -- UD path injects one short chunk into an already-started, injectable
+    -- resource and calls that resource's own TriggerServerEvent, so the send
+    -- leaves from a VM the guard does not wrap. The host is chosen from the
+    -- framework/utility resources first and every AC-looking resource is
+    -- excluded. If no injectable host exists, the send falls back to the
+    -- sandbox global and the notification says so.
+    --
+    -- Arguments are serialized as Lua expressions: strings are rebuilt from
+    -- their bytes at runtime so the injected chunk carries no plaintext event
+    -- name or payload. Numbers, booleans, nil and bounded flat tables are
+    -- supported. No payload is decoded, no event name is invented, and the
+    -- event is the one the operator typed or discovered.
+    -- -----------------------------------------------------------------------
+    LF.UD_HOSTS = { "ox_lib", "ox_inventory", "qb-core", "qbx_core",
+        "es_extended", "esx_legacy", "chat", "pma-voice", "interact",
+        "screenshot-basic", "ox_target", "qb-target" }
+
+    function LF.UDHostBlocked(name)
+        local n = string.lower(tostring(name or ""))
+        if n == "" then return true end
+        if n:find("wave", 1, true) or n:find("shield", 1, true)
+            or n:find("anticheat", 1, true) or n:find("anti_cheat", 1, true)
+            or n:find("guard", 1, true) or n:find("eagle", 1, true)
+            or n:find("phoenix", 1, true) or n:find("electron", 1, true)
+            or n:find("raven", 1, true) or n:find("reaper", 1, true)
+            or n:find("safire", 1, true) or n:find("infinitum", 1, true)
+            or n:find("reason", 1, true) or n:find("fiveguard", 1, true)
+            or n == "monitor" or n == "main" then
+            return true
+        end
+        return false
+    end
+
+    function LF.UDHost()
+        local list = nil
+        if type(Susano) == "table"
+            and type(Susano.GetInjectableResources) == "function" then
+            local ok, value = pcall(Susano.GetInjectableResources)
+            if ok and type(value) == "table" then list = value end
+        end
+        if list then
+            for i = 1, #LF.UD_HOSTS do
+                local name = LF.UD_HOSTS[i]
+                if not LF.UDHostBlocked(name) then
+                    for j = 1, #list do
+                        if list[j] == name then return name end
+                    end
+                end
+            end
+            for i = 1, #list do
+                local name = list[i]
+                if type(name) == "string" and not LF.UDHostBlocked(name) then
+                    return name
+                end
+            end
+            return nil
+        end
+        if type(GetResourceState) == "function" then
+            for i = 1, #LF.UD_HOSTS do
+                local name = LF.UD_HOSTS[i]
+                if not LF.UDHostBlocked(name) then
+                    local ok, state = pcall(GetResourceState, name)
+                    if ok and state == "started" then return name end
+                end
+            end
+        end
+        return nil
+    end
+
+    function LF.EncodeString(value)
+        local parts = {}
+        for i = 1, #value, 48 do
+            local nums = {}
+            for j = i, math.min(i + 47, #value) do
+                nums[#nums + 1] = tostring(string.byte(value, j))
+            end
+            parts[#parts + 1] = "string.char(" .. table.concat(nums, ",") .. ")"
+        end
+        if #parts == 0 then return '""' end
+        return table.concat(parts, "..")
+    end
+
+    function LF.EncodeNumber(value)
+        if value ~= value or value == math.huge or value == -math.huge then
+            return "0"
+        end
+        if math.type and math.type(value) == "integer" then
+            return string.format("%d", value)
+        end
+        return string.format("%.14g", value)
+    end
+
+    function LF.SerializeValue(value, depth)
+        local kind = type(value)
+        if kind == "string" then
+            return LF.EncodeString(value)
+        elseif kind == "number" then
+            return LF.EncodeNumber(value)
+        elseif kind == "boolean" then
+            return value and "true" or "false"
+        elseif kind == "nil" then
+            return "nil"
+        elseif kind == "table" and depth < 4 then
+            local parts = {}
+            local count = 0
+            for key, item in pairs(value) do
+                count = count + 1
+                if count > 64 then break end
+                local encodedKey = nil
+                if type(key) == "string" then
+                    encodedKey = "[" .. LF.EncodeString(key) .. "]"
+                elseif type(key) == "number" then
+                    encodedKey = "[" .. LF.EncodeNumber(key) .. "]"
+                end
+                if encodedKey then
+                    parts[#parts + 1] = encodedKey .. "="
+                        .. LF.SerializeValue(item, depth + 1)
+                end
+            end
+            return "{" .. table.concat(parts, ",") .. "}"
+        end
+        return "nil"
+    end
+
+    function LF.SerializeArgs(args)
+        if type(args) ~= "table" or #args == 0 then return "" end
+        local parts = {}
+        for i = 1, math.min(#args, 16) do
+            parts[i] = LF.SerializeValue(args[i], 0)
+        end
+        return ", " .. table.concat(parts, ", ")
+    end
+
+    function LF.UDTriggerSend(eventName, args)
+        if type(eventName) ~= "string" or eventName == ""
+            or #eventName > 160 or eventName:find("[%c]") then
+            LFNotify("Invalid event name", LF_COLORS.red)
+            return false
+        end
+        local host = LF.UDHost()
+        local payload = LF.SerializeArgs(args)
+        if #payload > 65536 then
+            LFNotify("UD payload too large", LF_COLORS.red)
+            return false
+        end
+        local code = ("TriggerServerEvent(%s%s)"):format(
+            LF.EncodeString(eventName), payload)
+
+        if host and type(Susano) == "table"
+            and type(Susano.InjectResource) == "function" then
+            local injectionType = Susano.InjectionType
+            local threadType = (type(injectionType) == "table"
+                and injectionType.NEW_THREAD) or Susano.NEW_THREAD
+            local ok, result
+            if threadType ~= nil then
+                ok, result = pcall(Susano.InjectResource, host, code,
+                    threadType)
+            else
+                ok, result = pcall(Susano.InjectResource, host, code)
+            end
+            if ok and result ~= false then
+                LFNotify(("UD trigger queued via %s: %s"):format(host, eventName),
+                    LF_COLORS.green)
+                return true
+            end
+        end
+
+        local unpackFn = table.unpack or unpack
+        local ok = false
+        if type(TriggerServerEvent) == "function" then
+            if type(unpackFn) == "function" then
+                ok = pcall(TriggerServerEvent, eventName, unpackFn(args))
+            else
+                ok = pcall(TriggerServerEvent, eventName)
+            end
+        end
+        if ok then
+            LFNotify(("Direct trigger sent: %s"):format(eventName), LF_COLORS.blue)
+        else
+            LFNotify("Trigger send failed", LF_COLORS.red)
+        end
+        return ok
+    end
+
+    function LF.SendUDTrigger(eventName, payload)
+        local args = {}
+        if type(payload) == "string" and payload ~= "" then args[1] = payload end
+        return LF.UDTriggerSend(eventName, args)
+    end
+
     function LF.SendRawServer(event, ...)
         if type(event) ~= "string" or event == "" then return false end
         local ok = pcall(TriggerServerEvent, event, ...)
@@ -56819,6 +58157,7 @@ local function installLumiaFeatures()
             end
             LF.noclip = false
             LF.noclipMode = nil
+            Menu.__vgdLfNoclip = false
         end
         if LF.vehicleHandle ~= 0 then
             LFRestoreVehicle(LF.vehicleHandle)
@@ -56856,9 +58195,16 @@ local function installLumiaFeatures()
     LF.extra = LF.extra or {}
     local X = LF.extra
     X.antiVdm = X.antiVdm or {}
-    X.antiVdmOn = false
+    X.antiVdmOn = true
+    X.antiComs = true
+    X.antiFire = true
+    X.antiBring = true
+    X.antiAim = true
+    X.antiPunch = true
+    X.fakeDead = false
     X.notifications = X.notifications ~= false
-    X.screenStopped = X.screenStopped or {}
+    X.screenStopped = Menu.__vgdScreenStopped or X.screenStopped or {}
+    Menu.__vgdScreenStopped = X.screenStopped
     X.attached = X.attached or {}
     X.binds = Menu.__vgdLfBinds or {}
     X.bindDown = Menu.__vgdLfBindDown or {}
@@ -57160,10 +58506,24 @@ local function installLumiaFeatures()
         X.antiFire = false
         X.antiVdmOn = false
         X.antiBring = false
+        X.antiAim = false
+        X.antiPunch = false
         X.fakeDead = false
         X.forceMinimap = false
         X.fakeBanUntil = 0
         X.antiBringPos = nil
+        if type(LF.ExtraSetBlockScreenshots) == "function" then
+            pcall(LF.ExtraSetBlockScreenshots, false)
+        end
+        local protectionRows = {
+            "extraAntiComs", "extraAntiFire", "extraAntiVdm",
+            "extraAntiBring", "extraAntiAim", "extraAntiPunch",
+            "extraFakeDead", "extraBlockScreens",
+        }
+        for i = 1, #protectionRows do
+            local row = LF.items[protectionRows[i]]
+            if type(row) == "table" then row.value = false end
+        end
         if X.talkNearby and type(VC) == "table" and type(VC.stop) == "function" then
             pcall(VC.stop, "lumia reset")
         end
@@ -57200,12 +58560,14 @@ local function installLumiaFeatures()
                     elseif type(StopResource) == "function" then
                         pcall(StopResource, name)
                     end
-                    local still = false
-                    if type(GetResourceState) == "function" then
-                        local ok, state = pcall(GetResourceState, name)
-                        still = ok and state == "started"
+                    local tracked = false
+                    for j = 1, #X.screenStopped do
+                        if X.screenStopped[j] == name then
+                            tracked = true
+                            break
+                        end
                     end
-                    if not still then
+                    if not tracked then
                         X.screenStopped[#X.screenStopped + 1] = name
                     end
                 end
@@ -57900,6 +59262,11 @@ local function installLumiaFeatures()
                         false, false, false)
                 end
             end
+            if X.antiAim then
+                local ped = PlayerPedId()
+                if LFIsPed(ped) then pcall(SetPedConfigFlag, ped, 423, true) end
+            end
+            if X.antiPunch then pcall(NetworkSetFriendlyFireOption, false) end
             if X.burn then
                 local target = LFSelectedPed()
                 if target ~= 0 then
@@ -57923,13 +59290,17 @@ local function installLumiaFeatures()
         O.every("lfx_anti_fire", 200, function()
             if not X.antiFire then return end
             local ped = PlayerPedId()
-            if LFIsPed(ped) then pcall(StopEntityFire, ped) end
+            if not LFIsPed(ped) then return end
+            pcall(StopEntityFire, ped)
+            local veh = GetVehiclePedIsIn(ped, false)
+            if veh and veh ~= 0 then pcall(StopEntityFire, veh) end
         end, 0)
         O.every("lfx_anti_vdm", 300, function()
             if not X.antiVdmOn then return end
             local ped = PlayerPedId()
             if not LFIsPed(ped) then return end
             local pos = GetEntityCoords(ped)
+            local myVeh = GetVehiclePedIsIn(ped, false)
             local seen = {}
             local pool = {}
             if type(GetGamePool) == "function" then
@@ -57939,7 +59310,7 @@ local function installLumiaFeatures()
             local limit = math.min(#pool, 120)
             for i = 1, limit do
                 local veh = pool[i]
-                if veh and veh ~= 0 and DoesEntityExist(veh) then
+                if veh and veh ~= 0 and veh ~= myVeh and DoesEntityExist(veh) then
                     if LF.Distance(pos, GetEntityCoords(veh)) <= 60.0 then
                         pcall(SetEntityNoCollisionEntity, ped, veh, true)
                         seen[veh] = true
@@ -57959,6 +59330,25 @@ local function installLumiaFeatures()
             local ped = PlayerPedId()
             if not LFIsPed(ped) then return end
             local pos = GetEntityCoords(ped)
+            if type(Menu) == "table" then
+                if Menu.freecamEnabled == true or Menu.__vgdLfNoclip == true
+                    or Menu.__vgd_freecamAudioActive == true
+                    or Menu.PlayerListSpectateEnabled == true
+                    or Menu.__vgdTeleporting == true
+                    or Menu.Teleporting == true
+                    or Menu.__vgdLfTeleporting == true
+                    or Menu.__vgd_playerFreezeHold == true
+                    or (type(Menu.__vgdTeleportUntil) == "number"
+                        and GetGameTimer() < Menu.__vgdTeleportUntil) then
+                    X.antiBringPos = nil
+                    return
+                end
+            end
+            local veh = GetVehiclePedIsIn(ped, false)
+            if veh and veh ~= 0 then
+                X.antiBringPos = { x = pos.x, y = pos.y, z = pos.z }
+                return
+            end
             local saved = X.antiBringPos
             if saved and LF.Distance(pos, saved) > 90.0 then
                 pcall(SetEntityCoordsNoOffset, ped,
@@ -59457,6 +60847,7 @@ local function installLumiaFeatures()
                     canonical.value = result and value or false
                     LF.noclip = canonical.value == true
                     LF.noclipMode = "row"
+                    Menu.__vgdLfNoclip = LF.noclip
                     LFNotify(LF.noclip and "Noclip enabled" or "Noclip disabled",
                         LF.noclip and LF_COLORS.green or LF_COLORS.grey)
                     return LF.noclip
@@ -59467,6 +60858,7 @@ local function installLumiaFeatures()
                 if ok then
                     LF.noclip = not LF.noclip
                     LF.noclipMode = "st"
+                    Menu.__vgdLfNoclip = LF.noclip
                     LFNotify(LF.noclip and "Noclip enabled" or "Noclip disabled",
                         LF.noclip and LF_COLORS.green or LF_COLORS.grey)
                     return LF.noclip
@@ -59517,6 +60909,35 @@ local function installLumiaFeatures()
         end))
         Add(serverTab, Action("Trigger Status", function()
             LF.TriggerStatus()
+        end))
+
+        Add(serverTab, Sep("Resource Dumper"))
+        Add(serverTab, Action("Refresh Resources", function()
+            LF.DumpRefreshResources()
+        end))
+        LF.items.dumpResource = Add(serverTab,
+            Selector("Resource", { "Refresh first" }, 1))
+        Add(serverTab, Action("List Resource Files", function()
+            LF.DumpResourceFiles()
+        end))
+        LF.items.dumpFile = Add(serverTab,
+            Selector("File", { "List files first" }, 1))
+        Add(serverTab, Action("Dump File", function()
+            LF.DumpFile()
+        end))
+        Add(serverTab, Action("Server Info", function()
+            LF.DumpServerInfo()
+        end))
+
+        Add(serverTab, Sep("UD Trigger"))
+        Add(serverTab, Action("Send UD Trigger", function()
+            LF.InputChain({
+                { "UD Trigger", "Server event name" },
+                { "UD Trigger", "Payload (optional)" },
+            }, function(values)
+                LF.SendUDTrigger(tostring(values[1] or ""),
+                    tostring(values[2] or ""))
+            end)
         end))
 
         Add(serverTab, Sep("Laggers"))
@@ -59999,8 +61420,9 @@ local function installLumiaFeatures()
                 end
                 return A.setFirewall(value)
             end))
+        LF.ExtraSetBlockScreenshots(true)
         LF.items.extraBlockScreens = Add(protectionTab,
-            Toggle("Block Screenshots", false, function(value)
+            Toggle("Block Screenshots", true, function(value)
                 return LF.ExtraSetBlockScreenshots(value)
             end))
         LF.items.extraFakeDead = Add(protectionTab,
@@ -60013,13 +61435,16 @@ local function installLumiaFeatures()
                 return X.fakeDead
             end))
         LF.items.extraAntiBring = Add(protectionTab,
-            Toggle("Anti-Bring", false, function(value)
+            Toggle("Anti-Bring", X.antiBring, function(value)
                 X.antiBring = value and true or false
                 X.antiBringPos = nil
                 return X.antiBring
             end))
         LF.items.extraAntiNew = Add(protectionTab,
-            Toggle("Anti New Player Bypass", false, function(value)
+            Toggle("Anti New Player Bypass",
+                type(CU) == "table" and type(CU.isActive) == "function"
+                and CU.isActive() or false,
+                function(value)
                 if type(CU) ~= "table" then
                     LFNotify("Combat unlock unavailable", LF_COLORS.red)
                     return false
@@ -60034,21 +61459,22 @@ local function installLumiaFeatures()
                 return false
             end))
         LF.items.extraAntiComs = Add(protectionTab,
-            Toggle("Anti Coms", false, function(value)
+            Toggle("Anti Coms", X.antiComs, function(value)
                 X.antiComs = value and true or false
                 if value then pcall(EnableAllControlActions, 0) end
                 return X.antiComs
             end))
         LF.items.extraAntiAim = Add(protectionTab,
-            Toggle("Anti Aim", false, function(value)
+            Toggle("Anti Aim", X.antiAim, function(value)
+                X.antiAim = value and true or false
                 local ped = PlayerPedId()
                 if LFIsPed(ped) then
-                    pcall(SetPedConfigFlag, ped, 423, value and true or false)
+                    pcall(SetPedConfigFlag, ped, 423, X.antiAim)
                 end
-                return value
+                return X.antiAim
             end))
         LF.items.extraAntiFire = Add(protectionTab,
-            Toggle("Anti Fire", false, function(value)
+            Toggle("Anti Fire", X.antiFire, function(value)
                 X.antiFire = value and true or false
                 if not value then
                     local ped = PlayerPedId()
@@ -60056,13 +61482,62 @@ local function installLumiaFeatures()
                 end
                 return X.antiFire
             end))
+        LF.items.extraAntiParticles = Add(protectionTab,
+            Toggle("Anti-Particles", A.flags.antiParticles, function(value)
+                if type(A) ~= "table" or type(A.setAntiParticles) ~= "function" then
+                    LFNotify("Particle guard unavailable", LF_COLORS.red)
+                    return false
+                end
+                return A.setAntiParticles(value)
+            end))
+        LF.items.extraAntiCage = Add(protectionTab,
+            Toggle("Anti-Cage", A.flags.antiCage, function(value)
+                if type(A) ~= "table" or type(A.setAntiCage) ~= "function" then
+                    LFNotify("Cage guard unavailable", LF_COLORS.red)
+                    return false
+                end
+                return A.setAntiCage(value)
+            end))
+        LF.items.extraAntiClone = Add(protectionTab,
+            Toggle("Anti-Clone", A.flags.antiClone, function(value)
+                if type(A) ~= "table" or type(A.setAntiClone) ~= "function" then
+                    LFNotify("Clone guard unavailable", LF_COLORS.red)
+                    return false
+                end
+                return A.setAntiClone(value)
+            end))
+        LF.items.extraAntiObjects = Add(protectionTab,
+            Toggle("Anti-Crash Objects", A.flags.objectGuard, function(value)
+                if type(A) ~= "table" or type(A.setObjectGuard) ~= "function" then
+                    LFNotify("Object guard unavailable", LF_COLORS.red)
+                    return false
+                end
+                return A.setObjectGuard(value)
+            end))
+        LF.items.extraAntiTeleport = Add(protectionTab,
+            Toggle("Anti-Teleport (bounded)", A.flags.antiTeleport, function(value)
+                if type(A) ~= "table" or type(A.setAntiTeleport) ~= "function" then
+                    LFNotify("Teleport guard unavailable", LF_COLORS.red)
+                    return false
+                end
+                return A.setAntiTeleport(value)
+            end))
+        LF.items.extraKnownEvents = Add(protectionTab,
+            Toggle("Known Events", A.flags.knownEvents, function(value)
+                if type(A) ~= "table" or type(A.setKnownEvents) ~= "function" then
+                    LFNotify("Known-event filter unavailable", LF_COLORS.red)
+                    return false
+                end
+                return A.setKnownEvents(value)
+            end))
         LF.items.extraAntiPunch = Add(protectionTab,
-            Toggle("Anti-Punch", false, function(value)
-                pcall(NetworkSetFriendlyFireOption, not value)
-                return value
+            Toggle("Anti-Punch", X.antiPunch, function(value)
+                X.antiPunch = value and true or false
+                pcall(NetworkSetFriendlyFireOption, not X.antiPunch)
+                return X.antiPunch
             end))
         LF.items.extraAntiVdm = Add(protectionTab,
-            Toggle("Anti-VDM", false, function(value)
+            Toggle("Anti-VDM", X.antiVdmOn, function(value)
                 X.antiVdmOn = value and true or false
                 if not value then
                     local ped = PlayerPedId()
@@ -61834,10 +63309,14 @@ function UI.boot()
     -- leave the menu without its close keys.
     O.every("menuHide", 40, Menu.__vgdDeleteTick, 0)
 
-    A.boot()
-
-    -- Scan before installing the Bypass rows so only real resources appear.
+    -- Scan before arming the firewall and installing the Bypass rows so only
+    -- real resources appear and the firewall does not trigger a second scan.
     S.scan()
+    A.boot()
+    if type(CU) == "table" and type(CU.arm) == "function"
+        and not CU.isActive() then
+        pcall(CU.arm)
+    end
     build()
 
     -- CyberAC keeps its own config tables; arm the gate before the first
