@@ -1586,7 +1586,7 @@ end
 -- ============================================
 -- The stock library only reacts to the press edge, so a slider needs one tap
 -- per unit. Holding left/right now repeats after a short delay, which makes
--- ranges such as Fight Party Radius usable. The first unit still comes from
+-- the wider sliders usable. The first unit still comes from
 -- the library's own edge handler; this wrapper only adds the later repeats, so
 -- a quick tap behaves exactly as before.
 do
@@ -15489,13 +15489,24 @@ end
 
 
 
-                    function Menu.ActionBlackHole()
-                        if not Menu.SelectedPlayer then return end
+                    function Menu.ActionBlackHole(targetServerId)
+                        targetServerId = tonumber(targetServerId) or Menu.SelectedPlayer
+                        if not targetServerId then return false end
+                        targetServerId = math.floor(targetServerId)
+                        if targetServerId <= 0 then return false end
 
-                        local targetServerId = Menu.SelectedPlayer
+                        -- One sandbox thread owns the vortex. A retarget tears the
+                        -- previous one down before the new target id is formatted
+                        -- into the setup chunk.
+                        if Menu.__vgdBlackHoleOn
+                            and type(Menu.__vgd_stopBlackHole) == "function" then
+                            pcall(Menu.__vgd_stopBlackHole)
+                        end
+                        Menu.__vgdBlackHoleOn = true
+                        Menu.__vgdBlackHoleTarget = targetServerId
 
                         if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-                            RunInSandbox(string.format([[
+                            local ok = RunInSandbox(string.format([[
                 if _G.black_hole_active then
                     _G.black_hole_active = false
                     _G.black_hole_vehicles = {}
@@ -15807,8 +15818,23 @@ end
                     end
                 end)
         ]], targetServerId))
-    end
-end
+                            if not ok or rawget(_G, "black_hole_active") ~= true then
+                                if type(Menu.__vgd_stopBlackHole) == "function" then
+                                    pcall(Menu.__vgd_stopBlackHole)
+                                end
+                                Menu.__vgdBlackHoleOn = false
+                                Menu.__vgdBlackHoleTarget = nil
+                                return false
+                            end
+                            return true
+                        end
+                        if type(Menu.__vgd_stopBlackHole) == "function" then
+                            pcall(Menu.__vgd_stopBlackHole)
+                        end
+                        Menu.__vgdBlackHoleOn = false
+                        Menu.__vgdBlackHoleTarget = nil
+                        return false
+                    end
 
 Actions.banPlayerItem = FindItem("Online", "Troll", "Ban Player")
 if Actions.banPlayerItem then
@@ -15850,7 +15876,9 @@ end
 
 
                     Menu.__vgdBlackHoleOn = false
+                    Menu.__vgdBlackHoleTarget = nil
                     Menu.__vgd_stopBlackHole = function()
+                        Menu.__vgdBlackHoleTarget = nil
                         if not Menu.__vgdBlackHoleOn then return end
                         Menu.__vgdBlackHoleOn = false
                         if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
@@ -24846,11 +24874,11 @@ local FAMILIES = {
     -- Combat Unlock installs four scoped native hooks. The token caps how often
     -- the operator can re-install them, not the hook traffic itself.
     combat    = { strikes = 3, window = 8000,  cost = 1 },
-    -- Fight Party tasks the live player peds themselves: TASK_COMBAT_PED_TIMED
-    -- is applied by each victim's own client through GTA's scripted-task event.
-    -- No clone, entity or event is created by this script. The token caps how
-    -- often the ring can be armed; the pairing and re-task cadence lives in the
-    -- module. Six sights per window leaves five usable arms for testing.
+    -- Fight Party arms a network-synchronised scene on the live player peds.
+    -- No clone, entity or custom event is created by this script. The token
+    -- caps how often the 30 m ring can be armed; the scene gate and the relay
+    -- fallback live in the module. Six sights per window leaves five usable
+    -- arms for testing.
     fight     = { strikes = 6, window = 10000, cost = 1 },
 }
 
@@ -31031,14 +31059,14 @@ local A = (function(O,S,Menu)
 --                               every one of them.
 --   * Anti-Ped Crasher        - model/owner/burst cull of flood peds from our
 --                               local CPed pool; no ped is created and no
---                               script event is sent. Story-player clones stay
+--                               script event is sent. Story/cutscene models stay
 --                               eligible even when mission/vehicle.
 --
 -- Default-on is safe here because each loop is gated by a read of our own
 -- state and writes only when that state is wrong or a flood is already
 -- present. The local entity writes (hide/no-collision/delete) never touch a
 -- player ped or an invalid handle; mission/vehicle peds are excluded unless
--- the model is a story-player crash model.
+-- the model is a story/cutscene crash model.
 --
 -- Ghost, hardening, firewall and the deep shim remain in this file as dormant
 -- code; no menu row calls them. The hooks installed by this module are the
@@ -31138,8 +31166,9 @@ local clearEventSet
 -- layers, in increasing cost:
 --
 --   1. Model kill: a ped whose model is zero, not valid, not in the CD image,
---      or a story/player clone (player_zero/one/two) is culled on sight. A
---      player ped, a mission entity and a ped in a vehicle are never touched.
+--      or a story/cutscene/player model is culled on sight. A player ped, a
+--      mission entity and a ped in a vehicle are never touched unless the
+--      model is one of those story/cutscene models.
 --   2. Per-owner budget: NetworkGetEntityOwner is read on new candidates. An
 --      owner that creates more than ownerLimit non-player peds inside
 --      ownerWindow is marked hostile for ownerHostileMs; every new ped from
@@ -31185,6 +31214,125 @@ local PED_GUARD = {
     knownModels = { "player_zero", "player_one", "player_two",
         "a_c_humpback", "a_c_killerwhale" },
     singleModels = { "player_zero", "player_one", "player_two" },
+    -- Story, cutscene and unique character models. They are not ambient peds:
+    -- a single one is a crash vector on the client that materialises it. This
+    -- list is generated from the full GTA V ped table (444 unique names: 89
+    -- CS_, 121 CSB_, 230 IG_, 3 HC_, 1 P_). Ambient A_/G_/S_/U_/MP_ models are
+    -- deliberately excluded so a normal crowd is not deleted. IG_Wade is the
+    -- reported case; CS_Wade and every other story model ride the same path.
+    storyModels = {
+        "cs_amandatownley", "cs_andreas", "cs_ashley", "cs_bankman",
+        "cs_barry", "cs_beverly", "cs_brad", "cs_bradcadaver",
+        "cs_carbuyer", "cs_casey", "cs_chengsr", "cs_chrisformage",
+        "cs_clay", "cs_dale", "cs_davenorton", "cs_debra",
+        "cs_denise", "cs_devin", "cs_dom", "cs_dreyfuss",
+        "cs_drfriedlander", "cs_drfriedlander_02", "cs_fabien", "cs_fbisuit_01",
+        "cs_floyd", "cs_guadalope", "cs_gurk", "cs_hunter",
+        "cs_janet", "cs_jewelass", "cs_jimmyboston", "cs_jimmydisanto",
+        "cs_jimmydisanto2", "cs_joeminuteman", "cs_johnnyklebitz", "cs_josef",
+        "cs_josh", "cs_karen_daniels", "cs_lamardavis", "cs_lamardavis_02",
+        "cs_lazlow", "cs_lazlow_2", "cs_lestercrest", "cs_lestercrest_2",
+        "cs_lestercrest_3", "cs_lifeinvad_01", "cs_magenta", "cs_manuel",
+        "cs_marnie", "cs_martinmadrazo", "cs_maryann", "cs_michelle",
+        "cs_milton", "cs_molly", "cs_movpremf_01", "cs_movpremmale",
+        "cs_mrk", "cs_mrs_thornhill", "cs_mrsphillips", "cs_natalia",
+        "cs_nervousron", "cs_nervousron_02", "cs_nigel", "cs_old_man1a",
+        "cs_old_man2", "cs_omega", "cs_orleans", "cs_paper",
+        "cs_patricia", "cs_patricia_02", "cs_priest", "cs_prolsec_02",
+        "cs_russiandrunk", "cs_siemonyetarian", "cs_solomon", "cs_stevehains",
+        "cs_stretch", "cs_tanisha", "cs_taocheng", "cs_taocheng2",
+        "cs_taostranslator", "cs_taostranslator2", "cs_tenniscoach", "cs_terry",
+        "cs_tom", "cs_tomepsilon", "cs_tracydisanto", "cs_wade",
+        "cs_zimbor", "csb_abigail", "csb_agatha", "csb_agent",
+        "csb_alan", "csb_anita", "csb_anton", "csb_ary",
+        "csb_ary_02", "csb_avery", "csb_avischwartzman_02", "csb_avischwartzman_03",
+        "csb_avon", "csb_ballas_leader", "csb_ballasog", "csb_billionaire",
+        "csb_bogdan", "csb_bride", "csb_brucie2", "csb_bryony",
+        "csb_burgerdrug", "csb_callgirl_01", "csb_callgirl_02", "csb_car3guy1",
+        "csb_car3guy2", "csb_celeb_01", "csb_charlie_reed", "csb_chef",
+        "csb_chef_03", "csb_chef2", "csb_chin_goon", "csb_cletus",
+        "csb_cop", "csb_customer", "csb_dax", "csb_denise_friend",
+        "csb_dix", "csb_djblamadon", "csb_drugdealer", "csb_englishdave",
+        "csb_englishdave_02", "csb_fos_rep", "csb_g", "csb_georginacheng",
+        "csb_golfer_a", "csb_golfer_b", "csb_groom", "csb_grove_str_dlr",
+        "csb_gustavo", "csb_hao", "csb_hao_02", "csb_helmsmanpavel",
+        "csb_huang", "csb_hugh", "csb_imani", "csb_imran",
+        "csb_isldj_00", "csb_isldj_01", "csb_isldj_02", "csb_isldj_03",
+        "csb_isldj_04", "csb_jackhowitzer", "csb_jamalamir", "csb_janitor",
+        "csb_jio", "csb_jio_02", "csb_johnny_guns", "csb_juanstrickler",
+        "csb_labrat", "csb_luchadora", "csb_maude", "csb_miguelmadrazo",
+        "csb_mimi", "csb_mjo", "csb_mjo_02", "csb_money",
+        "csb_moodyman_02", "csb_mp_agent14", "csb_mrs_r", "csb_musician_00",
+        "csb_mweather", "csb_ortega", "csb_oscar", "csb_paige",
+        "csb_party_promo", "csb_popov", "csb_porndudes", "csb_prologuedriver",
+        "csb_prolsec", "csb_ramp_gang", "csb_ramp_hic", "csb_ramp_hipster",
+        "csb_ramp_marine", "csb_ramp_mex", "csb_rashcosvki", "csb_reporter",
+        "csb_req_officer", "csb_roccopelosi", "csb_screen_writer", "csb_security_a",
+        "csb_sessanta", "csb_sol", "csb_soundeng_00", "csb_sss",
+        "csb_stripper_01", "csb_stripper_02", "csb_talcc", "csb_talmm",
+        "csb_thornton", "csb_tomcasino", "csb_tonya", "csb_tonyprince",
+        "csb_trafficwarden", "csb_undercover", "csb_vagos_leader", "csb_vagspeak",
+        "csb_vernon", "csb_vincent", "csb_vincent_2", "csb_vincent_4",
+        "csb_wendy", "csb_yusufamir", "hc_driver", "hc_gunman",
+        "hc_hacker", "ig_abigail", "ig_acidlabcook", "ig_agatha",
+        "ig_agent", "ig_agent_02", "ig_ahronward", "ig_amandatownley",
+        "ig_andreas", "ig_ary", "ig_ary_02", "ig_ashley",
+        "ig_avery", "ig_avischwartzman_02", "ig_avischwartzman_03", "ig_avon",
+        "ig_ballas_leader", "ig_ballasog", "ig_bankman", "ig_barry",
+        "ig_benny", "ig_benny_02", "ig_bestmen", "ig_beverly",
+        "ig_billionaire", "ig_brad", "ig_bride", "ig_brucie2",
+        "ig_callgirl_01", "ig_callgirl_02", "ig_car3guy1", "ig_car3guy2",
+        "ig_casey", "ig_celeb_01", "ig_charlie_reed", "ig_chef",
+        "ig_chef_03", "ig_chef2", "ig_chengsr", "ig_chrisformage",
+        "ig_clay", "ig_claypain", "ig_cletus", "ig_dale",
+        "ig_davenorton", "ig_dax", "ig_denise", "ig_devin",
+        "ig_dix", "ig_djblamadon", "ig_djblamrupert", "ig_djblamryanh",
+        "ig_djblamryans", "ig_djdixmanager", "ig_djgeneric_01", "ig_djsolfotios",
+        "ig_djsoljakob", "ig_djsolmanager", "ig_djsolmike", "ig_djsolrobt",
+        "ig_djtalaurelia", "ig_djtalignazio", "ig_dom", "ig_dreyfuss",
+        "ig_drfriedlander", "ig_drfriedlander_02", "ig_drugdealer", "ig_englishdave",
+        "ig_englishdave_02", "ig_entourage_a", "ig_entourage_b", "ig_fabien",
+        "ig_fbisuit_01", "ig_floyd", "ig_fooliganz_01", "ig_fooliganz_02",
+        "ig_furry", "ig_g", "ig_georginacheng", "ig_golfer_a",
+        "ig_golfer_b", "ig_groom", "ig_gunvanseller", "ig_gustavo",
+        "ig_hao", "ig_hao_02", "ig_helmsmanpavel", "ig_hippyleader",
+        "ig_huang", "ig_hunter", "ig_imani", "ig_isldj_00",
+        "ig_isldj_01", "ig_isldj_02", "ig_isldj_03", "ig_isldj_04",
+        "ig_isldj_04_d_01", "ig_isldj_04_d_02", "ig_isldj_04_e_01", "ig_jackie",
+        "ig_jamalamir", "ig_janet", "ig_jay_norris", "ig_jaywalker",
+        "ig_jewelass", "ig_jimmyboston", "ig_jimmyboston_02", "ig_jimmydisanto",
+        "ig_jimmydisanto2", "ig_jio", "ig_jio_02", "ig_joeminuteman",
+        "ig_johnny_guns", "ig_johnnyklebitz", "ig_josef", "ig_josh",
+        "ig_juanstrickler", "ig_karen_daniels", "ig_kaylee", "ig_kerrymcintosh",
+        "ig_kerrymcintosh_02", "ig_labrat", "ig_lacey_jones_02", "ig_lamardavis",
+        "ig_lamardavis_02", "ig_lazlow", "ig_lazlow_2", "ig_lestercrest",
+        "ig_lestercrest_2", "ig_lestercrest_3", "ig_lifeinvad_01", "ig_lifeinvad_02",
+        "ig_lildee", "ig_luchadora", "ig_magenta", "ig_malc",
+        "ig_manuel", "ig_marnie", "ig_maryann", "ig_mason_duggan",
+        "ig_maude", "ig_mechanic_01", "ig_mechanic_02", "ig_michelle",
+        "ig_miguelmadrazo", "ig_milton", "ig_mimi", "ig_mjo",
+        "ig_mjo_02", "ig_molly", "ig_money", "ig_moodyman_02",
+        "ig_mp_agent14", "ig_mrk", "ig_mrs_thornhill", "ig_mrsphillips",
+        "ig_musician_00", "ig_natalia", "ig_nervousron", "ig_nervousron_02",
+        "ig_nigel", "ig_old_man1a", "ig_old_man2", "ig_oldrichguy",
+        "ig_omega", "ig_oneil", "ig_orleans", "ig_ortega",
+        "ig_paige", "ig_paper", "ig_party_promo", "ig_patricia",
+        "ig_patricia_02", "ig_pernell_moss", "ig_pilot", "ig_pilot_02",
+        "ig_popov", "ig_priest", "ig_prolsec_02", "ig_ramp_gang",
+        "ig_ramp_hic", "ig_ramp_hipster", "ig_ramp_mex", "ig_rashcosvki",
+        "ig_req_officer", "ig_roccopelosi", "ig_roostermccraw", "ig_russiandrunk",
+        "ig_sacha", "ig_screen_writer", "ig_security_a", "ig_sessanta",
+        "ig_siemonyetarian", "ig_sol", "ig_solomon", "ig_soundeng_00",
+        "ig_sss", "ig_stevehains", "ig_stretch", "ig_subcrewhead",
+        "ig_talcc", "ig_talina", "ig_talmm", "ig_tanisha",
+        "ig_taocheng", "ig_taocheng2", "ig_taostranslator", "ig_taostranslator2",
+        "ig_tenniscoach", "ig_terry", "ig_thornton", "ig_tomcasino",
+        "ig_tomepsilon", "ig_tonya", "ig_tonyprince", "ig_tracydisanto",
+        "ig_trafficwarden", "ig_tylerdix", "ig_tylerdix_02", "ig_vagos_leader",
+        "ig_vagspeak", "ig_vernon", "ig_vincent", "ig_vincent_2",
+        "ig_vincent_3", "ig_vincent_4", "ig_wade", "ig_warehouseboss",
+        "ig_wendy", "ig_yusufamir", "ig_zimbor", "p_franklin_02",
+    },
 }
 A.PED_GUARD = PED_GUARD
 
@@ -31262,34 +31410,33 @@ local function quarantineCount()
     return count
 end
 
+local function addModelHashes(set, list)
+    if type(GetHashKey) ~= "function" or type(list) ~= "table" then return end
+    for i = 1, #list do
+        local ok, hash = pcall(GetHashKey, list[i])
+        if ok and type(hash) == "number" and hash ~= 0 then
+            set[hash] = true
+        end
+    end
+end
+
 local pedKnownHashes = nil
 local function knownPedHashes()
     if pedKnownHashes then return pedKnownHashes end
     pedKnownHashes = {}
-    if type(GetHashKey) ~= "function" then return pedKnownHashes end
-    for i = 1, #PED_GUARD.knownModels do
-        local ok, hash = pcall(GetHashKey, PED_GUARD.knownModels[i])
-        if ok and type(hash) == "number" and hash ~= 0 then
-            pedKnownHashes[hash] = true
-        end
-    end
+    addModelHashes(pedKnownHashes, PED_GUARD.knownModels)
     return pedKnownHashes
 end
 
--- A story-player clone is never a legitimate ambient ped. It is culled on
+-- A story/cutscene model is never a legitimate ambient ped. It is culled on
 -- sight even at a count of one; the whale models stay on the counted path so a
 -- normal ocean scene is not deleted.
 local pedSingleHashes = nil
 local function singlePedHashes()
     if pedSingleHashes then return pedSingleHashes end
     pedSingleHashes = {}
-    if type(GetHashKey) ~= "function" then return pedSingleHashes end
-    for i = 1, #PED_GUARD.singleModels do
-        local ok, hash = pcall(GetHashKey, PED_GUARD.singleModels[i])
-        if ok and type(hash) == "number" and hash ~= 0 then
-            pedSingleHashes[hash] = true
-        end
-    end
+    addModelHashes(pedSingleHashes, PED_GUARD.singleModels)
+    addModelHashes(pedSingleHashes, PED_GUARD.storyModels)
     return pedSingleHashes
 end
 
@@ -32690,8 +32837,8 @@ function A.pedGuardScan(warmup)
             and DoesEntityExist(entity) and not isPlayerEntity(entity)
         local hash = nil
 
-        -- A story-player clone (Michael, Franklin, Trevor) is a crash model,
-        -- and GTA marks it as a mission entity and may put it in a vehicle.
+        -- A story/cutscene ped (IG_Wade, Michael, Franklin, Trevor) is a crash
+        -- model, and GTA may mark it as a mission entity or put it in a vehicle.
         -- Those two guards exist to protect a legitimate scripted scene; they
         -- must not protect the exact models this row exists to remove. Read
         -- the model only for a mission/vehicle candidate, so a normal crowd
@@ -41357,40 +41504,47 @@ end
 -- ---------------------------------------------------------------------------
 -- ACTIONS
 -- ---------------------------------------------------------------------------
+-- Carousel order is deliberate: core movement and silent mass effects first,
+-- precise and vehicle control next, single-target and projectiles after that,
+-- camera/spawn gimmicks last. Fight Party and Observe Around hold the last two
+-- positions by operator order; Destroy Map stays above them as the riskiest
+-- spawn action, not as the final row.
 D.actions = {
-    { id = "observe",       label = "Observe Around",           group = "camera",    target = "none" },
     { id = "teleport",      label = "Teleport",                 group = "movement",  target = "aim" },
-    { id = "fall_player",   label = "Fall Player",              group = "player",    target = "player" },
-    { id = "fall_all",      label = "Fall All Players",         group = "player",    target = "none", range = 300.0 },
-    { id = "limbar_player", label = "Limbar Player",            group = "player",    target = "player" },
-    { id = "tazer_player",  label = "Tazer Player",             group = "player",    target = "player" },
-    { id = "tazer_all",     label = "Tazer All Players",        group = "player",    target = "none", range = 300.0 },
-    { id = "punch_player",  label = "Punch Player",             group = "player",    target = "player" },
+    { id = "rocket_everyone", label = "Rocket in Everyone",     group = "player",    target = "none", range = 300.0 },
     { id = "punch_all",     label = "Punch All Players",        group = "player",    target = "none", range = 300.0 },
+    { id = "tazer_all",     label = "Tazer All Players",        group = "player",    target = "none", range = 300.0 },
+    { id = "fall_all",      label = "Fall All Players",         group = "player",    target = "none", range = 300.0 },
     { id = "shoot",         label = "Shoot",                    group = "projectile", target = "aim" },
     { id = "rocket_shoot",  label = "Rocket Shoot",             group = "projectile", target = "aim" },
-    { id = "rocket_everyone", label = "Rocket in Everyone",     group = "player",    target = "none", range = 300.0 },
+    { id = "explode_veh",   label = "Explode Vehicle",          group = "vehicle",   target = "vehicle" },
+    { id = "delete_veh",    label = "Delete Vehicle",           group = "vehicle",   target = "vehicle" },
+    { id = "launch_veh",    label = "Launch Vehicle",           group = "vehicle",   target = "vehicle" },
+    { id = "freeze_veh",    label = "Freeze Player Vehicle",    group = "vehicle",   target = "player" },
+    { id = "remove_pilot",  label = "Remove Pilot Vehicle",     group = "vehicle",   target = "vehicle" },
+    { id = "steal_vehicle", label = "Steal Vehicle",            group = "vehicle",   target = "vehicle" },
+    { id = "tow",           label = "Tow vehicle",              group = "vehicle",   target = "vehicle" },
+    { id = "wheels",        label = "Remove Vehicle Wheels",    group = "vehicle",   target = "vehicle" },
+    { id = "disable_p1",    label = "Disable vehicle P1",       group = "vehicle",   target = "vehicle" },
+    { id = "shoot_vehicles", label = "Shoot Vehicles",          group = "vehicle",   target = "vehicle" },
+    { id = "punch_player",  label = "Punch Player",             group = "player",    target = "player" },
+    { id = "tazer_player",  label = "Tazer Player",             group = "player",    target = "player" },
+    { id = "limbar_player", label = "Limbar Player",            group = "player",    target = "player" },
+    { id = "fall_player",   label = "Fall Player",              group = "player",    target = "player" },
     { id = "grenade",       label = "Drop Grenade",             group = "projectile", target = "aim" },
     { id = "c4",            label = "Drop C4",                  group = "projectile", target = "aim" },
     { id = "molotov",       label = "Drop Molotov",             group = "projectile", target = "aim" },
-    { id = "remove_pilot",  label = "Remove Pilot Vehicle",     group = "vehicle",   target = "vehicle" },
-    { id = "steal_vehicle", label = "Steal Vehicle",            group = "vehicle",   target = "vehicle" },
-    { id = "wheels",        label = "Remove Vehicle Wheels",    group = "vehicle",   target = "vehicle" },
-    { id = "disable_p1",    label = "Disable vehicle P1",       group = "vehicle",   target = "vehicle" },
-    { id = "freeze_veh",    label = "Freeze Player Vehicle",    group = "vehicle",   target = "player" },
-    { id = "explode_veh",   label = "Explode Vehicle",          group = "vehicle",   target = "vehicle" },
-    { id = "delete_veh",    label = "Delete Vehicle",           group = "vehicle",   target = "vehicle" },
-    { id = "tow",           label = "Tow vehicle",              group = "vehicle",   target = "vehicle" },
-    { id = "launch_veh",    label = "Launch Vehicle",           group = "vehicle",   target = "vehicle" },
-    { id = "shoot_vehicles", label = "Shoot Vehicles",          group = "vehicle",   target = "vehicle" },
     { id = "heli_rain",     label = "Helicopter Rain",          group = "spawn",     target = "aim" },
     { id = "plane_rain",    label = "Plane Rain",               group = "spawn",     target = "aim" },
     { id = "shoot_plane",   label = "Shoot Plane",              group = "spawn",     target = "none", model = "plane" },
-    { id = "spawn_objects", label = "Spawn Objects",            group = "spawn",     target = "aim", model = "prop" },
-    { id = "destroy_map",   label = "Destroy Map (VERY RISKY)", group = "spawn",     target = "aim", model = "destroy" },
-    { id = "attach_objects", label = "Attach Objects",          group = "spawn",     target = "aim", model = "prop" },
     { id = "shoot_boat",    label = "Shoot Boat",               group = "spawn",     target = "none", model = "boat" },
     { id = "shoot_tank",    label = "Shoot Tank",               group = "spawn",     target = "none", model = "tank" },
+    { id = "spawn_objects", label = "Spawn Objects",            group = "spawn",     target = "aim", model = "prop" },
+    { id = "attach_objects", label = "Attach Objects",          group = "spawn",     target = "aim", model = "prop" },
+    { id = "black_hole",    label = "Black Hole",               group = "player",    target = "player" },
+    { id = "destroy_map",   label = "Destroy Map (VERY RISKY)", group = "spawn",     target = "aim", model = "destroy" },
+    { id = "fight_party",   label = "Fight Party (30m)",        group = "player",    target = "none", range = 30.0 },
+    { id = "observe",       label = "Observe Around",           group = "camera",    target = "none" },
 }
 
 H.origin = function()
@@ -41498,6 +41652,102 @@ end
 
 D.run.punch_all = function()
     H.damageAll(99, "WEAPON_RUN_OVER_BY_CAR", 522, 300.0, H.origin())
+end
+
+D.run.fight_party = function()
+    if type(FA.fightParty) ~= "function" then
+        H.toast("Fight Party unavailable")
+        return
+    end
+    FA.fightParty()
+end
+
+-- The existing Online > Troll action owns the vehicle vortex. The freecam
+-- entry point only adds a targeted trigger: the clicked ped's server id is
+-- handed to the existing sandbox, so the feature has one implementation and
+-- one stop path. The setup yields while it scans vehicles, hence the job and
+-- the token; a freecam close during setup cancels the start instead of leaving
+-- a second black hole running behind the camera.
+FA.blackHoleSid = nil
+FA.blackHoleBusy = false
+FA.blackHoleToken = 0
+
+FA.blackHoleStop = function()
+    FA.blackHoleToken = (FA.blackHoleToken or 0) + 1
+    FA.blackHoleBusy = false
+    local sid = FA.blackHoleSid
+    FA.blackHoleSid = nil
+    if not sid or type(Menu) ~= "table" then return end
+    if Menu.__vgdBlackHoleOn and Menu.__vgdBlackHoleTarget == sid
+        and type(Menu.__vgd_stopBlackHole) == "function" then
+        pcall(Menu.__vgd_stopBlackHole)
+    end
+end
+
+D.run.black_hole = function()
+    if type(Menu) ~= "table" or type(Menu.ActionBlackHole) ~= "function" then
+        H.toast("Black hole unavailable")
+        return
+    end
+    if FA.blackHoleBusy then
+        H.toast("Black hole: busy")
+        return
+    end
+
+    local ped = H.requirePlayer()
+    if not ped then return end
+    local player = H.playerForPed(ped)
+    if not player then
+        H.toast("Black hole: unresolved")
+        return
+    end
+    local sid = GetPlayerServerId(player)
+    if type(sid) ~= "number" or sid <= 0 then
+        H.toast("Black hole: unresolved")
+        return
+    end
+
+    if Menu.__vgdBlackHoleOn and Menu.__vgdBlackHoleTarget == sid then
+        FA.blackHoleStop()
+        H.toast("Black hole: OFF")
+        return
+    end
+
+    local arm = type(Menu) == "table" and Menu.__vgdArmBlockAC or nil
+    if type(arm) == "function" then pcall(arm, 12000) end
+
+    FA.blackHoleBusy = true
+    FA.blackHoleSid = sid
+    FA.blackHoleToken = (FA.blackHoleToken or 0) + 1
+    local token = FA.blackHoleToken
+    local started = H.job(function(gen)
+        if not H.alive(gen) or FA.blackHoleToken ~= token then
+            FA.blackHoleBusy = false
+            if FA.blackHoleSid == sid then FA.blackHoleSid = nil end
+            return
+        end
+        local ok, result = pcall(Menu.ActionBlackHole, sid)
+        FA.blackHoleBusy = false
+        if not H.alive(gen) or FA.blackHoleToken ~= token then
+            if type(Menu.__vgd_stopBlackHole) == "function"
+                and Menu.__vgdBlackHoleTarget == sid then
+                pcall(Menu.__vgd_stopBlackHole)
+            end
+            if FA.blackHoleSid == sid then FA.blackHoleSid = nil end
+            return
+        end
+        if ok and result then
+            H.toast("Black hole: ON")
+        else
+            FA.blackHoleSid = nil
+            H.toast("Black hole: unavailable")
+        end
+    end)
+    if not started then
+        FA.blackHoleBusy = false
+        FA.blackHoleSid = nil
+        H.toast("Black hole unavailable")
+    end
 end
 
 D.run.shoot = function()
@@ -41795,6 +42045,13 @@ end
 
 FA.stop = function(reason)
     local wasActive = FA.active or FA.pending or FA.cam ~= 0 or FA.didWork
+
+    if type(FA.fightPartyStop) == "function" then
+        pcall(FA.fightPartyStop, reason)
+    end
+    if type(FA.blackHoleStop) == "function" then
+        pcall(FA.blackHoleStop, reason)
+    end
 
     FA.job = FA.job + 1
     H.clearTow()
@@ -44434,50 +44691,37 @@ end)(Menu)
 -- ---------------------------------------------------------------------------
 local FP = (function(O,S,B,Menu)
 -- ============================================================================
--- VANGUARD / 28 FIGHT PARTY (NETWORK SYNCHRONISED SCENE BRAWL)
+-- VANGUARD / 28 FIGHT PARTY (REMOTE EMOTE RELAY + LOCAL FALLBACK)
 -- ----------------------------------------------------------------------------
 -- What the reference menu does on screen: every real player inside the ring
 -- turns into the centre and throws boxing punches, on every client, until the
--- toggle is off. It is not a clone, not a control request, not a teleport.
+-- freecam action is toggled off. It is not a clone, not a control request, not
+-- a teleport.
 --
--- Why the previous TASK route never reached the victims:
---   A remote TaskCombatPed / TaskGoToCoordAnyMeans is a scripted task id only.
---   The owner's client never receives the dictionary or clip, and a player ped
---   is not AI-driven, so the task packet dies on arrival. The operator may see
---   a local pose, the victims receive nothing. That is exactly the reported
---   symptom and it cannot be repaired by task flags.
+-- Why the scene route cannot be made remote by this client:
+--   NetworkCreateSynchronisedScene + NetworkStartSynchronisedScene is rejected
+--   server-side when the scene contains a remotely owned player ped unless the
+--   server has called SET_ENTITY_REMOTE_SYNCED_SCENES_ALLOWED for that entity.
+--   That native is server-side; an external executor has no server context, so
+--   the old scene path started only on the creating client. That is the
+--   reported local-only symptom, and no client-side flag can repair it.
 --
--- The route that does reach the owner is a networked synchronised scene:
---   * NetworkCreateSynchronisedScene is created at the member's own position,
---     with the rotation that faces the ring centre. The scene is NOT looped and
---     phaseToStop ends it after one measured clip on every client, including
---     the owner.
---   * NetworkAddPedToSynchronisedScene adds the live player ped with the
---     base-game celebration boxing clip, then NetworkStartSynchronisedScene
---     starts it. The event the game raises for the scene is forwarded to the
---     ped owner, whose own client applies the pose and the heading. Other
---     clients see the same scene on their local copy.
---   * Members rotate through the next scene one at a time. The start gate is
---     2800 ms, which keeps this sender at four single-ped starts in any 10 s
---     window; WaveShield V4's startNetworkSyncedSceneEvent cancels and flags
---     only on the fifth. A multi-ped scene is ignored by that handler, but this
---     module never needs one because the local lock covers the operator's view
---     between scene turns.
+-- Primary route: the resource relay.
+--   The server-side handler of dpemotes/official rpemotes or cmg2/cmg3 forwards
+--   the shared pair, and the target's own client performs it. Every client,
+--   including the target's, sees the animation because the owner is the actor.
+--   The event is emitted from a host resource through the injector because
+--   WaveShield signs the executor's TriggerServerEvent and drops it otherwise.
+--   Each provider is verified by watching the victim's own animation; a failed
+--   provider is retired and the next one is tried.
 --
--- Local half, exactly as the archived build had it:
---   The operator's own client keeps every member facing the centre, position
---   frozen and the same boxing clip playing as an upper-body secondary task.
---   It is a local visual only; it is what makes the circle continuous on the
---   operator's screen while the network half rotates. It never clears a remote
---   primary task: release uses NetworkStopSynchronisedScene and
---   ClearPedSecondaryTask, never ClearPedTasks, because V4's
---   clearPedTasksEvent cancels and detects a clear on another player's ped.
---
--- If the scene half never starts or is parked after repeated early deaths, the
--- resource relay from the proven build is tried (dpemotes ServerValidEmote,
--- then cmg2/cmg3), with a real target-side verification. If no provider reacts,
--- the feature keeps the local circle and says NO REMOTE PATH instead of
--- pretending the victims are brawling.
+-- Local fallback:
+--   If no relay provider reacts, the archived local lock keeps every member
+--   facing the centre, position frozen and the same boxing clip as an
+--   upper-body secondary task. That is operator-side only; the HUD says LOCAL
+--   instead of claiming a remote link. Release uses
+--   NetworkStopSynchronisedScene and ClearPedSecondaryTask, never ClearPedTasks,
+--   because the latter is a remote-ped detection surface.
 --
 -- Natives used, verified in the repo dump (build 323):
 --   NETWORK_CREATE_SYNCHRONISED_SCENE 0xB06FE3FE
@@ -44494,15 +44738,17 @@ local FP = (function(O,S,B,Menu)
 --   FREEZE_ENTITY_POSITION 0x65C16D57
 --
 -- Residual risk:
---   1. A scene start is a network event. The gate keeps this sender below the
---      V4 counter; a server build with a stricter handler can cancel a scene,
---      which is measured (early death) and parks the network half.
---   2. The scene rotation turns the victim on their own client. It is applied
---      by the owner, not written by this script.
---   3. A victim who dies, enters a vehicle or streams out is dropped on the
---      next pass and the rotation continues with the rest.
---   4. No health, armour, weapon, damage or coordinate is written. Every
---      member keeps their own position.
+--   1. The relay emits one server event per 2 s. A server with a different
+--      emote resource, a stricter event ACL or an event-rate rule can reject it;
+--      the verification retires the provider and the HUD drops to LOCAL instead
+--      of claiming a remote link.
+--   2. The animation is applied by the target's own client. The target can
+--      cancel it by moving, entering a vehicle or dying; that member is dropped
+--      on the next pass.
+--   3. The local fallback is operator-side only under the current server
+--      sanitizer. It never writes a remote ped task or coordinate.
+--   4. No health, armour, weapon, damage or coordinate is written. Every member
+--      keeps their own position.
 -- ============================================================================
 
 local FP = {}
@@ -44510,8 +44756,6 @@ local FP = {}
 local MAX_TARGETS      = 12
 local RING_POINTS      = 72
 local CHECK_MS         = 150
-local RADIUS_MIN       = 8.0
-local RADIUS_MAX       = 40.0
 local LEASH_M          = 3.0
 local SCENE_GATE_MS    = 2800
 local SCENE_FALLBACK_MS = 3200
@@ -44520,7 +44764,6 @@ local SCENE_DEAD_MS    = 800
 local SCENE_PARK_MS    = 20000
 local REAP_MS          = 2000
 local LOCK_MS          = 300
-local PROOF_MS         = 5000
 local RELAY_GAP_MS     = 2000
 local RELAY_CHECK_MS   = 900
 local RELAY_FRONT      = 0.92
@@ -44557,7 +44800,7 @@ local DP_PAIRS = {
     { self = "slap2",    victim = "slapped2",   victimClip = "victim_takedown_front_backslap" },
 }
 
-FP.radius       = 15.0
+FP.radius       = 30.0
 FP.active       = false
 FP.center       = nil
 FP.centerSid    = nil
@@ -44570,13 +44813,12 @@ FP.slotRadius   = nil
 FP.members      = {}
 FP.byKey        = {}
 FP.count        = 0
-FP.startedAt    = 0
 FP.onChange     = nil
 FP.note         = nil
 FP.noteUntil    = 0
 FP.mode         = "scene"
+FP.remote       = false
 FP.proof        = false
-FP.warned       = false
 FP.providers    = {}
 FP.providerIndex = 1
 FP.provider     = nil
@@ -44613,13 +44855,6 @@ local function notify()
     end
 end
 
-local function clampRadius(value)
-    value = tonumber(value) or FP.radius
-    if value < RADIUS_MIN then value = RADIUS_MIN end
-    if value > RADIUS_MAX then value = RADIUS_MAX end
-    return math.floor(value + 0.5)
-end
-
 local function pedUsable(ped)
     return type(ped) == "number" and ped ~= 0
         and DoesEntityExist(ped)
@@ -44651,11 +44886,15 @@ local function isVec(v)
 end
 
 -- ---------------------------------------------------------------------------
--- RESOURCE RELAY (fallback only). Same provider contract as the verified V4
--- module: the server-side handler of dpemotes/official rpemotes or cmg2/cmg3
--- forwards the shared pair, and the target's own client performs it. The
--- server event is emitted from a host resource through the injector because
--- WaveShield signs the executor's TriggerServerEvent and drops it otherwise.
+-- RESOURCE RELAY (primary). The server sanitizer rejects
+-- NetworkStartSynchronisedScene when the scene contains a remotely owned ped
+-- unless the server has allowlisted that entity. SET_ENTITY_REMOTE_SYNCED_SCENES_ALLOWED
+-- is a server native; an external executor cannot call it, so the local scene
+-- cannot be made remote by the client. The accepted path is the emote relay:
+-- the server-side handler of dpemotes/official rpemotes or cmg2/cmg3 forwards
+-- the shared pair, and the target's own client performs it. The server event is
+-- emitted from a host resource through the injector because WaveShield signs
+-- the executor's TriggerServerEvent and drops it otherwise.
 -- ---------------------------------------------------------------------------
 local HOSTS = {
     "monitor", "dpemotes", "rpemotes", "framework",
@@ -44709,13 +44948,16 @@ local function emit(event, ...)
     local code = "TriggerServerEvent(" .. table.concat(parts, ", ") .. ")"
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
         local host = emitHost or "any"
-        if pcall(Susano.InjectResource, host, code) then return true end
-        if host ~= "any" and pcall(Susano.InjectResource, "any", code) then
-            return true
+        local okHost, sentHost = pcall(Susano.InjectResource, host, code)
+        if okHost and sentHost ~= false then return true end
+        if host ~= "any" then
+            local okAny, sentAny = pcall(Susano.InjectResource, "any", code)
+            if okAny and sentAny ~= false then return true end
         end
     end
     if type(TriggerServerEvent) == "function" then
-        return pcall(TriggerServerEvent, event, ...)
+        local okEvent, sentEvent = pcall(TriggerServerEvent, event, ...)
+        return okEvent and sentEvent ~= false
     end
     return false
 end
@@ -44866,12 +45108,6 @@ local function buildRing()
     end
 end
 
-function FP.setRadius(value)
-    FP.radius = clampRadius(value)
-    if FP.active then buildRing() end
-    return FP.radius
-end
-
 -- ---------------------------------------------------------------------------
 -- WORLD READ. Real, active players only. The operator is dropped before the
 -- list is built, so no later path can select him as a fighter.
@@ -44937,8 +45173,8 @@ local function aimedPed()
 end
 
 -- ---------------------------------------------------------------------------
--- PAIRING (relay fallback only). Mutual nearest neighbours, one odd member
--- joins the nearest pair as a third. The scene path is per member and does not
+-- PAIRING (relay path). Mutual nearest neighbours, one odd member joins the
+-- nearest pair as a third. The local scene fallback is per member and does not
 -- need partners.
 -- ---------------------------------------------------------------------------
 local function partnerOf(rec)
@@ -45098,8 +45334,10 @@ local function dropMember(i, now)
 end
 
 -- ---------------------------------------------------------------------------
--- NETWORK HALF. Non-looped scene per member at the member's own position,
--- rotated to face the ring centre. The gate keeps one start per 2.8 s.
+-- LOCAL FALLBACK. Non-looped scene per member at the member's own position,
+-- rotated to face the ring centre. The gate keeps one start per 2.8 s. On a
+-- server that enforces the remote-owned scene sanitizer this half is visible
+-- only on the operator's client; it is the explicit fallback, never the claim.
 -- ---------------------------------------------------------------------------
 local function sceneStart(rec)
     local ped = rec.source
@@ -45216,9 +45454,26 @@ local function sceneAlive(rec)
 end
 
 -- ---------------------------------------------------------------------------
--- RELAY TICK (fallback only). One verified reaction at a time, paced well
--- below any emote-relay burst threshold.
+-- RELAY TICK (primary). One verified reaction at a time, paced well below any
+-- emote-relay burst threshold. A provider that cannot be verified is retired;
+-- when every provider is gone the local scene takes over as the explicit
+-- fallback and the HUD stops claiming a remote link.
 -- ---------------------------------------------------------------------------
+local function relayFallback(now, why)
+    if FP.relayTarget then pcall(cmgStop, FP.relayTarget) end
+    FP.relayTarget = nil
+    FP.pending = nil
+    FP.relayFails = 0
+    FP.providerIndex = 1
+    FP.provider = nil
+    FP.nextRelay = 0
+    FP.mode = "scene"
+    FP.remote = false
+    FP.nextSceneAt = now
+    note("LOCAL ONLY", 5000)
+    log("relay unavailable (%s); local scene", tostring(why))
+end
+
 local function relayTick(now)
     if FP.pending then
         if now < FP.pending.at then return end
@@ -45229,13 +45484,13 @@ local function relayTick(now)
             FP.provider = p.name
             FP.relayFails = 0
             FP.proof = true
+            FP.remote = true
             log("relay provider %s verified", p.name)
         else
             FP.relayFails = FP.relayFails + 1
             FP.providerIndex = (FP.providerIndex % #FP.providers) + 1
             if FP.relayFails > #FP.providers then
-                FP.stop("no remote provider")
-                note("NO REMOTE PROVIDER")
+                relayFallback(now, "unverified")
             end
         end
         return
@@ -45253,7 +45508,7 @@ local function relayTick(now)
     end
 
     local entry = FP.providers[FP.providerIndex]
-    if not entry then FP.stop("no provider") return end
+    if not entry then relayFallback(now, "no provider") return end
     FP.provider = entry.name
 
     local attack = CMG_ATTACKS[FP.attackIndex]
@@ -45288,8 +45543,7 @@ local function relayTick(now)
         FP.providerIndex = (FP.providerIndex % #FP.providers) + 1
         FP.nextRelay = now + 400
         if FP.relayFails > #FP.providers then
-            FP.stop("no remote provider")
-            note("NO REMOTE PROVIDER")
+            relayFallback(now, "event rejected")
         end
         return
     end
@@ -45310,7 +45564,7 @@ end
 local function startRelay(now)
     if FP.mode == "relay" then return end
     FP.mode = "relay"
-    FP.warned = true
+    FP.remote = false
     for i = 1, #FP.members do unlock(FP.members[i]) end
     local host, injectable = pickHost()
     emitHost = host
@@ -45319,13 +45573,12 @@ local function startRelay(now)
     FP.provider = FP.providers[1] and FP.providers[1].name or nil
     FP.relayFails = 0
     FP.nextRelay = now
-    log("scene half dead; relay fallback (host %s)", host)
+    log("relay primary (host %s)", tostring(host or "any"))
     if type(injectable) == "table" and #injectable > 0 then
         log("injectable: %s", table.concat(injectable, ", "))
     end
     if #FP.providers == 0 then
-        FP.mode = "local"
-        note("NO REMOTE PATH")
+        relayFallback(now, "no providers")
     end
 end
 
@@ -45398,14 +45651,6 @@ local function tick(now)
         end
         FP.nextSceneAt = now + (started and SCENE_GATE_MS or 600)
     end
-
-    if FP.sceneStarted == 0 and now >= FP.startedAt + PROOF_MS and not FP.warned then
-        FP.warned = true
-        startRelay(now)
-    elseif FP.sceneParked > 0 and not FP.warned then
-        FP.warned = true
-        startRelay(now)
-    end
 end
 
 -- ---------------------------------------------------------------------------
@@ -45446,8 +45691,8 @@ function FP.stop(reason)
     FP.count = 0
     FP.note = nil
     FP.mode = "scene"
+    FP.remote = false
     FP.proof = false
-    FP.warned = false
     FP.providers = {}
     FP.providerIndex = 1
     FP.provider = nil
@@ -45458,7 +45703,6 @@ function FP.stop(reason)
     FP.memberIndex = 0
     FP.attackIndex = 1
     FP.dpIndex = 1
-    FP.startedAt = 0
     FP.nextSceneAt = 0
     FP.sceneStarted = 0
     FP.sceneFails = 0
@@ -45476,7 +45720,7 @@ function FP.disable()
     FP.stop("panic")
 end
 
-function FP.start()
+function FP.start(origin)
     if FP.active then return true end
 
     FP.centerSid = nil
@@ -45484,7 +45728,6 @@ function FP.start()
     FP.anchorPed = nil
     FP.anchorKey = nil
     FP.note = nil
-    FP.warned = false
     FP.proof = false
     FP.mode = "scene"
     FP.providers = {}
@@ -45497,44 +45740,54 @@ function FP.start()
     local selectedSid = nil
     local anchorPed = nil
 
-    local selected = Menu and Menu.SelectedPlayer
-    if type(selected) == "number" then
-        local player = GetPlayerFromServerId(selected)
-        if player ~= -1 and player ~= PlayerId() then
-            local ped = GetPlayerPed(player)
-            if pedUsable(ped) then
-                anchorPed = ped
-                selectedSid = selected
-            end
-        end
-    end
-
-    if not anchorPed then anchorPed = aimedPed() end
-    if not anchorPed then
-        local base = GetEntityCoords(PlayerPedId())
-        local best, bestDist = nil, nil
-        for _, player in ipairs(GetActivePlayers()) do
-            if player ~= PlayerId() and NetworkIsPlayerActive(player) then
+    if isVec(origin) then
+        -- Freecam entry point: the 30 m ring is centred on the reticle, or on
+        -- the camera when the shape test has not landed. The z is snapped to
+        -- the highest ground under the point so the ring sits on the surface.
+        local gz = groundAt(origin.x, origin.y, origin.z + 2.0)
+        if not gz then gz = groundAt(origin.x, origin.y, origin.z + 50.0) end
+        FP.center = { x = origin.x, y = origin.y, z = gz or origin.z }
+    else
+        local selected = Menu and Menu.SelectedPlayer
+        if type(selected) == "number" then
+            local player = GetPlayerFromServerId(selected)
+            if player ~= -1 and player ~= PlayerId() then
                 local ped = GetPlayerPed(player)
                 if pedUsable(ped) then
-                    local d = O.distance(GetEntityCoords(ped), base)
-                    if not bestDist or d < bestDist then
-                        best, bestDist = ped, d
-                    end
+                    anchorPed = ped
+                    selectedSid = selected
                 end
             end
         end
-        anchorPed = best
+
+        if not anchorPed then anchorPed = aimedPed() end
+        if not anchorPed then
+            local base = GetEntityCoords(PlayerPedId())
+            local best, bestDist = nil, nil
+            for _, player in ipairs(GetActivePlayers()) do
+                if player ~= PlayerId() and NetworkIsPlayerActive(player) then
+                    local ped = GetPlayerPed(player)
+                    if pedUsable(ped) then
+                        local d = O.distance(GetEntityCoords(ped), base)
+                        if not bestDist or d < bestDist then
+                            best, bestDist = ped, d
+                        end
+                    end
+                end
+            end
+            anchorPed = best
+        end
+
+        if not anchorPed then
+            note("NO PLAYER IN RANGE")
+            log("start refused: no other player")
+            return false
+        end
+
+        FP.center = O.v3(GetEntityCoords(anchorPed))
     end
 
-    if not anchorPed then
-        note("NO PLAYER IN RANGE")
-        log("start refused: no other player")
-        return false
-    end
-
-    FP.center = O.v3(GetEntityCoords(anchorPed))
-    FP.radius = clampRadius(FP.radius)
+    FP.radius = 30.0
 
     local list = gather(FP.radius)
     if #list < 1 then
@@ -45567,7 +45820,6 @@ function FP.start()
     FP.members = {}
     FP.byKey = {}
     FP.count = 0
-    FP.startedAt = now
     FP.nextSceneAt = now
     FP.proof = false
 
@@ -45609,17 +45861,24 @@ function FP.start()
 
     FP.count = #FP.members
     FP.anchorPed = anchorPed
-    FP.anchorPlayer = selectedSid and GetPlayerFromServerId(selectedSid) or nil
-    FP.anchorKey = keyOf({ sid = selectedSid, player = FP.anchorPlayer,
-        source = anchorPed })
+    if anchorPed then
+        FP.anchorPlayer = selectedSid and GetPlayerFromServerId(selectedSid) or nil
+        FP.anchorKey = keyOf({ sid = selectedSid, player = FP.anchorPlayer,
+            source = anchorPed })
+    else
+        FP.anchorPlayer = nil
+        FP.anchorKey = nil
+    end
     FP.centerSid = selectedSid
     FP.active = true
+    startRelay(now)
 
     if FP.canRender and Menu then Menu.PreventResetFrame = true end
 
     notify()
-    log("started: peds=%d radius=%.0f anchor=%s clip=%s mode=scene",
-        FP.count, FP.radius, tostring(selectedSid or "auto"), FIGHT_CLIP)
+    log("started: peds=%d radius=%.0f anchor=%s clip=%s mode=%s",
+        FP.count, FP.radius, tostring(selectedSid or "auto"), FIGHT_CLIP,
+        tostring(FP.mode))
     return true
 end
 
@@ -45742,8 +46001,12 @@ function FP.render()
         drawCentered("FIGHT PARTY | NO TARGET IN RING",
             height * 0.855, 18, 0.96, 0.52, 0.52, 0.92)
     else
+        local modeLabel = "LOCAL"
+        if FP.mode == "relay" then
+            modeLabel = FP.remote and "REMOTE" or "SYNCING"
+        end
         drawCentered(("FIGHT PARTY | %d BRAWLING | %s"):format(
-            #FP.members, string.upper(tostring(FP.mode or "scene"))),
+            #FP.members, modeLabel),
             height * 0.855, 18, 0.94, 0.98, 1.0, 0.92)
     end
 end
@@ -45751,23 +46014,6 @@ end
 -- ---------------------------------------------------------------------------
 -- MENU + RENDER HOOK
 -- ---------------------------------------------------------------------------
-local function exploitHost()
-    if type(Menu) ~= "table" then return nil end
-    for _, category in ipairs(Menu.Categories or {}) do
-        if category.name == "Exploit" then
-            if type(category.tabs) == "table" and #category.tabs > 0 then
-                for _, tab in ipairs(category.tabs) do
-                    if tab.name == "Exploit" then return tab end
-                end
-                return category.tabs[1]
-            end
-            category.items = category.items or {}
-            return category
-        end
-    end
-    return nil
-end
-
 local function isPartyRow(item)
     if type(item) ~= "table" then return false end
     return item.name == "Fight Party"
@@ -45803,58 +46049,13 @@ end
 
 function FP.install()
     if type(Menu) ~= "table" then return false end
+
+    -- Fight Party has no Exploit rows any more: the freecam carousel owns it.
+    -- Sweep the old toggle, radius slider and Party separator on every load so
+    -- a stale row from a previous injection cannot keep a second entry point.
     sweepPartyRows()
 
-    local host = exploitHost()
-    if not host then return false end
-    host.items = host.items or {}
-
-    local toggle
-    local radiusRow
-
-    toggle = {
-        name = "Fight Party",
-        type = "toggle",
-        value = FP.isActive(),
-        onClick = function(value)
-            local active
-            if value then
-                active = FP.start()
-            else
-                FP.stop("operator")
-                active = false
-            end
-            toggle.value = active
-            return active
-        end,
-    }
-
-    radiusRow = {
-        name = "Fight Party Radius",
-        type = "slider",
-        value = FP.radius,
-        min = RADIUS_MIN,
-        max = RADIUS_MAX,
-        step = 1,
-        onClick = function(value)
-            radiusRow.value = FP.setRadius(value)
-        end,
-    }
-
-    FP.onChange = function(active)
-        toggle.value = active
-        if radiusRow then radiusRow.value = FP.radius end
-    end
-
-    table.insert(host.items, 1, radiusRow)
-    table.insert(host.items, 1, toggle)
-    table.insert(host.items, 1, {
-        name = "",
-        isSeparator = true,
-        separatorText = "Party",
-    })
-
-    if type(Menu) == "table" and not Menu.__vgd_fightPartyRender then
+    if not Menu.__vgd_fightPartyRender then
         Menu.__vgd_fightPartyRender = true
         local previous = Menu.OnRender
         Menu.OnRender = function()
@@ -45867,7 +46068,7 @@ function FP.install()
 end
 
 -- One scheduler owns the periodic work. The period is jittered by O.every, so
--- the scene gate never lines up on a fixed cadence.
+-- relay dispatch and the local fallback gate never line up on a fixed cadence.
 O.every("fightparty", CHECK_MS, tick, O.int(0, CHECK_MS))
 
 -- Test seam: lets the local harness drive one pass without starting the whole
@@ -45875,6 +46076,62 @@ O.every("fightparty", CHECK_MS, tick, O.int(0, CHECK_MS))
 if type(Menu) == "table" then
     Menu.__vgd_fightPartyTick = tick
     Menu.__vgd_fightPartyStatus = FP.status
+end
+
+-- ---------------------------------------------------------------------------
+-- FREECAM BRIDGE. The carousel action calls the module through FA. The ring is
+-- centred on the freecam reticle and the radius is fixed at 30 m. Leaving the
+-- freecam tears the brawl down through FA.fightPartyStop, so no member is left
+-- frozen or locked after the camera closes.
+-- ---------------------------------------------------------------------------
+if type(FA) == "table" then
+    local function freecamToast(text)
+        FA.toastText = tostring(text)
+        FA.toastUntil = O.now() + 2500
+    end
+
+    FA.fightParty = function()
+        if FP.active then
+            FP.stop("freecam action")
+            freecamToast("FIGHT PARTY STOPPED")
+            return false
+        end
+
+        local center
+        if FA.aimHit == true then
+            center = { x = FA.aimX, y = FA.aimY, z = FA.aimZ }
+        else
+            center = { x = FA.x, y = FA.y, z = FA.z }
+        end
+
+        local ok = FP.start(center)
+        if ok then
+            local link = "LOCAL"
+            if FP.mode == "relay" then
+                link = FP.remote and "REMOTE" or "SYNCING"
+            end
+            freecamToast(("FIGHT PARTY | 30M | %d BRAWLING | %s"):format(
+                #FP.members, link))
+        elseif FP.note then
+            freecamToast("FIGHT PARTY | " .. tostring(FP.note))
+        else
+            freecamToast("FIGHT PARTY | NO TARGET")
+        end
+        return ok
+    end
+
+    FA.fightPartyStop = function(reason)
+        if FP.active then
+            FP.stop("freecam " .. tostring(reason or "stop"))
+        end
+    end
+
+    -- Test seams for the full-loader UI spec: both halves are installed on the
+    -- live FA table when this block loads, so the carousel has a real target.
+    if type(Menu) == "table" then
+        Menu.__vgd_fightPartyFreecam = FA.fightParty
+        Menu.__vgd_fightPartyStop = FA.fightPartyStop
+    end
 end
 
 return FP
@@ -48500,8 +48757,9 @@ local U = (function(O,S,E,D,F,V,M,SN,C,G,FL,A,ST,SB,VS,K,N,L,VC,CU,UC,FA,TP,FP,S
 --   Exploit > Voice     Voice Range, direct and private voice targets
 --   Exploit > Bypass    separate profiles: Universal, Seed, Dynasty, Raven,
 --                       CyberAC; each target is isolated
---   Exploit > Exploit   Freecam plus Fight Party, the Server Crash / Dispatch
---                       XSS grafts; historical entity crash rows are swept
+--   Exploit > Exploit   Freecam plus the Fight Party (30m) carousel action,
+--                       Server Crash / Dispatch XSS grafts; historical entity
+--                       crash rows are swept
 --   Settings > Protection anti-freeze, anti-attach, anti-spectate and Anti-Ped Crasher,
 --                       armed at load
 --   Vehicle > Spoofed   real local vehicles over the one you already stole
@@ -49277,10 +49535,11 @@ end
 -- and some base builds shipped a teleport tab in Exploit. All of them are
 -- folded into one tab named "Exploit": the operator gets the crash action
 -- where the teleport row used to be, and the category list loses one entry.
--- The merge keeps any real action already in the tab (notably Fight Party)
--- and drops only teleport artifacts. Servers and Voice are separate surfaces
--- and are never merged. Running it twice is safe; it always converges to one
--- tab.
+-- The merge keeps any real action already in the tab (notably the freecam
+-- cluster) and drops only teleport artifacts. Fight Party lives in the freecam
+-- carousel, so there is no row here to preserve. Servers and Voice are separate
+-- surfaces and are never merged. Running it twice is safe; it always converges
+-- to one tab.
 -- ---------------------------------------------------------------------------
 local function collapseExploitTab()
     local category = findCategory("Exploit")
@@ -50160,19 +50419,12 @@ local function installCombatUnlock()
 end
 
 -- ---------------------------------------------------------------------------
--- EXPLOIT > EXPLOIT > FIGHT PARTY
+-- FIGHT PARTY OVERLAY
 --
--- One toggle and one radius slider, installed at the top of the Exploit tab
--- after the flash rows exist. The module pairs the real player peds in the
--- ring and gives each one a timed combat task aimed at its partner. The task
--- is applied by the victim's own client through GTA's scripted-task event, so
--- the brawl, the movement and the melee damage are all native and visible to
--- every client. There is no clone, no new networked entity, no synchronised
--- scene, no coordinate write and no damage write. If a build refuses remote
--- player tasks, the module falls back to the shared-emote relay the server
--- already trusts (dpemotes ServerValidEmote, then cmg2/cmg3) and verifies the
--- target-side reaction before counting it. The module owns its rows so a
--- re-injection cannot duplicate them.
+-- The feature now lives in the freecam action carousel: the reticle selects
+-- the centre of a fixed 30 m ring and the action starts or stops the brawl.
+-- No toggle or radius row is installed in Exploit; this call only retires any
+-- row left by an older injection and attaches the ring/status render hook.
 -- ---------------------------------------------------------------------------
 local function installFightParty()
     return FP.install()
@@ -50604,7 +50856,7 @@ end
 -- The entity crash actions were removed from the menu: none of them produced a
 -- reliable effect on current builds. The sweep still removes any historical
 -- crash row left by an older loader, and the tab collapse below keeps the
--- Exploit surface (Fight Party plus the resource-graft server rows) intact.
+-- Exploit surface (freecam cluster plus the resource-graft server rows) intact.
 -- "Crasher" is only the historical module name and the old tab label that is
 -- merged into Exploit.
 -- ---------------------------------------------------------------------------
@@ -53423,6 +53675,13 @@ local function installLumiaFeatures()
                 _Stealth.blockAC = false
             end
         end)
+    end
+
+    -- The freecam action lives in an earlier part of the loader and cannot
+    -- reach this chunk-local hold. Expose the same primitive so the targeted
+    -- black hole gets the same report choke as the Online row.
+    if type(Menu) == "table" then
+        Menu.__vgdArmBlockAC = LFArmBlockAC
     end
 
     local function LFCurrentVehicle()
@@ -60493,7 +60752,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-06-r155"
+local MENU_REV = "2026-12-06-r158"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
