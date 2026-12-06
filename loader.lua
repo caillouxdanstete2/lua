@@ -23622,7 +23622,7 @@ end
 
 local function NoticeCircle(api, cx, cy, radius, r, g, b, a)
     if type(api.DrawCircle) == "function" then
-        local ok = pcall(api.DrawCircle, cx, cy, radius, true, r, g, b, a, 1.0, 48)
+        local ok = pcall(api.DrawCircle, cx, cy, radius, true, r, g, b, a, 1.0, 64)
         if ok then return end
     end
     if type(api.DrawRectFilled) == "function" then
@@ -23678,8 +23678,8 @@ function VGDNotice.drawLogo(x, y, size, alpha)
     local cy = y + size * 0.5
     local radius = size * 0.5
     local rim = math.max(1.0, size * 0.035)
-    local petal = size * 0.150
-    local offset = size * 0.155
+    local petal = size * 0.140
+    local offset = size * 0.170
     local hole = size * 0.050
     -- Dark lacquer disc, fine rim, four petals, centre hole. The hole is the
     -- badge colour, so it reads as a cut in the clover instead of a grey dot.
@@ -40575,7 +40575,12 @@ end
 
 H.updateAim = function(now)
     H.pollAim()
-    if FA.aimHandle ~= 0 then return end
+    if FA.aimHandle ~= 0 then
+        -- A handle that never completes would pin the aim to a stale frame.
+        -- Drop it after one second and let the next probe take over.
+        if now - (FA.aimProbeAt or 0) < 1000 then return end
+        FA.aimHandle = 0
+    end
     if now - (FA.aimProbeAt or 0) < 16 then return end
     local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
     local ex = FA.x + dir.x * C.AIM_RANGE
@@ -41926,6 +41931,27 @@ end
 -- ---------------------------------------------------------------------------
 -- HUD
 -- ---------------------------------------------------------------------------
+-- Same reticle as Throw Vehicle: a plain white plus, no gap, no centre dot.
+-- It sits at the exact screen centre because the action ray leaves the free
+-- camera along that centre. Reusing Menu.ThrowPreview.crosshair keeps both
+-- guides on one geometry; the local fallback mirrors it for builds without the
+-- Throw Vehicle module.
+H.crosshair = function(w, h)
+    if type(Menu) == "table" and type(Menu.ThrowPreview) == "table"
+        and type(Menu.ThrowPreview.crosshair) == "function" then
+        pcall(Menu.ThrowPreview.crosshair, w, h)
+        return
+    end
+    if type(Susano) ~= "table" or type(Susano.DrawLine) ~= "function" then return end
+    local ui = math.max(1.0, h / 1080.0)
+    local cx = math.floor(w * 0.5 + 0.5)
+    local cy = math.floor(h * 0.5 + 0.5)
+    local arm = 5.5 * ui
+    local th = 1.8 * ui
+    pcall(Susano.DrawLine, cx - arm, cy, cx + arm, cy, 1.0, 1.0, 1.0, 1.0, th)
+    pcall(Susano.DrawLine, cx, cy - arm, cx, cy + arm, 1.0, 1.0, 1.0, 1.0, th)
+end
+
 H.render = function(now)
     if not FA.active and not FA.pending then return end
     if type(Menu) == "table" and Menu.Visible == true then return end
@@ -41951,6 +41977,10 @@ H.render = function(now)
         centered("LINKING CAMERA", y, size, 0.95, true)
         centered("WAITING FOR THE DECLARATION", y + 28.0 * s, 13.5 * s, 0.42)
         return
+    end
+
+    if type(Menu) ~= "table" or Menu.__vgdFreecamCross ~= false then
+        H.crosshair(w, h)
     end
 
     if not D.actions[FA.action] then return end
@@ -49828,6 +49858,18 @@ local function installVoice()
         end,
     }
 
+    local freecamCross
+    freecamCross = {
+        name = "Crosshair",
+        type = "toggle",
+        value = Menu.__vgdFreecamCross ~= false,
+        onClick = function(value)
+            Menu.__vgdFreecamCross = value and true or false
+            freecamCross.value = Menu.__vgdFreecamCross
+            return freecamCross.value
+        end,
+    }
+
     local freecamSpeed
     freecamSpeed = {
         name = "Freecam Speed",
@@ -49876,13 +49918,14 @@ local function installVoice()
         for i = #host.items, 1, -1 do
             local item = host.items[i]
             if item.name == "Freecam" or item.name == "Freecam Speed"
-                or item.name == "Freecam Listen (m)"
+                or item.name == "Freecam Listen (m)" or item.name == "Crosshair"
                 or (item.isSeparator and item.separatorText == "Freecam") then
                 table.remove(host.items, i)
             end
         end
         table.insert(host.items, 1, freecamListen)
         table.insert(host.items, 1, freecamSpeed)
+        table.insert(host.items, 1, freecamCross)
         table.insert(host.items, 1, freecam)
         table.insert(host.items, 1,
             { name = "", isSeparator = true, separatorText = "Freecam" })
@@ -57556,24 +57599,6 @@ local function installLumiaFeatures()
                 end
             end
         end
-        if X.freecamCross and type(FA) == "table"
-            and type(FA.isActive) == "function" and FA.isActive() then
-            local width, height = 1920, 1080
-            if type(GetActiveScreenResolution) == "function" then
-                local ok, w, h = pcall(GetActiveScreenResolution)
-                if ok and type(w) == "number" and type(h) == "number"
-                    and w > 32 and h > 32 then
-                    width, height = w, h
-                end
-            end
-            if type(Susano) == "table" and type(Susano.DrawRectFilled) == "function" then
-                local cx, cy = width * 0.5, height * 0.5
-                Susano.DrawRectFilled(cx - 1, cy - 9, 2, 18,
-                    1.0, 1.0, 1.0, 0.9, 0)
-                Susano.DrawRectFilled(cx - 9, cy - 1, 18, 2,
-                    1.0, 1.0, 1.0, 0.9, 0)
-            end
-        end
     end
 
     local function LFRemoveExtraTasks()
@@ -59881,11 +59906,6 @@ local function installLumiaFeatures()
             Toggle("Talk Nearby", false, function(value)
                 return LF.ExtraSetFreecamTalk(value)
             end))
-        LF.items.extraCrosshair = Add(freecamTab,
-            Toggle("Crosshair", false, function(value)
-                X.freecamCross = value and true or false
-                return X.freecamCross
-            end))
         LF.items.extraBlockControls = Add(freecamTab,
             Toggle("Block Controls", true, function(value)
                 return LF.ExtraSetFreecamBlock(value)
@@ -60473,7 +60493,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-06-r154"
+local MENU_REV = "2026-12-06-r155"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
