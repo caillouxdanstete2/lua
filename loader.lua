@@ -38957,10 +38957,6 @@ return UC
 end)(O,S,B)
 
 -- ---------------------------------------------------------------------------
--- ---------------------------------------------------------------------------
--- ---------------------------------------------------------------------------
--- ---------------------------------------------------------------------------
--- ---------------------------------------------------------------------------
 -- PART: 24_freecam_audio.lua
 -- ---------------------------------------------------------------------------
 local FA = (function(O,S,B)
@@ -39070,6 +39066,9 @@ C.NEAR_RANGE    = 7.0
 C.SPEED_MIN     = 0.1
 C.SPEED_MAX     = 3.0
 C.SPEED_STEP    = 0.1
+C.FOV_MIN       = 30.0
+C.FOV_MAX       = 120.0
+C.FOV_STEP      = 1.0
 
 C.ACK_EVENT = "__vgd_fa_" .. tostring(O.int(100000, 999999))
 
@@ -39172,6 +39171,7 @@ FA.pitch = 0.0
 FA.yaw = 0.0
 FA.speed = 1.0
 FA.speedLabel = "NORMAL"
+FA.fov = C.CAM_FOV
 FA.range = C.LISTEN_MAX
 FA.action = 1
 FA.scroll = 0
@@ -39188,8 +39188,6 @@ FA.toastUntil = 0
 FA.noticeText = nil
 FA.noticeAt = 0
 FA.noticeUntil = 0
-FA.noticeLogoTexture = nil
-FA.noticeLogoRequested = false
 FA.keyF6 = false
 FA.keyX = false
 FA.keyMouse = false
@@ -39225,6 +39223,7 @@ FA.job = 0
 FA.hooks = {}
 FA.hookFov = false
 FA.onChange = nil
+FA.onFovChange = nil
 
 H.susano = function()
     local api = rawget(_G, "Susano")
@@ -39265,46 +39264,6 @@ H.notice = function(text, ms)
     FA.noticeText = text
     FA.noticeAt = O.now()
     FA.noticeUntil = FA.noticeAt + (ms or 3000)
-end
-
-local NOTICE_LOGO_URL = "https://i.imgur.com/bgPoPlT.png"
-local NOTICE_LOGO_U0 = 300.0 / 1299.0
-local NOTICE_LOGO_V0 = 242.0 / 1211.0
-local NOTICE_LOGO_U1 = 993.0 / 1299.0
-local NOTICE_LOGO_V1 = 935.0 / 1211.0
-
-H.noticeLogo = function()
-    if FA.noticeLogoTexture then return FA.noticeLogoTexture end
-    if FA.noticeLogoRequested then return nil end
-    local api = H.susano()
-    if not api or type(api.HttpGet) ~= "function"
-        or type(api.LoadTextureFromBuffer) ~= "function" then
-        return nil
-    end
-    FA.noticeLogoRequested = true
-    local function load()
-        local ok, status, body = pcall(api.HttpGet, NOTICE_LOGO_URL)
-        if not ok or status ~= 200 or type(body) ~= "string" or #body < 100 then
-            return
-        end
-        local okTex, tex = pcall(api.LoadTextureFromBuffer, body)
-        if okTex and tex and tex ~= 0 then
-            FA.noticeLogoTexture = tex
-        end
-    end
-    if type(CreateThread) == "function" then
-        CreateThread(load)
-    else
-        pcall(load)
-    end
-    return nil
-end
-
-H.noticeImage = function(tex, x, y, w, h, alpha)
-    local api = H.susano()
-    if not api or type(api.DrawImage) ~= "function" then return end
-    pcall(api.DrawImage, tex, x, y, w, h, 1.0, 1.0, 1.0, alpha, w * 0.5,
-        NOTICE_LOGO_U0, NOTICE_LOGO_V0, NOTICE_LOGO_U1, NOTICE_LOGO_V1)
 end
 
 H.keyDown = function(api, code)
@@ -39358,35 +39317,19 @@ H.screenSize = function()
     return w, h
 end
 
-H.theme = function()
-    if type(Menu) == "table" and type(Menu.Colors) == "table"
-        and type(Menu.Colors.HeaderPink) == "table" then
-        local c = Menu.Colors.HeaderPink
-        local r = tonumber(c.r) or 76
-        local g = tonumber(c.g) or 143
-        local b = tonumber(c.b) or 88
-        if r > 1.0 or g > 1.0 or b > 1.0 then
-            return r / 255.0, g / 255.0, b / 255.0
-        end
-        return r, g, b
-    end
-    return 76.0 / 255.0, 143.0 / 255.0, 88.0 / 255.0
-end
-
-H.fill = function(x, y, w, h, r, g, b, a, radius)
-    if type(Susano) == "table" and type(Susano.DrawRectFilled) == "function" then
-        pcall(Susano.DrawRectFilled, x, y, w, h, r, g, b, a, radius or 0.0)
-    elseif type(Menu) == "table" and type(Menu.DrawRect) == "function" then
-        pcall(Menu.DrawRect, x, y, w, h, r * 255.0, g * 255.0, b * 255.0, a * 255.0)
-    end
-end
-
 H.text = function(x, y, str, size, r, g, b, a)
     if type(Susano) == "table" and type(Susano.DrawText) == "function" then
         pcall(Susano.DrawText, x, y, tostring(str), size, r, g, b, a)
     elseif type(Menu) == "table" and type(Menu.DrawText) == "function" then
         pcall(Menu.DrawText, x, y, tostring(str), size, r, g, b, a)
     end
+end
+
+H.shadowText = function(x, y, str, size, r, g, b, a)
+    local offset = math.max(1.0, (tonumber(size) or 12.0) * 0.075)
+    H.text(x + offset, y + offset, str, size, 0.0, 0.0, 0.0,
+        (tonumber(a) or 1.0) * 0.62)
+    H.text(x, y, str, size, r, g, b, a)
 end
 
 H.measure = function(str, size)
@@ -39561,6 +39504,7 @@ end
 H.alive = function(gen)
     return FA.active and FA.job == gen
 end
+
 
 -- ---------------------------------------------------------------------------
 -- GUARD POLICY
@@ -39961,6 +39905,14 @@ H.startNative = function(ped, policy)
         return false
     end
 
+    -- The gameplay camera has GET_GAMEPLAY_CAM_FOV but no documented setter.
+    -- A non-default FOV is therefore a script-camera feature; the native path
+    -- stays at 55.0 so the FOV hook keeps returning the value WaveShield reads.
+    if math.abs(FA.fov - C.CAM_FOV) > 0.01 then
+        H.emit("native camera skipped: FOV %.1f requires script camera", FA.fov)
+        return false
+    end
+
     local pos = H.camPos(ped)
     if not pos then return false end
     local rot = H.camRot()
@@ -40045,13 +39997,13 @@ H.createScriptCamera = function(ped)
             cam = created
             pcall(SetCamCoord, cam, pos.x, pos.y, pos.z)
             pcall(SetCamRot, cam, rot.x, 0.0, rot.z, 2)
-            if type(SetCamFov) == "function" then pcall(SetCamFov, cam, C.CAM_FOV) end
+            if type(SetCamFov) == "function" then pcall(SetCamFov, cam, FA.fov) end
         end
     end
 
     if cam == 0 and type(CreateCamWithParams) == "function" then
         local okCam, created = pcall(CreateCamWithParams, C.CAM_NAME,
-            pos.x, pos.y, pos.z, rot.x, 0.0, rot.z, C.CAM_FOV, true, 2)
+            pos.x, pos.y, pos.z, rot.x, 0.0, rot.z, FA.fov, true, 2)
         if okCam and type(created) == "number" and created ~= 0 then
             cam = created
         end
@@ -40069,6 +40021,12 @@ H.setScriptCam = function()
     pcall(SetCamRot, FA.cam, FA.pitch, 0.0, FA.yaw, 2)
 end
 
+H.applyScriptFov = function()
+    if FA.cam == 0 or type(SetCamFov) ~= "function" then return false end
+    local ok = pcall(SetCamFov, FA.cam, FA.fov)
+    return ok
+end
+
 H.goLiveScript = function(now)
     if FA.cam == 0 then return false end
     local strict = (type(FA.guardNames) == "table" and #FA.guardNames > 0)
@@ -40084,6 +40042,7 @@ H.goLiveScript = function(now)
     FA.didWork = true
     pcall(SetCamFarClip, FA.cam, C.CAM_FAR)
     H.setScriptCam()
+    H.applyScriptFov()
     H.installScreenHooks()
     pcall(SetCamActive, FA.cam, true)
     pcall(RenderScriptCams, true, true, 1000, true, true)
@@ -40097,7 +40056,8 @@ H.goLiveScript = function(now)
     H.focus(now)
     H.updateListeners()
     H.notice("Freecam Enabled", 2500)
-    H.emit("script live declared=%s range=%d", tostring(FA.declared), math.floor(FA.range))
+    H.emit("script live declared=%s range=%d fov=%.1f",
+        tostring(FA.declared), math.floor(FA.range), FA.fov)
     return true
 end
 
@@ -40160,6 +40120,7 @@ H.stopScriptCam = function()
     end
     FA.rendered = false
 end
+
 
 -- ---------------------------------------------------------------------------
 -- VOICE LISTENERS
@@ -40628,6 +40589,7 @@ H.forEachPlayer = function(origin, range, fn)
         end
     end
 end
+
 
 -- ---------------------------------------------------------------------------
 -- ACTION HELPERS
@@ -41180,16 +41142,7 @@ H.teleportBody = function()
     H.toast("Teleported")
 end
 
-H.modelLine = function(action)
-    if not action then return nil end
-    if action.id == "heli_rain" then return "MODEL  |  supervolito2" end
-    if action.id == "plane_rain" then return "MODEL  |  vestra" end
-    if action.model then
-        local name = H.modelName(action.model)
-        return "MODEL  |  " .. name
-    end
-    return nil
-end
+
 
 -- ---------------------------------------------------------------------------
 -- ACTIONS
@@ -41554,6 +41507,9 @@ H.syncMenu = function()
                             elseif item.name == "Freecam Listen (m)"
                                 and type(item.value) == "number" then
                                 FA.setRange(item.value)
+                            elseif item.name == "Freecam FOV"
+                                and type(item.value) == "number" then
+                                FA.setFov(item.value)
                             end
                         end
                     end
@@ -41634,7 +41590,11 @@ FA.arm = function()
         FA.didWork = false
         B.refund("freecam")
         H.notify(false)
-        H.notice("Freecam Unavailable", 3000)
+        if math.abs(FA.fov - C.CAM_FOV) > 0.01 then
+            H.notice("FOV Camera Unavailable", 3000)
+        else
+            H.notice("Freecam Unavailable", 3000)
+        end
         return false
     end
 
@@ -41729,6 +41689,26 @@ FA.getRange = function()
     return FA.range
 end
 
+FA.setFov = function(value)
+    if type(value) ~= "number" then return FA.fov end
+    local nextFov = math.max(C.FOV_MIN, math.min(C.FOV_MAX, value))
+    if math.abs(nextFov - FA.fov) < 0.001 then return FA.fov end
+    FA.fov = nextFov
+    if FA.mode == "script" and FA.cam ~= 0 then
+        H.applyScriptFov()
+    elseif FA.mode == "native" and math.abs(FA.fov - C.CAM_FOV) > 0.01 then
+        H.notice("FOV Applies On Next Activation", 2500)
+    end
+    if type(FA.onFovChange) == "function" then
+        pcall(FA.onFovChange, FA.fov)
+    end
+    return FA.fov
+end
+
+FA.getFov = function()
+    return FA.fov
+end
+
 FA.setAction = function(index)
     if type(index) ~= "number" then return FA.action end
     FA.action = math.max(1, math.min(#D.actions, math.floor(index)))
@@ -41754,188 +41734,80 @@ FA.prevAction = function()
 end
 
 FA.status = function()
-    return ("active=%s pending=%s declared=%s mode=%s speed=%.1f range=%d listeners=%d action=%d vehicleOnly=%s"):format(
+    return ("active=%s pending=%s declared=%s mode=%s speed=%.1f fov=%.1f range=%d listeners=%d action=%d vehicleOnly=%s"):format(
         tostring(FA.active), tostring(FA.pending), tostring(FA.declared),
-        tostring(FA.mode), FA.speed, math.floor(FA.range),
+        tostring(FA.mode), FA.speed, FA.fov, math.floor(FA.range),
         H.listenerCount(), FA.action, tostring(FA.vehicleOnly))
 end
 
 -- ---------------------------------------------------------------------------
 -- HUD
 -- ---------------------------------------------------------------------------
-H.hudTarget = function(action)
-    if not action then return nil end
-    if action.target == "player" then
-        if FA.hoverPed ~= 0 and DoesEntityExist(FA.hoverPed) then
-            return H.playerLabel(FA.hoverPed)
-        end
-        return "TARGET  |  AIM AT A PLAYER"
-    elseif action.target == "vehicle" then
-        if FA.hoverVeh ~= 0 and DoesEntityExist(FA.hoverVeh) then
-            return H.vehicleLine(FA.hoverVeh)
-        end
-        return "TARGET  |  AIM AT A VEHICLE"
-    elseif action.target == "aim" then
-        return string.format("AIM  |  %.0f  %.0f  %.0f",
-            FA.aimX, FA.aimY, FA.aimZ)
-    end
-    return nil
-end
-
 H.render = function(now)
     if not FA.active and not FA.pending then return end
     if type(Menu) == "table" and Menu.Visible == true then return end
 
     local w, h = H.screenSize()
     local s = math.max(0.8, math.min(1.6, h / 1080.0))
-    local ar, ag, ab = H.theme()
+    local size = 13.5 * s
+    local line = 21.0 * s
 
-    local pad = 12.0 * s
-    local line = 19.0 * s
-    local titleSize = 18.0 * s
-    local bodySize = 12.0 * s
-    local hintSize = 11.0 * s
+    local function centered(text, y, textSize, alpha)
+        local width = H.measure(text, textSize)
+        H.shadowText((w - width) * 0.5, y, text, textSize, 1.0, 1.0, 1.0, alpha)
+    end
 
     if FA.pending then
-        local panelW = 330.0 * s
-        local panelH = pad * 2.0 + titleSize + line * 2.0 + 3.0 * s
-        local px = 28.0 * s
-        local py = h * 0.5 - panelH * 0.5
-        H.fill(px, py, panelW, panelH, 0.0, 0.0, 0.0, 0.62, 6.0 * s)
-        H.fill(px, py, 3.0 * s, panelH, ar, ag, ab, 0.9, 0.0)
-        H.text(px + pad, py + pad, "FREECAM", titleSize, 1.0, 1.0, 1.0, 1.0)
-        H.text(px + pad, py + pad + titleSize + 3.0 * s,
-            "LINKING CAMERA", bodySize, ar, ag, ab, 1.0)
-        H.text(px + pad, py + pad + titleSize + 3.0 * s + line,
-            "waiting for the declaration", hintSize, 0.62, 0.62, 0.62, 1.0)
+        local y = h - 92.0 * s
+        centered("LINKING CAMERA", y, 15.0 * s, 0.95)
+        centered("WAITING FOR THE DECLARATION", y + 20.0 * s, 10.5 * s, 0.42)
         return
     end
 
-    local action = D.actions[FA.action]
-    if not action then return end
-    local targetStr = H.hudTarget(action)
-    local modelStr = H.modelLine(action)
-    local toastOn = FA.toastText ~= nil and now < FA.toastUntil
+    if not D.actions[FA.action] then return end
+
     local count = #D.actions
-    local window = 9
-    local start = FA.action - 4
+    local window = math.min(5, count)
+    local start = FA.action - math.floor(window * 0.5)
     if start < 1 then start = 1 end
     if start + window - 1 > count then start = count - window + 1 end
     if start < 1 then start = 1 end
     FA.scroll = start
 
-    local panelW = 388.0 * s
-    local bodyBlock = line + (targetStr and line or 0.0) + (modelStr and line or 0.0)
-    local actionBlock = math.min(window, count) * line
-    local hintBlock = 2.0 * line
-    local toastBlock = toastOn and line or 0.0
-    local panelH = pad * 2.0 + titleSize + 4.0 * s + bodyBlock
-        + 8.0 * s + actionBlock + 8.0 * s + hintBlock + toastBlock
-
-    local px = 28.0 * s
-    local py = h * 0.52 - panelH * 0.5
-    if py < 20.0 * s then py = 20.0 * s end
-    if py + panelH > h - 20.0 * s then py = h - 20.0 * s - panelH end
-
-    H.fill(px, py, panelW, panelH, 0.0, 0.0, 0.0, 0.62, 6.0 * s)
-    H.fill(px, py, 3.0 * s, panelH, ar, ag, ab, 0.9, 0.0)
-
-    local x = px + pad
-    local y = py + pad
-
-    H.text(x, y, "FREECAM", titleSize, 1.0, 1.0, 1.0, 1.0)
-    y = y + titleSize + 4.0 * s
-    local sub = string.format("FREE CAMERA  |  %s  |  %d/%d  |  x%.1f",
-        FA.mode == "native" and "NATIVE" or "SCRIPT",
-        FA.action, #D.actions, FA.speed)
-    H.text(x, y, sub, bodySize, ar, ag, ab, 1.0)
-    y = y + line
-
-    if targetStr then
-        H.text(x, y, targetStr, bodySize, 0.92, 0.92, 0.92, 1.0)
-        y = y + line
-    end
-    if modelStr then
-        H.text(x, y, modelStr, bodySize, 0.80, 0.84, 0.88, 1.0)
-        y = y + line
-    end
-
-    y = y + 3.0 * s
-    H.fill(x, y, panelW - pad * 2.0, 1.0 * s, 1.0, 1.0, 1.0, 0.12, 0.0)
-    y = y + 5.0 * s
-
-    local last = math.min(count, start + window - 1)
-    for i = start, last do
+    local baseY = h - 46.0 * s - (window - 1) * line
+    for i = start, start + window - 1 do
         local selected = (i == FA.action)
-        local marker = selected and ">" or " "
-        local r, g, b = 0.62, 0.62, 0.62
-        if selected then
-            r, g, b = 1.0, 1.0, 1.0
-            H.fill(x - 4.0 * s, y - 2.0 * s,
-                panelW - pad * 2.0 + 8.0 * s, line,
-                ar, ag, ab, 0.16, 3.0 * s)
-        end
-        H.text(x, y, marker .. "  " .. D.actions[i].label, bodySize, r, g, b, 1.0)
-        y = y + line
+        centered(D.actions[i].label, baseY + (i - start) * line, size,
+            selected and 1.0 or 0.42)
     end
 
-    y = y + 8.0 * s
-
-    if toastOn then
-        H.text(x, y, FA.toastText, hintSize, ar, ag, ab, 1.0)
-        y = y + line
+    if FA.toastText and now < FA.toastUntil then
+        centered(FA.toastText, baseY - line * 1.05, 11.5 * s, 0.92)
     end
-
-    H.text(x, y, "SCROLL action   LMB use   UP/DOWN model", hintSize, 0.60, 0.60, 0.60, 1.0)
-    y = y + line
-    H.text(x, y, "SPACE up   CTRL down   SHIFT fast   X exit   F6 close", hintSize, 0.60, 0.60, 0.60, 1.0)
-
-    local cx, cy = w * 0.5, h * 0.5
-    H.fill(cx - 2.0 * s, cy - 2.0 * s, 4.0 * s, 4.0 * s, ar, ag, ab, 0.95, 2.0 * s)
 end
 
 H.renderNotice = function(now)
     local w, h = H.screenSize()
     local s = math.max(0.8, math.min(1.6, h / 1080.0))
-    if FA.noticeText then
-        if now < FA.noticeUntil then
-            local age = now - FA.noticeAt
-            local remaining = FA.noticeUntil - now
-            local alpha = 1.0
-            if age < 120 then alpha = age / 120 end
-            if remaining < 250 then alpha = math.min(alpha, remaining / 250) end
-            if alpha > 0.01 then
-                local size = 16.0 * s
-                local logoSize = 27.0 * s
-                local padL = 14.0 * s
-                local padR = 16.0 * s
-                local gap = 10.0 * s
-                local cardH = 54.0 * s
-                local logo = H.noticeLogo()
-                local textW = H.measure(FA.noticeText, size)
-                local cardW = padL + padR + textW
-                if logo then cardW = cardW + logoSize + gap end
-                if cardW < 200.0 * s then cardW = 200.0 * s end
-                local x = w * 0.5 - cardW * 0.5
-                local y = h * 0.085
-                local radius = 11.0 * s
-                H.fill(x, y, cardW, cardH, 0.035, 0.05, 0.085, 0.96 * alpha, radius)
-                local textX = x + padL
-                if logo then
-                    H.noticeImage(logo, x + padL, y + (cardH - logoSize) * 0.5,
-                        logoSize, logoSize, 0.98 * alpha)
-                    textX = textX + logoSize + gap
-                end
-                H.text(textX, y + (cardH - size) * 0.5 - 1.0 * s,
-                    FA.noticeText, size, 1.0, 1.0, 1.0, 0.97 * alpha)
-            end
+
+    local function centered(text, y, textSize, alpha)
+        local width = H.measure(text, textSize)
+        H.shadowText((w - width) * 0.5, y, text, textSize, 1.0, 1.0, 1.0, alpha)
+    end
+
+    if FA.noticeText and now < FA.noticeUntil then
+        local age = now - FA.noticeAt
+        local remaining = FA.noticeUntil - now
+        local alpha = 1.0
+        if age < 120 then alpha = age / 120 end
+        if remaining < 250 then alpha = math.min(alpha, remaining / 250) end
+        if alpha > 0.01 then
+            centered(FA.noticeText, h * 0.075, 14.0 * s, 0.97 * alpha)
         end
     end
 
     if FA.toastText and now < FA.toastUntil and not FA.active then
-        local size = 14.0 * s
-        local width = H.measure(FA.toastText, size)
-        H.text(w * 0.5 - width * 0.5, h * 0.90, FA.toastText, size, 1.0, 1.0, 1.0, 0.92)
+        centered(FA.toastText, h - 54.0 * s, 13.0 * s, 0.92)
     end
 end
 
@@ -42133,7 +42005,6 @@ end
 return FA
 
 end)(O,S,B)
-
 -- PART: 26_target_panel.lua
 -- ---------------------------------------------------------------------------
 local TP = (function(O,Menu)
@@ -50162,6 +50033,40 @@ local function installSettingsDefaults()
     if position ~= 1 and position ~= 2 then position = 1 end
     Menu.ScrollbarPosition = position
     scroll.selected = (position == 2) and 2 or 1
+
+    -- The native gameplay camera exposes GET_GAMEPLAY_CAM_FOV but no setter.
+    -- A non-default FOV is therefore a script-camera feature; the freecam
+    -- native path stays at 55.0 so the FOV hook keeps returning the value the
+    -- client guard reads. The row lives in Settings, next to the other camera
+    -- defaults, and is synchronised by H.syncMenu before every arm.
+    local fov = findItem("Settings", "General", "Freecam FOV")
+    if not fov then
+        general.items[#general.items + 1] = {
+            name = "",
+            isSeparator = true,
+            separatorText = "Freecam",
+        }
+        fov = {
+            name = "Freecam FOV",
+            type = "slider",
+            value = FA.getFov(),
+            min = 30,
+            max = 120,
+            step = 1,
+            onClick = function(value)
+                fov.value = FA.setFov(value)
+                return fov.value
+            end,
+        }
+        general.items[#general.items + 1] = fov
+    end
+    fov.min = 30
+    fov.max = 120
+    fov.step = 1
+    fov.value = FA.getFov()
+    FA.onFovChange = function(value)
+        fov.value = value
+    end
 
     return true
 end
@@ -60386,7 +60291,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-06-r151"
+local MENU_REV = "2026-12-06-r152"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
