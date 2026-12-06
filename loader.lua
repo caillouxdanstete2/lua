@@ -15849,7 +15849,10 @@ if Actions.launchAllItem then
 end
 
 
+                    Menu.__vgdBlackHoleOn = false
                     Menu.__vgd_stopBlackHole = function()
+                        if not Menu.__vgdBlackHoleOn then return end
+                        Menu.__vgdBlackHoleOn = false
                         if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
                             RunInSandbox([[
                                 _G.black_hole_active = false
@@ -15868,6 +15871,7 @@ end
                     if Actions.blackHoleItem then
                         Actions.blackHoleItem.onClick = function(value)
                             if value then
+                                Menu.__vgdBlackHoleOn = true
                                 Menu.ActionBlackHole()
                             else
                                 Menu.__vgd_stopBlackHole()
@@ -39045,13 +39049,14 @@ C.CAM_NAME      = "DEFAULT_SCRIPTED_CAMERA"
 C.CAM_FOV       = 55.0
 C.CAM_FAR       = 3000.0
 C.SPOOF_FOV     = 55.0
-C.SPEED_NORMAL  = 10.0
-C.SPEED_FAST    = 40.0
-C.SPEED_SLOW    = 3.0
+C.SPEED_NORMAL  = 8.0
+C.SPEED_FAST    = 50.0
+C.SPEED_SLOW    = 2.0
 C.LOOK_SPEED    = 108.0
 C.FOCUS_MS      = 250
 C.COLLISION_MS  = 600
-C.LISTEN_MS     = 500
+C.AIM_RANGE     = 5000.0
+C.LISTEN_MS     = 200
 C.TARGET_MS     = 150
 C.MAX_LISTENERS = 64
 C.LISTEN_MIN    = 10.0
@@ -39395,8 +39400,6 @@ H.camRot = function()
 end
 
 H.focus = function(now)
-    if now < FA.nextFocus then return end
-    FA.nextFocus = now + O.jitter(C.FOCUS_MS, 0.2)
     pcall(SetFocusPosAndVel, FA.x, FA.y, FA.z, 0.0, 0.0, 0.0)
     if now >= FA.nextCollision then
         FA.nextCollision = now + O.jitter(C.COLLISION_MS, 0.2)
@@ -40280,7 +40283,6 @@ end
 
 H.setCam = function(api)
     if FA.mode == "native" then
-        H.focus(O.now())
         return H.setNativePos(api)
     end
     H.setScriptCam()
@@ -40539,21 +40541,15 @@ end
 
 H.refreshTargets = function()
     local action = D.actions[FA.action]
-    if not action then return end
-    if action.target == "player" then
-        FA.hoverPed = H.pickPlayer()
-        FA.hoverVeh = 0
-    elseif action.target == "vehicle" then
-        FA.hoverVeh = H.pickVehicle()
-        FA.hoverPed = 0
-    elseif action.target == "aim" then
-        H.rayAim()
-        FA.hoverPed = 0
-        FA.hoverVeh = 0
-    else
-        FA.hoverPed = 0
-        FA.hoverVeh = 0
-    end
+    FA.hoverPed = 0
+    FA.hoverVeh = 0
+    if not action or action.target ~= "aim" then return end
+    local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
+    FA.aimX = FA.x + dir.x * C.AIM_RANGE
+    FA.aimY = FA.y + dir.y * C.AIM_RANGE
+    FA.aimZ = FA.z + dir.z * C.AIM_RANGE
+    FA.aimEntity = 0
+    FA.aimHit = false
 end
 
 H.requirePlayer = function()
@@ -41576,10 +41572,20 @@ FA.arm = function()
     H.saveBody(ped)
     H.setIntent(true)
 
+    FA.prevPreventReset = nil
+    if type(Menu) == "table" then
+        FA.prevPreventReset = Menu.PreventResetFrame == true
+        Menu.PreventResetFrame = true
+    end
+
     local ok = H.startNative(ped, policy)
     if not ok then ok = H.startScript(ped, policy) end
 
     if not ok then
+        if type(Menu) == "table" then
+            Menu.PreventResetFrame = FA.prevPreventReset == true
+        end
+        FA.prevPreventReset = nil
         H.releaseBody()
         H.setIntent(false)
         FA.spent = false
@@ -41637,6 +41643,11 @@ FA.stop = function(reason)
     FA.bodySeat = -2
 
     H.setIntent(false)
+
+    if type(Menu) == "table" and FA.prevPreventReset ~= nil then
+        Menu.PreventResetFrame = FA.prevPreventReset == true
+    end
+    FA.prevPreventReset = nil
 
     if wasActive then
         H.notify(false)
@@ -41723,21 +41734,18 @@ H.hudTarget = function(action)
         end
         return "TARGET  |  AIM AT A VEHICLE"
     elseif action.target == "aim" then
-        if FA.aimHit then
-            return string.format("AIM  |  %.1f  %.1f  %.1f",
-                FA.aimX, FA.aimY, FA.aimZ)
-        end
-        return "AIM  |  NO SURFACE"
+        return string.format("AIM  |  %.0f  %.0f  %.0f",
+            FA.aimX, FA.aimY, FA.aimZ)
     end
     return nil
 end
 
 H.render = function(now)
-    if not FA.active then return end
+    if not FA.active and not FA.pending then return end
     if type(Menu) == "table" and Menu.Visible == true then return end
 
     local w, h = H.screenSize()
-    local s = h / 1080.0
+    local s = math.max(0.8, math.min(1.6, h / 1080.0))
     local ar, ag, ab = H.theme()
 
     local pad = 12.0 * s
@@ -41846,7 +41854,7 @@ end
 
 H.renderNotice = function(now)
     local w, h = H.screenSize()
-    local s = h / 1080.0
+    local s = math.max(0.8, math.min(1.6, h / 1080.0))
     if FA.noticeText then
         if now < FA.noticeUntil then
             local age = now - FA.noticeAt
@@ -41887,8 +41895,8 @@ end
 H.tick = function(now, dt)
     local api = H.susano()
     dt = tonumber(dt) or 0.016
-    if dt < 0.001 then dt = 0.016 end
-    if dt > 0.05 then dt = 0.05 end
+    if dt < 0.0 then dt = 0.0 end
+    if dt > 0.033 then dt = 0.033 end
 
     local f6 = H.keyDown(api, C.VK_F6)
     local f6Pressed = f6 and not FA.keyF6
@@ -41939,6 +41947,8 @@ H.tick = function(now, dt)
             return
         end
     end
+
+    if type(Menu) == "table" then Menu.PreventResetFrame = true end
 
     H.maintainBody(now, ped)
     H.holdAlpha(ped, now)
@@ -42030,7 +42040,28 @@ H.tick = function(now, dt)
     end
 end
 
-O.every("freecam", 16, H.tick, 0)
+H.frameLoop = function()
+    while true do
+        local dt = 0.016
+        if type(GetFrameTime) == "function" then
+            local ok, value = pcall(GetFrameTime)
+            if ok and type(value) == "number" then dt = value end
+        end
+        if dt < 0.0 then dt = 0.0 end
+        if dt > 0.033 then dt = 0.033 end
+        local ok, err = pcall(H.tick, O.now(), dt)
+        if not ok then H.emit("frame: %s", tostring(err)) end
+        Wait(0)
+    end
+end
+
+if type(CreateThread) == "function" then
+    CreateThread(H.frameLoop)
+elseif type(Citizen) == "table" and type(Citizen.CreateThread) == "function" then
+    Citizen.CreateThread(H.frameLoop)
+else
+    O.every("freecam", 16, H.tick, 0)
+end
 
 if type(Menu) == "table" then
     Menu.__vgd_freecamTick = H.tick
@@ -42042,7 +42073,7 @@ if type(Menu) == "table" and not Menu.__vgd_freecamRenderV3 then
     local previous = Menu.OnRender
     Menu.OnRender = function()
         if type(previous) == "function" then pcall(previous) end
-        if FA.active and not (type(Menu) == "table" and Menu.Visible) then
+        if (FA.active or FA.pending) and not (type(Menu) == "table" and Menu.Visible) then
             pcall(H.render, O.now())
         end
         pcall(H.renderNotice, O.now())
@@ -56527,6 +56558,7 @@ local function installLumiaFeatures()
     end
 
     function LF.ExtraStopSpectate()
+        if not X.spectatePed or X.spectatePed == 0 then return end
         X.spectatePed = 0
         pcall(NetworkSetInSpectatorMode, false, PlayerPedId())
     end
@@ -56543,7 +56575,10 @@ local function installLumiaFeatures()
 
     function LF.ExtraDetachLocal()
         local ped = PlayerPedId()
-        if LFIsPed(ped) then
+        -- ClearPedTasksImmediately is a heavy animation-state reset. Only run
+        -- it when this module actually owns an attachment; a target change
+        -- with no attachment must not hitch the input thread.
+        if X.attachMode and LFIsPed(ped) then
             pcall(DetachEntity, ped, true, true)
             pcall(ClearPedTasksImmediately, ped)
         end
