@@ -4891,6 +4891,40 @@ function Menu.__vgdSetSelectedPlayer(serverId, reason)
     return nextId
 end
 
+-- One source of truth for "am I the selected player". The server id is
+-- stable for the session; the cache is only a native-call saver, never a
+-- gate on a target that has not resolved yet.
+function Menu.GetLocalServerId()
+    if Menu.__vgdLocalServerId then return Menu.__vgdLocalServerId end
+    if type(GetPlayerServerId) ~= "function" or type(PlayerId) ~= "function" then
+        return nil
+    end
+    local ok, id = pcall(GetPlayerServerId, PlayerId())
+    if not ok then return nil end
+    id = tonumber(id)
+    if id == nil or id < 1 then return nil end
+    Menu.__vgdLocalServerId = id
+    return id
+end
+
+function Menu.IsSelfTarget(serverId)
+    local target = tonumber(serverId)
+    if not target then return false end
+    local mine = Menu.GetLocalServerId()
+    if mine ~= nil then return mine == target end
+    -- The server-id read can fail independently of the player index; only
+    -- then resolve the id back to an index and compare that instead.
+    if type(GetPlayerFromServerId) == "function"
+        and type(PlayerId) == "function" then
+        local ok, player = pcall(GetPlayerFromServerId, target)
+        if ok and type(player) == "number" and player >= 0
+            and player == PlayerId() then
+            return true
+        end
+    end
+    return false
+end
+
 Menu.PlayerListSelectIndex = 1
 Menu.PlayerListTeleportIndex = 1
 Menu.PlayerListSpectateEnabled = false
@@ -16694,6 +16728,9 @@ end
 function Menu.SetAttachPlayer(serverId, enabled)
     serverId = tonumber(serverId)
     if not serverId or serverId <= 0 then return false end
+    if type(Menu.IsSelfTarget) == "function" and Menu.IsSelfTarget(serverId) then
+        return false
+    end
 
     local code = string.format([[
         local targetServerId = %d
@@ -56595,6 +56632,12 @@ local function installLumiaFeatures()
             LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
             return false
         end
+        if target == PlayerPedId()
+            or (type(Menu.IsSelfTarget) == "function"
+                and Menu.IsSelfTarget(Menu.SelectedPlayer)) then
+            LFNotify("Cannot attach to yourself", LF_COLORS.blue)
+            return false
+        end
         LFArmBlockAC(15000)
         if X.attachMode and X.attachMode ~= mode then LF.ExtraDetachLocal() end
         local keys = {
@@ -60402,6 +60445,207 @@ end
 -- function, and verifies the sweep. It is not a menu row.
 Menu.__vgd_cleanupRetiredTroll = cleanupRetiredTrollRows
 
+-- ---------------------------------------------------------------------------
+-- SELF-TARGET ROW FILTER
+--
+-- When the selected player is the local player, several target rows become
+-- actively unsafe: the ban row drives a server ban vector at our own id, and
+-- every local-to-target attachment can pin the operator's ped to itself.
+-- Those rows are removed from every live tab that carries them. The canonical
+-- row arrays stay intact, so switching to another player reinserts the exact
+-- same row objects with their state and callbacks untouched.
+-- ---------------------------------------------------------------------------
+local SELF_TARGET_BLOCKED_ROWS = {
+    ["Ban Player"] = true,
+    ["Attach Player"] = true,
+    ["Twerk"] = true,
+    ["Baise"] = true,
+    ["Branlette"] = true,
+    ["PiggyBack"] = true,
+    ["Porter"] = true,
+    ["Drag Blame"] = true,
+}
+
+local function selfTargetBlocked(item)
+    return type(item) == "table"
+        and type(item.name) == "string"
+        and SELF_TARGET_BLOCKED_ROWS[item.name] == true
+end
+
+local function selfTargetFilteredCopy(canonical, selfTarget)
+    local items = {}
+    for i = 1, #canonical do
+        local item = canonical[i]
+        if not (selfTarget and selfTargetBlocked(item)) then
+            items[#items + 1] = item
+        end
+    end
+    if selfTarget then
+        -- Removing the last row of a section must remove its heading too.
+        for i = #items, 1, -1 do
+            local item = items[i]
+            if item.isSeparator then
+                local hasRow = false
+                for j = i + 1, #items do
+                    if items[j].isSeparator then break end
+                    if type(items[j].name) == "string" and items[j].name ~= "" then
+                        hasRow = true
+                        break
+                    end
+                end
+                if not hasRow then table.remove(items, i) end
+            end
+        end
+    end
+    return items
+end
+
+local function selfTargetReanchor(record, previousItems)
+    local openCategory = Menu.Categories and Menu.OpenedCategory
+        and Menu.Categories[Menu.OpenedCategory]
+    local openTab = openCategory and openCategory.tabs
+        and openCategory.tabs[Menu.CurrentTab or 0]
+    if openTab ~= record.tab then return end
+
+    local items = record.tab.items or {}
+    if #items == 0 then
+        Menu.CurrentItem = 1
+        Menu.ItemScrollOffset = 0
+        return
+    end
+
+    local oldIndex = tonumber(Menu.CurrentItem) or 1
+    local current = previousItems and previousItems[oldIndex] or nil
+    local found = nil
+    if current then
+        for i = 1, #items do
+            if items[i] == current then found = i break end
+        end
+    end
+
+    if not found then
+        local canonical = record.canonical
+        local start = oldIndex
+        if current then
+            for i = 1, #canonical do
+                if canonical[i] == current then start = i break end
+            end
+        end
+        local function visibleIndex(item)
+            for i = 1, #items do
+                if items[i] == item then return i end
+            end
+            return nil
+        end
+        for i = start + 1, #canonical do
+            if not canonical[i].isSeparator then
+                local index = visibleIndex(canonical[i])
+                if index then found = index break end
+            end
+        end
+        if not found then
+            for i = start - 1, 1, -1 do
+                if not canonical[i].isSeparator then
+                    local index = visibleIndex(canonical[i])
+                    if index then found = index break end
+                end
+            end
+        end
+    end
+
+    if not found then
+        for i = 1, #items do
+            if not items[i].isSeparator then found = i break end
+        end
+    end
+    if not found then found = 1 end
+    Menu.CurrentItem = found
+    local maxOffset = math.max(0, #items - 1)
+    if (tonumber(Menu.ItemScrollOffset) or 0) > maxOffset then
+        Menu.ItemScrollOffset = maxOffset
+    end
+end
+
+local function installSelfTargetRowFilter()
+    if Menu.__vgdSelfTargetFilterInstalled then return true end
+
+    local records, seen = {}, {}
+    local function scan(list)
+        for i = 1, #(list or {}) do
+            local category = list[i]
+            if type(category) == "table" and type(category.tabs) == "table" then
+                for t = 1, #category.tabs do
+                    local tab = category.tabs[t]
+                    if type(tab) == "table" and type(tab.items) == "table"
+                        and not seen[tab] then
+                        local blocked = false
+                        for k = 1, #tab.items do
+                            if selfTargetBlocked(tab.items[k]) then
+                                blocked = true
+                                break
+                            end
+                        end
+                        if blocked then
+                            seen[tab] = true
+                            local canonical = {}
+                            for k = 1, #tab.items do canonical[k] = tab.items[k] end
+                            records[#records + 1] = {
+                                tab = tab,
+                                canonical = canonical,
+                            }
+                        end
+                    end
+                end
+            end
+        end
+    end
+    scan(Menu.Categories)
+    scan(Menu.ExtraCategories)
+    if #records == 0 then return false end
+
+    Menu.__vgdSelfTargetTabs = records
+    Menu.__vgdSelfTargetFilterInstalled = true
+
+    function Menu.__vgdApplySelfTargetRowFilter()
+        local selfTarget = type(Menu.IsSelfTarget) == "function"
+            and Menu.IsSelfTarget(Menu.SelectedPlayer) or false
+        if Menu.__vgdSelfTargetActive == selfTarget then return selfTarget end
+        Menu.__vgdSelfTargetActive = selfTarget
+        for i = 1, #records do
+            local record = records[i]
+            local previous = record.tab.items
+            record.tab.items = selfTargetFilteredCopy(record.canonical, selfTarget)
+            selfTargetReanchor(record, previous)
+        end
+        return selfTarget
+    end
+
+    Menu.__vgdApplySelfTargetRowFilter()
+
+    if type(O) == "table" and type(O.every) == "function" then
+        O.every("self_target_row_filter", 250, function()
+            if type(Menu.__vgdApplySelfTargetRowFilter) == "function" then
+                pcall(Menu.__vgdApplySelfTargetRowFilter)
+            end
+        end, 0)
+    end
+
+    if type(Menu.__vgdSetSelectedPlayer) == "function"
+        and not Menu.__vgdSelfTargetSetHooked then
+        Menu.__vgdSelfTargetSetHooked = true
+        local rawSetSelectedPlayer = Menu.__vgdSetSelectedPlayer
+        Menu.__vgdSetSelectedPlayer = function(serverId, reason)
+            local result = rawSetSelectedPlayer(serverId, reason)
+            if type(Menu.__vgdApplySelfTargetRowFilter) == "function" then
+                pcall(Menu.__vgdApplySelfTargetRowFilter)
+            end
+            return result
+        end
+    end
+
+    return true
+end
+
 local function removeLegacyEntries()
     -- The old base "Crash Method" is superseded by Exploit > Exploit.
     removeItem("Online", "Troll", "Crash Method")
@@ -61164,6 +61408,7 @@ local function build()
     -- Install after every other surface wrapper so the snow pass is the last
     -- thing painted over the menu for this frame.
     installSnowfall()
+    installSelfTargetRowFilter()
 
     return true
 end
