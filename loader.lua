@@ -44437,6 +44437,21 @@ end
 local IDENTITY_TTL = 2000
 local identityCache = {}
 
+-- Radio channel keys. pma-voice replicates the current channel in
+-- "radioChannel" (0 when the player is not on the radio). The bare "radio"
+-- key is a *volume* state (voice_defaultRadioVolume), never a channel.
+local RADIO_CHANNEL_KEYS = {
+    "radioChannel", "radiochannel", "radio_channel", "currentRadio",
+}
+
+-- Replicated pma-voice markers. A bag carrying any of these belongs to
+-- pma-voice, so its bare "radio" key is volume and must not be read as a
+-- channel even when radioChannel is absent.
+local PMA_VOICE_MARKERS = {
+    "proximity", "callChannel", "voiceIntent", "assignedChannel",
+    "disableRadio", "radioActive",
+}
+
 -- Resolve a runtime global at call time. The executor may expose its globals
 -- after the chunk loads, so capturing Player/Entity at import would freeze a
 -- nil and turn every identity row into a silent no-op.
@@ -45019,13 +45034,37 @@ local function resolveIdentity(localId, playerPed, serverId)
         if type(charinfo) == "table" then phone = asText(charinfo.phone) end
     end
 
-    -- Radio: number, channel string, boolean, or a voice table. Every "no
-    -- value" shape - false, nil, zero, negative, blank, whitespace - resolves
-    -- to the reference dash so the dossier always prints a value.
-    local radio = first({ "radio", "radioChannel", "radiochannel", "radio_channel", "currentRadio" })
-    if radio == nil then
-        local voice = first({ "voice", "voiceData" })
-        if type(voice) == "table" then radio = voice.radio or voice.channel end
+    -- Radio channel first. pma-voice stores the current channel in
+    -- "radioChannel" and the radio *volume* in the bare "radio" key, so the
+    -- old order painted every player "Radio 60" on a server whose volume was
+    -- configured to 60, radio or not. An empty channel read is retried through
+    -- the executor accessor, and only a bag with none of the pma-voice markers
+    -- falls through to the generic "radio" keys. Every "no value" shape -
+    -- false, nil, zero, negative, blank, whitespace - resolves to the
+    -- reference dash so the dossier always prints a value.
+    local radioChannel = first(RADIO_CHANNEL_KEYS)
+    if radioChannel == nil and sid and sid > 0 then
+        radioChannel = directBagValue("player:" .. tostring(sid), RADIO_CHANNEL_KEYS)
+    end
+
+    local radio
+    if radioChannel ~= nil then
+        radio = radioChannel
+    else
+        local pmaVoice = first(PMA_VOICE_MARKERS)
+        if pmaVoice == nil and sid and sid > 0 then
+            pmaVoice = directBagValue("player:" .. tostring(sid), PMA_VOICE_MARKERS)
+        end
+        if pmaVoice == nil then
+            radio = first({ "radio", "voiceRadio" })
+            if radio == nil and sid and sid > 0 then
+                radio = directBagValue("player:" .. tostring(sid), { "radio", "voiceRadio" })
+            end
+            if radio == nil then
+                local voice = first({ "voice", "voiceData" })
+                if type(voice) == "table" then radio = voice.radio or voice.channel end
+            end
+        end
     end
     if radio == true then
         radio = "On"
