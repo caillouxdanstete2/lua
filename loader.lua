@@ -37300,7 +37300,7 @@ N.layer = "none"
 N.reason = "off"
 N.onChange = nil
 N.shoot = true
-N.stats = { sessions = 0, ticks = 0, refused = 0, holds = 0, refunds = 0 }
+N.stats = { sessions = 0, ticks = 0, refused = 0, holds = 0, refunds = 0, resumes = 0 }
 
 N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
 N.armAt = 0
@@ -37312,6 +37312,8 @@ N.untilAt = 0
 N.fallGateUntil = 0
 N.holdUntil = 0
 N.holdReason = nil
+N.dormant = false
+N.dormantReason = nil
 N.warmupUntil = 0
 N.taskAt = 0
 N.taskStarted = false
@@ -37582,6 +37584,61 @@ local function poseFlags()
     return N.poseUpper and ANIM_FLAGS_UPPER or ANIM_FLAGS_NOCLIP
 end
 
+-- ---------------------------------------------------------------------------
+-- PAUSE / RESUME (persistent arm)
+-- ---------------------------------------------------------------------------
+-- No Clip is a persistent arm. The tick used to stop the session the moment a
+-- vehicle was detected, and the death/ped-gone branches did the same; in a
+-- menu where a self-feature seats, respawns or replaces the local ped, that
+-- turned every unrelated feature into a No Clip off-switch. Instead, the
+-- effect parks once (natives restored, motion zeroed) and the arm, its hooks
+-- and the menu row stay in place. resumeEffect re-asserts every write when the
+-- body is usable again. Only N.stop ends the session.
+local function parkEffect(reason)
+    if N.dormant then return end
+    N.dormant = true
+    N.dormantReason = reason
+    cleanupMotion()
+    N.stats.holds = N.stats.holds + 1
+    O.log("air noclip paused (%s)", tostring(reason))
+end
+
+local function resumeEffect(ped, now)
+    N.dormant = false
+    N.dormantReason = nil
+    motionStopped = false
+
+    -- A real state change happened while the effect was parked (vehicle seat,
+    -- respawn, model swap). The guard's actorLoop caches refresh inside 1 s,
+    -- so the hand-back repeats the arming discipline: ped/entity gravity and
+    -- collision off, ragdoll entry points closed, pose re-pended, and the
+    -- written speed capped by a fresh warmup for the first 1.2 s.
+    N.warmupUntil = now + WARMUP_MS
+    N.gravityOff = pcall(SetPedGravity, ped, false) and true or false
+    N.entityGravityOff = pcall(SetEntityHasGravity, ped, false) and true or false
+    local okRag = pcall(SetPedRagdollOnCollision, ped, false)
+    local okImpact = pcall(SetPedCanRagdollFromPlayerImpact, ped, false)
+    N.ragdollOff = (okRag or okImpact) and true or false
+    if N.mode == MODE_NOCLIP then
+        N.collisionOff = pcall(SetEntityCollision, ped, false, false) and true or false
+    else
+        N.collisionOff = false
+    end
+    N.poseApplied = false
+    N.poseUpper = false
+    N.posePending = poseWanted()
+    N.poseAt = now
+    N.aimReleaseAt = 0
+    N.aimSwitchAt = 0
+    N.animCheckAt = 0
+    N.gravityNext = 0
+    N.probeAt = 0
+    N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
+    N.lastTickAt = now
+    N.stats.resumes = N.stats.resumes + 1
+    O.log("air noclip resumed (%s)", N.mode)
+end
+
 -- Swap the No Clip layer. The full-body loop is a primary script task, so the
 -- on-foot task is gone while it runs and the engine cannot start the aim task.
 -- Clearing once returns the on-foot task; the upper-body secondary then layers
@@ -37647,6 +37704,8 @@ function N.arm(mode)
     N.reason = "arming"
     N.holdUntil = 0
     N.holdReason = nil
+    N.dormant = false
+    N.dormantReason = nil
     N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
     N.lastTickAt = now
     N.taskAt = now
@@ -37779,6 +37838,8 @@ function N.stop(reason)
     N.fallGateUntil = 0
     N.holdUntil = 0
     N.holdReason = nil
+    N.dormant = false
+    N.dormantReason = nil
     N.reason = resolvedReason
     N.taskStarted = false
     N.coverChecked = false
@@ -37888,8 +37949,6 @@ function N.tick(now)
     now = now or O.now()
 
     local c = clock()
-    N.untilAt = c + GATE_SECONDS
-    N.fallGateUntil = c + FALL_GRACE
 
     if N.holdUntil ~= 0 then
         if c > N.holdUntil then
@@ -37899,27 +37958,68 @@ function N.tick(now)
     end
 
     local ped = N.ped
-    if ped == 0 or not DoesEntityExist(ped) then
-        holdOrStop("ped gone")
-        return
-    end
+
+    -- No Clip keeps its arm through a ped replacement: a respawn, a revive, a
+    -- model swap or another self-feature can hand us a new local ped. Park the
+    -- old body if it is still valid, adopt the new handle, and re-assert once
+    -- the new body is usable. Naruto keeps its stop behaviour.
     local okLocal, localPed = pcall(PlayerPedId)
-    if okLocal and type(localPed) == "number" and localPed ~= ped then
-        holdOrStop("ped gone")
+    if okLocal and type(localPed) == "number" and localPed ~= 0 and localPed ~= ped then
+        if N.mode ~= MODE_NOCLIP then
+            holdOrStop("ped gone")
+            return
+        end
+        if not N.dormant then parkEffect("ped changed") end
+        N.ped = localPed
+        ped = localPed
+        N.coverChecked = false
+        N.recheckAt = 0
+        N.gravityNext = 0
+        N.probeAt = 0
+        N.lastTickAt = now
+    end
+
+    if ped == 0 or not DoesEntityExist(ped) then
+        if N.mode == MODE_NOCLIP then
+            parkEffect("ped gone")
+        else
+            holdOrStop("ped gone")
+        end
         return
     end
 
     local dead = (O.Ctx and O.Ctx.dead) or IsPedDeadOrDying(ped, true)
     if dead then
-        holdOrStop("dead")
+        if N.mode == MODE_NOCLIP then
+            parkEffect("dead")
+        else
+            holdOrStop("dead")
+        end
         return
     end
 
     local inVehicle = (O.Ctx and O.Ctx.inVehicle) or IsPedInAnyVehicle(ped, false)
     if inVehicle then
-        holdOrStop("vehicle")
+        if N.mode == MODE_NOCLIP then
+            parkEffect("vehicle")
+        else
+            holdOrStop("vehicle")
+        end
         return
     end
+
+    -- The body is usable again after a pause: hand it back and run the normal
+    -- tick. The pause kept the session, the hooks and the menu row.
+    if N.dormant then
+        resumeEffect(ped, now)
+    end
+
+    -- The read-cover gate is refreshed only while the effect is actually
+    -- running. A paused arm lets the native hooks pass through to the real
+    -- values instead of lying for a body the module is not driving; the first
+    -- tick after resume re-opens the gate before any write.
+    N.untilAt = c + GATE_SECONDS
+    N.fallGateUntil = c + FALL_GRACE
 
     -- A parachute that opens mid-session owns the physics and cancels the pose.
     -- Controls 22/36 are disabled below, so this is a repair path, not the
@@ -38333,6 +38433,9 @@ end
 -- every frame is the smallest write that keeps the pass-through true.
 O.every("airnoclip_gate", 0, function()
     if not N.active then return end
+    -- A paused arm has the ped seated, dead or replaced: the natives are
+    -- restored and the controls belong to the game.
+    if N.dormant then return end
     pcall(DisableControlAction, 0, CTL_UP, true)
     pcall(DisableControlAction, 0, CTL_DOWN, true)
     if N.mode == MODE_NOCLIP and N.ped ~= 0 and N.holdUntil == 0 then
@@ -50917,7 +51020,10 @@ local function installMovement()
 
     -- N's auto-stop paths (death, vehicle, parachute, budget, panic) clear the
     -- Naruto/No Clip rows and drop a No Clip-owned solo session. Arming one N
-    -- mode stops the other first; Spinbot has its own lifecycle.
+    -- mode stops the other first; Spinbot has its own lifecycle. No Clip is a
+    -- persistent arm: a vehicle seat, a respawn, a ped replacement or another
+    -- self-feature pauses the effect instead of flipping the row off, and the
+    -- effect re-asserts itself once the body is usable again.
     N.onChange = function(active)
         if active and SP.isActive() then SP.stop("air movement") end
         if not active then
@@ -51760,6 +51866,9 @@ local function installProtection()
         pedCrasher.value = A.flags.pedGuard
         seedAntiTeleport.value = type(Menu.SeedAntiTeleportActive) == "function"
             and Menu.SeedAntiTeleportActive() or false
+        if type(Menu.__vgdSyncExtraProtection) == "function" then
+            pcall(Menu.__vgdSyncExtraProtection)
+        end
     end
     Menu.__vgdSyncProtection = UI.syncProtection
 
@@ -58201,7 +58310,8 @@ local function installLumiaFeatures()
     X.antiBring = true
     X.antiAim = true
     X.antiPunch = true
-    X.fakeDead = false
+    X.fakeDead = true
+    X.fakeDeadAt = 0
     X.notifications = X.notifications ~= false
     X.screenStopped = Menu.__vgdScreenStopped or X.screenStopped or {}
     Menu.__vgdScreenStopped = X.screenStopped
@@ -58509,6 +58619,7 @@ local function installLumiaFeatures()
         X.antiAim = false
         X.antiPunch = false
         X.fakeDead = false
+        X.fakeDeadAt = 0
         X.forceMinimap = false
         X.fakeBanUntil = 0
         X.antiBringPos = nil
@@ -59232,6 +59343,45 @@ local function installLumiaFeatures()
         end
     end
 
+    local function LFFakeDeadThreat()
+        if type(Menu) == "table" and (Menu.Visible == true
+            or Menu.freecamEnabled == true or Menu.__vgdLfNoclip == true
+            or Menu.PlayerListSpectateEnabled == true
+            or Menu.__vgdTeleporting == true or Menu.Teleporting == true
+            or Menu.__vgdLfTeleporting == true
+            or Menu.__vgd_playerFreezeHold == true) then
+            return false
+        end
+        local ped = PlayerPedId()
+        if not LFIsPed(ped) or LFCurrentVehicle() ~= 0 then return false end
+        if type(GetActivePlayers) ~= "function" or type(GetPlayerPed) ~= "function"
+            or type(IsPlayerFreeAiming) ~= "function" then
+            return false
+        end
+        local pos = GetEntityCoords(ped)
+        local localPlayer = PlayerId()
+        local players = GetActivePlayers() or {}
+        for i = 1, #players do
+            local player = players[i]
+            if player ~= localPlayer then
+                local tped = GetPlayerPed(player)
+                if LFIsPed(tped) then
+                    local dead = false
+                    if type(IsPedDeadOrDying) == "function" then
+                        local ok, value = pcall(IsPedDeadOrDying, tped, true)
+                        dead = ok and value == true
+                    end
+                    if not dead
+                        and LF.Distance(pos, GetEntityCoords(tped)) <= 35.0 then
+                        local ok, aiming = pcall(IsPlayerFreeAiming, player)
+                        if ok and aiming then return true end
+                    end
+                end
+            end
+        end
+        return false
+    end
+
     function LF.ExtraInstallLoops()
         if X.loops then return end
         X.loops = true
@@ -59256,10 +59406,15 @@ local function installLumiaFeatures()
                 end
             end
             if X.fakeDead then
-                local ped = PlayerPedId()
-                if LFIsPed(ped) then
-                    pcall(SetPedToRagdoll, ped, 1000, 1000, 0,
-                        false, false, false)
+                local clock = GetGameTimer()
+                if clock - (X.fakeDeadAt or 0) >= 1000
+                    and LFFakeDeadThreat() then
+                    X.fakeDeadAt = clock
+                    local ped = PlayerPedId()
+                    if LFIsPed(ped) then
+                        pcall(SetPedToRagdoll, ped, 1000, 1000, 0,
+                            false, false, false)
+                    end
                 end
             end
             if X.antiAim then
@@ -61410,7 +61565,38 @@ local function installLumiaFeatures()
             LFNotify("Extra loops stopped", LF_COLORS.green)
         end))
 
-        local protectionTab = { name = "Protection", items = {} }
+        -- Protection rows live in the base Settings > Protection tab. The
+        -- Lumia page no longer owns a Protection tab; this block appends the
+        -- same rows to the base tab after installProtection() has built it.
+        local settingsCategory = nil
+        for _, candidate in ipairs(Menu.Categories or {}) do
+            if candidate.name == "Settings" then
+                settingsCategory = candidate
+                break
+            end
+        end
+        if not settingsCategory then
+            settingsCategory = addCategory({
+                name = "Settings", hasTabs = true, tabs = {},
+            })
+        end
+        local protectionTab = nil
+        if settingsCategory then
+            settingsCategory.tabs = settingsCategory.tabs or {}
+            for _, candidate in ipairs(settingsCategory.tabs) do
+                if candidate.name == "Protection" then
+                    protectionTab = candidate
+                    break
+                end
+            end
+            if not protectionTab then
+                protectionTab = { name = "Protection", items = {} }
+                settingsCategory.tabs[#settingsCategory.tabs + 1] = protectionTab
+            end
+        end
+        if not protectionTab then
+            protectionTab = { name = "Protection", items = {} }
+        end
         Add(protectionTab, Sep("Inbound"))
         LF.items.extraAntiBan = Add(protectionTab,
             Toggle("Anti-Ban", A.flags.firewall, function(value)
@@ -61426,8 +61612,9 @@ local function installLumiaFeatures()
                 return LF.ExtraSetBlockScreenshots(value)
             end))
         LF.items.extraFakeDead = Add(protectionTab,
-            Toggle("Fake Dead", false, function(value)
+            Toggle("Fake Dead", X.fakeDead, function(value)
                 X.fakeDead = value and true or false
+                X.fakeDeadAt = 0
                 if not value then
                     local ped = PlayerPedId()
                     if LFIsPed(ped) then pcall(ClearPedTasks, ped) end
@@ -61548,6 +61735,29 @@ local function installLumiaFeatures()
                 end
                 return X.antiVdmOn
             end))
+
+        Menu.__vgdSyncExtraProtection = function()
+            local function set(key, value)
+                local row = LF.items[key]
+                if type(row) == "table" then row.value = value == true end
+            end
+            set("extraAntiBan", A.flags.firewall)
+            set("extraAntiParticles", A.flags.antiParticles)
+            set("extraAntiCage", A.flags.antiCage)
+            set("extraAntiClone", A.flags.antiClone)
+            set("extraAntiObjects", A.flags.objectGuard)
+            set("extraAntiTeleport", A.flags.antiTeleport)
+            set("extraKnownEvents", A.flags.knownEvents)
+            set("extraAntiNew", type(CU) == "table"
+                and type(CU.isActive) == "function" and CU.isActive())
+            set("extraAntiComs", X.antiComs)
+            set("extraAntiAim", X.antiAim)
+            set("extraAntiFire", X.antiFire)
+            set("extraAntiPunch", X.antiPunch)
+            set("extraAntiVdm", X.antiVdmOn)
+            set("extraAntiBring", X.antiBring)
+            set("extraFakeDead", X.fakeDead)
+        end
 
         local managerTab = { name = "Managers", items = {} }
         Add(managerTab, Sep("State Bags"))
@@ -61884,7 +62094,8 @@ local function installLumiaFeatures()
             if type(page.tabs) == "table" then
                 for i = #page.tabs, 1, -1 do
                     local tab = page.tabs[i]
-                    if tab and tab.name == "Visual" then
+                    if tab and (tab.name == "Visual" or tab.name == "Weapon"
+                        or tab.name == "Bulk" or tab.name == "Protection") then
                         table.remove(page.tabs, i)
                     end
                 end
@@ -61895,8 +62106,8 @@ local function installLumiaFeatures()
         local category = {
             name = "Lumia",
             hasTabs = true,
-            tabs = { selfTab, vehicleTab, weaponTab, onlineTab, serverTab,
-                miscTab, bulkTab, protectionTab, managerTab, freecamTab },
+            tabs = { selfTab, vehicleTab, onlineTab, serverTab,
+                miscTab, managerTab, freecamTab },
         }
         LF.category = category
         addCategory(category)
