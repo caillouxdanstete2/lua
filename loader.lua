@@ -4144,7 +4144,8 @@ local VEHICLE_NATIVES = {
     "NetworkGetEntityIsNetworked", "NetworkRequestControlOfEntity", "AttachEntityToEntity",
     "DetachEntity", "AttachEntityToEntityPhysically", "GetOffsetFromEntityInWorldCoords",
     "SetEntityRotation", "FreezeEntityPosition", "TaskLeaveVehicle", "DeletePed",
-    "GetPedInVehicleSeat", "NetworkHasControlOfEntity"
+    "GetPedInVehicleSeat", "NetworkHasControlOfEntity", "GetEntityModel",
+    "GetVehicleModelNumberOfSeats", "IsPedInVehicle", "SetEntityVelocity"
 }
 
 local function WrapWithVehicleHooks(code)
@@ -17863,152 +17864,212 @@ end
 
 Menu.TPLocation = "Ocean"
 
+-- TP to: send the selected player's vehicle to the destination and put the
+-- operator back exactly where he was.
+--
+-- The primitive is the only ownership path this runtime accepts: the server
+-- filters REQUEST_CONTROL_EVENT, so a raw NetworkRequestControlOfEntity on a
+-- driven vehicle is dropped. A free passenger seat entry is the path a normal
+-- player takes; the server migrates ownership, and the position write lands
+-- while this client still owns the vehicle after the exit.
+--
+-- Constraints behind the sequence:
+--   * the driver seat is never used: entering a seat without an enter task is
+--     what the hijack sensor watches (CEventNetworkPlayerEnteredVehicle,
+--     GetSeatPedIsTryingToEnter == -3), and its second branch fires when this
+--     ped becomes the driver of a vehicle that had another driver under one
+--     second earlier. Passenger-only, with the driver seat required to be
+--     occupied, keeps both branches quiet;
+--   * restore before the vehicle moves: on foot the exit is TaskLeaveVehicle
+--     flag 16 (warp out, no exit animation) followed by exact coords, heading
+--     and a zeroed velocity, re-asserted one frame later; in a vehicle it is
+--     one SetPedIntoVehicle back into the recorded seat, so the operator does
+--     not appear next to the target at all;
+--   * ownership is polled for 2-8 frames, no request spam, no blind sleeps.
+--     A passenger state is not a valid sample for the local teleport meter
+--     (it only checks on foot or driving at <3 m/s), and that meter samples at
+--     1 Hz, so the seated window cannot contribute a position delta;
+--   * fail closed: if the exit is not confirmed or the operator cannot be put
+--     back at the snapshot, the vehicle is not moved and the row says so.
+--
+-- The compiled body is cached after the first use: the hook preamble and the
+-- sequence are paid once, not on every click. A timed double click cannot
+-- interleave two runs. The whole sequence is ~30-150 ms depending on frame
+-- rate.
+--
+-- Residual risk: the seat entry, the exit and the ownership handoff are
+-- visible to the server, and the vehicle position write is replicated. The
+-- destination is only reported after the local readback holds; a refusal is
+-- named instead of toasted as success.
+local TP_TO_REV = "r159-tp-to-passenger-instant-return"
+
 function Menu.ActionTPTo()
     if not Menu.SelectedPlayer then return end
-    
-    local targetServerId = Menu.SelectedPlayer
-    local tpLocation = Menu.TPLocation or "Ocean"
-    
-    if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        local code = string.format([[
-local targetServerId = %d
-local tpLocation = "%s"
+    if type(Susano) ~= "table" or type(Susano.InjectResource) ~= "function" then return end
 
-local targetPlayerId = nil
-for _, player in ipairs(GetActivePlayers()) do
-    if GetPlayerServerId(player) == targetServerId then
-        targetPlayerId = player
-        break
-    end
-end
+    local targetServerId = tonumber(Menu.SelectedPlayer)
+    if not targetServerId or targetServerId <= 0 then return end
 
-if not targetPlayerId then
-    return
-end
+    local now = GetGameTimer()
+    if Menu.__vgdTPToBusy and now - Menu.__vgdTPToBusy < 3000 then return end
 
-local targetPed = GetPlayerPed(targetPlayerId)
-if not DoesEntityExist(targetPed) then
-    return
-end
+    if Menu.__vgdTPToRev ~= TP_TO_REV or type(Menu.__vgdTPToBody) ~= "function" then
+        local ld = load or rawget(_G, "load")
+        if type(ld) ~= "function" then return end
+        local chunk = ld(WrapWithVehicleHooks([[
+return function(targetServerId, tpLocation)
+    local destinations = {
+        ["Ocean"] = { x = -3000.0, y = -3000.0, z = 0.0, label = "Ocean" },
+        ["Maze Bank"] = { x = -75.0, y = -818.0, z = 326.0, label = "Maze Bank" },
+        ["Sandy Shores"] = { x = 1960.0, y = 3740.0, z = 32.0, label = "Sandy Shores" },
+    }
+    local dest = destinations[tpLocation] or destinations["Ocean"]
 
-if not IsPedInAnyVehicle(targetPed, false) then
-    return
-end
-
-local targetVehicle = GetVehiclePedIsIn(targetPed, false)
-if not DoesEntityExist(targetVehicle) then
-    return
-end
-
-local locations = {
-    ["Ocean"] = {coords = vector3(-3000.0, -3000.0, 0.0), name = "Ocean"},
-    ["Maze Bank"] = {coords = vector3(-75.0, -818.0, 326.0), name = "Maze Bank"},
-    ["Sandy Shores"] = {coords = vector3(1960.0, 3740.0, 32.0), name = "Sandy Shores"}
-}
-
-local destCoords = locations[tpLocation].coords
-local destName = locations[tpLocation].name
-
-local playerPed = PlayerPedId()
-local savedCoords = GetEntityCoords(playerPed)
-local savedHeading = GetEntityHeading(playerPed)
-
-local function RequestControl(entity, timeoutMs)
-    if not entity or not DoesEntityExist(entity) then return false end
-    local start = GetGameTimer()
-    NetworkRequestControlOfEntity(entity)
-    while not NetworkHasControlOfEntity(entity) do
-        Wait(0)
-        if GetGameTimer() - start > (timeoutMs or 500) then
-            return false
+    local targetPlayer = nil
+    for _, player in ipairs(GetActivePlayers()) do
+        if GetPlayerServerId(player) == targetServerId then
+            targetPlayer = player
+            break
         end
-        NetworkRequestControlOfEntity(entity)
     end
-    return true
-end
+    if not targetPlayer then return "Target not found" end
 
-local function tryEnterSeat(seatIndex)
-    SetPedIntoVehicle(playerPed, targetVehicle, seatIndex)
-    Wait(0)
-    return IsPedInVehicle(playerPed, targetVehicle, false) and GetPedInVehicleSeat(targetVehicle, seatIndex) == playerPed
-end
-
-local function getFirstFreeSeat(v)
-    local numSeats = GetVehicleModelNumberOfSeats(GetEntityModel(v))
-    if not numSeats or numSeats <= 0 then return -1 end
-    for seat = 0, (numSeats - 2) do
-        if IsVehicleSeatFree(v, seat) then return seat end
+    local targetPed = GetPlayerPed(targetPlayer)
+    if not DoesEntityExist(targetPed) or not IsPedInAnyVehicle(targetPed, false) then
+        return "Target must be in a vehicle"
     end
-    return -1
-end
 
-ClearPedTasks(playerPed)
-SetVehicleDoorsLocked(targetVehicle, 1)
-SetVehicleDoorsLockedForAllPlayers(targetVehicle, false)
+    local targetVehicle = GetVehiclePedIsIn(targetPed, false)
+    if not DoesEntityExist(targetVehicle) then return "Target vehicle unavailable" end
+    if GetPedInVehicleSeat(targetVehicle, -1) == 0 then
+        return "Target vehicle has no driver"
+    end
 
-if IsVehicleSeatFree(targetVehicle, -1) and tryEnterSeat(-1) then
-    TaskLeaveVehicle(playerPed, targetVehicle, 0)
-    Wait(500)
-    
-    SetEntityCoordsNoOffset(targetVehicle, destCoords.x, destCoords.y, destCoords.z, false, false, false)
-    
-    Wait(100)
-    SetEntityCoordsNoOffset(playerPed, savedCoords.x, savedCoords.y, savedCoords.z, false, false, false)
-    SetEntityHeading(playerPed, savedHeading)
-    
-    return
-end
+    local playerPed = PlayerPedId()
+    local savedCoords = GetEntityCoords(playerPed)
+    local savedHeading = GetEntityHeading(playerPed)
 
-if GetPedInVehicleSeat(targetVehicle, -1) == playerPed then
-    TaskLeaveVehicle(playerPed, targetVehicle, 0)
-    Wait(500)
-    
-    SetEntityCoordsNoOffset(targetVehicle, destCoords.x, destCoords.y, destCoords.z, false, false, false)
-    
-    Wait(100)
-    SetEntityCoordsNoOffset(playerPed, savedCoords.x, savedCoords.y, savedCoords.z, false, false, false)
-    SetEntityHeading(playerPed, savedHeading)
-    
-    return
-end
+    local ownVehicle = GetVehiclePedIsIn(playerPed, false)
+    local ownSeat = nil
+    if ownVehicle and ownVehicle ~= 0 and DoesEntityExist(ownVehicle) then
+        if ownVehicle == targetVehicle then return "You are in the target vehicle" end
+        if GetPedInVehicleSeat(ownVehicle, -1) == playerPed then
+            ownSeat = -1
+        else
+            local ownSeats = GetVehicleModelNumberOfSeats(GetEntityModel(ownVehicle))
+            if type(ownSeats) ~= "number" or ownSeats < 1 then ownSeats = 4 end
+            for seat = 0, ownSeats - 2 do
+                if GetPedInVehicleSeat(ownVehicle, seat) == playerPed then
+                    ownSeat = seat
+                    break
+                end
+            end
+        end
+        if not ownSeat then ownVehicle = 0 end
+    else
+        ownVehicle = 0
+    end
 
-local fallbackSeat = getFirstFreeSeat(targetVehicle)
-if fallbackSeat ~= -1 and tryEnterSeat(fallbackSeat) then
-    local drv = GetPedInVehicleSeat(targetVehicle, -1)
-    if drv ~= 0 and drv ~= playerPed and DoesEntityExist(drv) then
-        RequestControl(drv, 750)
-        ClearPedTasksImmediately(drv)
-        SetEntityAsMissionEntity(drv, true, true)
-        SetEntityCoords(drv, 0.0, 0.0, -100.0, false, false, false, false)
-        Wait(50)
-        DeleteEntity(drv)
-        
-        for i=1,80 do
-            local occ = GetPedInVehicleSeat(targetVehicle, -1)
-            if occ == 0 or (occ ~= 0 and not DoesEntityExist(occ)) then break end
+    local freeSeat = nil
+    local targetSeats = GetVehicleModelNumberOfSeats(GetEntityModel(targetVehicle))
+    if type(targetSeats) ~= "number" or targetSeats < 1 then targetSeats = 2 end
+    for seat = 0, targetSeats - 2 do
+        if IsVehicleSeatFree(targetVehicle, seat) then
+            freeSeat = seat
+            break
+        end
+    end
+    if not freeSeat then return "No free seat in target vehicle" end
+
+    local function putOnFoot()
+        TaskLeaveVehicle(playerPed, targetVehicle, 16)
+        Wait(0)
+        for _ = 1, 5 do
+            if not IsPedInVehicle(playerPed, targetVehicle, false) then break end
             Wait(0)
         end
+        if IsPedInVehicle(playerPed, targetVehicle, false) then return false end
+        SetEntityCoordsNoOffset(playerPed, savedCoords.x, savedCoords.y, savedCoords.z, false, false, false)
+        SetEntityHeading(playerPed, savedHeading)
+        SetEntityVelocity(playerPed, 0.0, 0.0, 0.0)
+        return true
     end
-    
-    for attempt = 1, 30 do
-        if IsVehicleSeatFree(targetVehicle, -1) and tryEnterSeat(-1) then
-            TaskLeaveVehicle(playerPed, targetVehicle, 0)
-            Wait(500)
-            
-            SetEntityCoordsNoOffset(targetVehicle, destCoords.x, destCoords.y, destCoords.z, false, false, false)
-            
-            Wait(100)
+
+    local function restoreOperator()
+        if ownVehicle ~= 0 then
+            SetPedIntoVehicle(playerPed, ownVehicle, ownSeat)
+            Wait(0)
+            if GetVehiclePedIsIn(playerPed, false) == ownVehicle then return true end
+            ownVehicle = 0
+        end
+        return putOnFoot()
+    end
+
+    SetPedIntoVehicle(playerPed, targetVehicle, freeSeat)
+    Wait(0)
+    if not IsPedInVehicle(playerPed, targetVehicle, false) then
+        restoreOperator()
+        return "Could not enter target vehicle"
+    end
+
+    local frames = 0
+    while frames < 8 do
+        if frames >= 2 and NetworkHasControlOfEntity(targetVehicle) == true then break end
+        Wait(0)
+        frames = frames + 1
+    end
+
+    if not restoreOperator() then return "Restore failed" end
+    Wait(0)
+
+    if ownVehicle == 0 then
+        local here = GetEntityCoords(playerPed)
+        local dx = here.x - savedCoords.x
+        local dy = here.y - savedCoords.y
+        local dz = here.z - savedCoords.z
+        if dx * dx + dy * dy + dz * dz > 4.0 then
             SetEntityCoordsNoOffset(playerPed, savedCoords.x, savedCoords.y, savedCoords.z, false, false, false)
             SetEntityHeading(playerPed, savedHeading)
-            
-            return
+            SetEntityVelocity(playerPed, 0.0, 0.0, 0.0)
+            Wait(0)
+            here = GetEntityCoords(playerPed)
+            dx = here.x - savedCoords.x
+            dy = here.y - savedCoords.y
+            dz = here.z - savedCoords.z
+            if dx * dx + dy * dy + dz * dz > 4.0 then return "Restore failed" end
         end
-        Wait(0)
     end
+
+    if not DoesEntityExist(targetVehicle) then return "Target vehicle unavailable" end
+
+    SetEntityCoordsNoOffset(targetVehicle, dest.x, dest.y, dest.z, false, false, false)
+    SetEntityVelocity(targetVehicle, 0.0, 0.0, -20.0)
+
+    Wait(0)
+    if DoesEntityExist(targetVehicle) then
+        local pos = GetEntityCoords(targetVehicle)
+        local dx = pos.x - dest.x
+        local dy = pos.y - dest.y
+        local dz = pos.z - dest.z
+        if dx * dx + dy * dy + dz * dz > 400.0 then return "Vehicle resync refused" end
+    end
+    return "Vehicle sent to " .. dest.label
 end
-        ]], targetServerId, tpLocation)
-        
-        RunInSandbox(WrapWithVehicleHooks(code))
+]]))
+        if not chunk then return end
+        local compiled, body = pcall(chunk)
+        if not compiled or type(body) ~= "function" then return end
+        Menu.__vgdTPToBody = body
+        Menu.__vgdTPToRev = TP_TO_REV
+    end
+
+    Menu.__vgdTPToBusy = now
+    local ok, message = pcall(Menu.__vgdTPToBody, targetServerId, Menu.TPLocation or "Ocean")
+    Menu.__vgdTPToBusy = nil
+    if not ok then
+        Menu.VgdNotify("Action failed")
+    elseif type(message) == "string" and message ~= "" then
+        Menu.VgdNotify(message)
     end
 end
 
@@ -37059,6 +37120,15 @@ local N = (function(O,B)
 --   native  A scoped Susano.HookNative for each read that is still false. The
 --           callback makes no native call: cached fields plus os.clock only.
 --
+-- Lifecycle: the arm is persistent. A vehicle seat (including the get-in
+-- animation), a death/respawn, a model swap or a temporarily invalid handle
+-- pauses the effect instead of stopping it: the menu row and the hook layer
+-- stay, the body is handed back untouched (physics flags restored, task tree
+-- left to the game), and the effect re-asserts after the body has been live,
+-- on foot and ragdoll-free for one settle second. Physical state reads use the
+-- live natives first; the guard's O.Ctx cache is only a fallback, because a
+-- stale true must never park a healthy body.
+--
 -- There is no resource injection in this module. WaveShield v15.1 routine_16
 -- deep-compares WaveShield.Lua and WaveShield.Native and reports "Protected
 -- namespace replaced" when an alias is swapped, so a Stage B alias graft is a
@@ -37173,6 +37243,10 @@ local COVER_DELAY_MS = 300
 local COVER_RECHECK_MS = 2500
 local GATE_SECONDS = 1.5
 local FALL_GRACE = 1.2
+-- After a pause the body is handed back to the game. The effect resumes only
+-- once the body has stayed live, on foot and ragdoll-free for this settle, so
+-- a seat hand-back, a respawn or a model swap finishes before the first write.
+local RESUME_SETTLE_MS = 1000
 local WARMUP_MS = 1200
 local WARMUP_SPEED = 13.5
 local POSE_LOAD_MS = 1200
@@ -37314,6 +37388,7 @@ N.holdUntil = 0
 N.holdReason = nil
 N.dormant = false
 N.dormantReason = nil
+N.readyAt = 0
 N.warmupUntil = 0
 N.taskAt = 0
 N.taskStarted = false
@@ -37594,11 +37669,44 @@ end
 -- effect parks once (natives restored, motion zeroed) and the arm, its hooks
 -- and the menu row stay in place. resumeEffect re-asserts every write when the
 -- body is usable again. Only N.stop ends the session.
+-- A pause hands the body back exactly as the game expects to find it: motion
+-- stops, the physics flags the arm disabled are restored, and the task tree is
+-- left alone. Clearing the ped task on a seat, death or respawn transition
+-- fights the game's own state machine and is what snapped the effect when a
+-- feature handed the ped back. The settle gate in N.tick delays the hand-back.
 local function parkEffect(reason)
     if N.dormant then return end
     N.dormant = true
     N.dormantReason = reason
-    cleanupMotion()
+
+    local ped = N.ped
+    if ped ~= 0 and DoesEntityExist(ped) then
+        pcall(SetEntityVelocity, ped, 0.0, 0.0, 0.0)
+        pcall(SetPedMoveRateOverride, ped, 1.0)
+        if N.gravityOff then pcall(SetPedGravity, ped, true) end
+        if N.entityGravityOff then pcall(SetEntityHasGravity, ped, true) end
+        if N.ragdollOff then
+            pcall(SetPedCanRagdoll, ped, true)
+            pcall(SetPedCanRagdollFromPlayerImpact, ped, true)
+            pcall(SetPedRagdollOnCollision, ped, true)
+        end
+        if N.collisionOff then pcall(SetEntityCollision, ped, true, true) end
+    end
+
+    N.gravityOff = false
+    N.entityGravityOff = false
+    N.ragdollOff = false
+    N.collisionOff = false
+    N.posePending = false
+    N.poseApplied = false
+    N.poseUpper = false
+    N.aimReleaseAt = 0
+    N.aimSwitchAt = 0
+    N.animCheckAt = 0
+    N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
+    motionStopped = true
+    N.readyAt = 0
+    clearSpeedCover()
     N.stats.holds = N.stats.holds + 1
     O.log("air noclip paused (%s)", tostring(reason))
 end
@@ -37606,6 +37714,7 @@ end
 local function resumeEffect(ped, now)
     N.dormant = false
     N.dormantReason = nil
+    N.readyAt = 0
     motionStopped = false
 
     -- A real state change happened while the effect was parked (vehicle seat,
@@ -37706,6 +37815,7 @@ function N.arm(mode)
     N.holdReason = nil
     N.dormant = false
     N.dormantReason = nil
+    N.readyAt = 0
     N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
     N.lastTickAt = now
     N.taskAt = now
@@ -37840,6 +37950,7 @@ function N.stop(reason)
     N.holdReason = nil
     N.dormant = false
     N.dormantReason = nil
+    N.readyAt = 0
     N.reason = resolvedReason
     N.taskStarted = false
     N.coverChecked = false
@@ -37977,10 +38088,12 @@ function N.tick(now)
         N.gravityNext = 0
         N.probeAt = 0
         N.lastTickAt = now
+        N.readyAt = 0
     end
 
     if ped == 0 or not DoesEntityExist(ped) then
         if N.mode == MODE_NOCLIP then
+            N.readyAt = 0
             parkEffect("ped gone")
         else
             holdOrStop("ped gone")
@@ -37988,9 +38101,22 @@ function N.tick(now)
         return
     end
 
-    local dead = (O.Ctx and O.Ctx.dead) or IsPedDeadOrDying(ped, true)
+    -- Resolve the body state from the live natives first. O.Ctx is the guard's
+    -- one-second cache: a stale dead or vehicle flag parks a healthy body —
+    -- gravity and collision back on, motion cut mid-air — which is the freeze
+    -- the operator saw. The cache is only a fallback when the read itself
+    -- fails. atGetIn folds the vehicle entry transition into the same pause:
+    -- a skyfall task written during the entry animation wedges the ped.
+    local dead = false
+    local okDead, deadNow = pcall(IsPedDeadOrDying, ped, true)
+    if okDead then
+        dead = deadNow == true
+    else
+        dead = (O.Ctx and O.Ctx.dead) == true
+    end
     if dead then
         if N.mode == MODE_NOCLIP then
+            N.readyAt = 0
             parkEffect("dead")
         else
             holdOrStop("dead")
@@ -37998,9 +38124,16 @@ function N.tick(now)
         return
     end
 
-    local inVehicle = (O.Ctx and O.Ctx.inVehicle) or IsPedInAnyVehicle(ped, false)
+    local inVehicle = false
+    local okVeh, vehNow = pcall(IsPedInAnyVehicle, ped, true)
+    if okVeh then
+        inVehicle = vehNow == true
+    else
+        inVehicle = (O.Ctx and O.Ctx.inVehicle) == true
+    end
     if inVehicle then
         if N.mode == MODE_NOCLIP then
+            N.readyAt = 0
             parkEffect("vehicle")
         else
             holdOrStop("vehicle")
@@ -38008,10 +38141,26 @@ function N.tick(now)
         return
     end
 
-    -- The body is usable again after a pause: hand it back and run the normal
-    -- tick. The pause kept the session, the hooks and the menu row.
+    -- Resume gate. A paused session hands the body back to the game; it only
+    -- takes it again after the body has been live, on foot and ragdoll-free for
+    -- a full settle. A ragdoll restarts the settle. This keeps a respawn, a
+    -- model swap or a seat hand-back from snapping mid-transition, which is
+    -- what the server corrected as a rollback.
     if N.dormant then
+        local ragdoll = false
+        local okRag, ragNow = pcall(IsPedRagdoll, ped)
+        if okRag then ragdoll = ragNow == true end
+        if ragdoll then
+            N.readyAt = 0
+            return
+        end
+        if N.readyAt == 0 then
+            N.readyAt = now + RESUME_SETTLE_MS
+            return
+        end
+        if now < N.readyAt then return end
         resumeEffect(ped, now)
+        N.readyAt = 0
     end
 
     -- The read-cover gate is refreshed only while the effect is actually
@@ -40323,24 +40472,48 @@ local FA = (function(O,S,B)
 --   resource, and refuses to render undeclared on a strict target.
 --
 -- Actions
---   Thirty-three actions from the South freecam. Damage actions use
+--   Thirty-six actions from the South freecam. Damage actions use
 --   Susano.SendNetworkDamage or RequestRagdoll first, so no projectile and no
 --   entity are created. Rocket and throw actions use the game's projectile
 --   path because the visible effect is the feature; the explosion rate limit
 --   on a commercial guard is a named residual. Spawn actions create local
 --   mission vehicles/props, never a networked entity.
 --
+--   Vehicle actions never request control. A bare request-control event is
+--   refused on this build, so every vehicle effect takes either the seated
+--   path (the local body fills a free driver seat, which makes this client the
+--   simulation owner, and every direct write is real) or the event path
+--   (no-damage blast, network explosion, tyre burst, ragdoll request). No
+--   row waits on NetworkHasControlOfEntity. An occupied Delete wreck the car
+--   through the vehicle-attached network explosion; an occupied Steal leaves a
+--   local-only mission copy at the anchor, deleted on stop.
+--
 -- Cleanup
---   Stop order is fixed: abort jobs, unlock and unhook, destroy any script
---   camera, release the on-foot body and chassis holds, clear listeners and
---   tow, clear focus. Each hold is only released if this module set it.
+--   Stop order is fixed: abort jobs, return the borrowed Crush selection,
+--   release the tow, end the seat session, delete local copies, clear
+--   listeners, unlock and unhook, destroy any script camera, release the
+--   on-foot body and chassis holds, clear focus. Each hold is only released if
+--   this module set it.
 --
 -- Residual risk
 --   * Server authority over distance, vehicle ownership and damage is not
---     bypassed by a client camera. Carjack, tow and vehicle teleports can be
---     rejected or resynced by the server.
---   * Explosion-heavy actions can trip an explosion-rate sensor.
---   * Spawn actions add networked entities and are visible to nearby clients.
+--     bypassed by a client camera. A towed or brought car can be resynced away
+--     by the server.
+--   * A car driven by another player is only reachable through event
+--     primitives (no-damage blast, network explosion, tyre burst, ragdoll
+--     request). Direct writes are reserved for cars whose driver seat this
+--     client occupies.
+--   * The launch and push bursts are the same inaudible, invisible, noDamage
+--     tag the base Launch Player row sends (damageScale 5, f210 == 0, types 4
+--     and 5). A custom explosion logger still sees them; this module never
+--     sends the raw damaging type-7 blast that WaveShield's recipe cancels.
+--   * Occupied Delete is a silent network explosion: the wreck stays until the
+--     server's own cleanup removes it.
+--   * Occupied Steal spawns a local-only mission copy at the anchor: no
+--     network id, deleted on stop or after the TTL. A client-side entity-pool
+--     scanner can still see it while it lives.
+--   * Spawn rows create local mission vehicles/props, never a networked
+--     entity; nearby clients do not see them.
 --   * An unmodelled camera reader on a guard absent from the corpus can still
 --     sample the native path.
 -- ============================================================================
@@ -40388,7 +40561,13 @@ C.LISTEN_MIN    = 10.0
 C.LISTEN_MAX    = 500.0
 C.DECLARE_MS    = 250
 C.HOLD_MS       = 1000
-C.CONTROL_MS    = 1200
+C.SEAT_MS       = 360
+C.SEAT_POLL_MS  = 25
+C.BLAST_SCALE   = 5.0
+C.BLAST_TYPE    = 4
+C.BLASTS        = 6
+C.BLAST_GAP_MS  = 25
+C.LOCAL_TTL_MS  = 60000
 C.PICK_RADIUS   = 0.06
 C.PICK_RANGE    = 450.0
 C.NEAR_RANGE    = 7.0
@@ -40542,6 +40721,15 @@ FA.blockControls = true
 FA.actionsDisabled = false
 FA.tow = 0
 FA.towReq = 0
+FA.seatVeh = 0
+FA.dance = nil
+FA.holdSuppressUntil = 0
+FA.recallAt = 0
+FA.locals = {}
+FA.nextLocalSweep = 0
+FA.crushSid = nil
+FA.crushPrev = nil
+FA.crushPrevSet = false
 FA.alphaPed = 0
 FA.alphaOwn = false
 FA.alphaAt = 0
@@ -40853,6 +41041,26 @@ H.holdVehicle = function(veh, now)
 end
 
 H.maintainBody = function(now, ped)
+    -- The seated action owns the body; freezing here would anchor the chassis
+    -- the action is driving. The Crush window is the same: the base sandbox
+    -- seats the body in the cars it drops, so the hold stands down and the
+    -- recall pass pulls the body back when the window closes. While the body is
+    -- still being re-seated, the suppress window rolls forward with the recall
+    -- so the hold never freezes a car the sandbox is handling.
+    if FA.seatVeh ~= 0 then return end
+    if FA.recallAt > 0 and now >= FA.recallAt then
+        local moved = H.recallBody(ped)
+        FA.recallAt = moved and (now + 750) or 0
+        if moved then FA.holdSuppressUntil = now + 750 end
+        H.releaseHeldPed()
+        H.releaseHeldVehicle()
+        return
+    end
+    if now < (FA.holdSuppressUntil or 0) then
+        H.releaseHeldPed()
+        H.releaseHeldVehicle()
+        return
+    end
     local veh = 0
     if type(GetVehiclePedIsIn) == "function" then
         local ok, value = pcall(GetVehiclePedIsIn, ped, false)
@@ -42012,23 +42220,368 @@ end
 -- ---------------------------------------------------------------------------
 -- ACTION HELPERS
 -- ---------------------------------------------------------------------------
-H.controlLoop = function(veh, timeout, gen)
-    if type(NetworkHasControlOfEntity) ~= "function" then return true end
-    if type(NetworkRequestControlOfEntity) ~= "function" then return true end
-    local start = GetGameTimer()
-    local function controlled()
-        local ok, result = pcall(NetworkHasControlOfEntity, veh)
-        return ok and (result == true or result == 1)
+-- ---------------------------------------------------------------------------
+-- OWNERSHIP
+-- ---------------------------------------------------------------------------
+-- A client can only write to a networked vehicle it simulates. The server
+-- refuses a bare request-control event on this build (WaveShield V4 ships
+-- sv_filterRequestControl=4), so the old NetworkRequestControlOfEntity wait
+-- loops always expired in "No vehicle control".
+--
+-- The accepted lever is the driver seat: the local body warps into an empty
+-- driver seat, the client becomes the simulation owner and every direct write
+-- is real. H.endDance puts the body back. When the driver seat is occupied -
+-- the victim's own car - ownership cannot be acquired from this side; those
+-- actions run their event branch instead (blast, explosion, burst wheels,
+-- ragdoll), which are paths the server already accepts.
+
+H.hasControl = function(entity)
+    if not entity or entity == 0 then return false end
+    if type(NetworkHasControlOfEntity) ~= "function" then return false end
+    local ok, value = pcall(NetworkHasControlOfEntity, entity)
+    return ok and (value == true or value == 1)
+end
+
+H.freeDriverSeat = function(veh)
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
+    if type(IsVehicleSeatFree) == "function" then
+        local ok, free = pcall(IsVehicleSeatFree, veh, -1)
+        if ok then return free == true or free == 1 end
     end
-    pcall(NetworkRequestControlOfEntity, veh)
-    while not controlled() do
-        if not H.alive(gen) or GetGameTimer() - start > (timeout or C.CONTROL_MS) then
-            return false
+    if type(GetPedInVehicleSeat) == "function" then
+        local ok, ped = pcall(GetPedInVehicleSeat, veh, -1)
+        if ok then return ped == 0 end
+    end
+    return false
+end
+
+H.seatedAsDriver = function(veh, ped)
+    if type(GetPedInVehicleSeat) ~= "function" then return H.hasControl(veh) end
+    local ok, value = pcall(GetPedInVehicleSeat, veh, -1)
+    return ok and value == ped
+end
+
+H.beginDance = function(veh, gen)
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
+    if FA.seatVeh == veh then return true end
+    if FA.seatVeh ~= 0 then H.endDance() end
+    if not H.freeDriverSeat(veh) then return false end
+
+    local ped = PlayerPedId()
+    if not ped or ped == 0 or not DoesEntityExist(ped) then return false end
+
+    if not FA.dance then
+        FA.dance = {
+            x = FA.bodyX, y = FA.bodyY, z = FA.bodyZ,
+            heading = FA.bodyHeading,
+            veh = FA.bodyVeh, seat = FA.bodySeat,
+        }
+    end
+
+    -- The seat entry from a held body is a teleport from the guard's point of
+    -- view; declare it exactly the way the body teleport does. The seat itself
+    -- is what makes this client the simulation owner, so the direct writes that
+    -- follow are real and replicate.
+    H.declareTeleport()
+    pcall(SetEntityAsMissionEntity, veh, true, true)
+    pcall(SetPedIntoVehicle, ped, veh, -1)
+
+    local start = GetGameTimer()
+    while GetGameTimer() - start < C.SEAT_MS do
+        if not H.alive(gen) then break end
+        if H.seatedAsDriver(veh, ped) or H.hasControl(veh) then break end
+        H.wait(C.SEAT_POLL_MS)
+    end
+
+    if not H.seatedAsDriver(veh, ped) then
+        H.endDance()
+        return false
+    end
+
+    FA.seatVeh = veh
+    return true
+end
+
+H.endDance = function()
+    local veh = FA.seatVeh
+    local snap = FA.dance
+    FA.seatVeh = 0
+    FA.dance = nil
+    if not snap then return end
+
+    local ped = PlayerPedId()
+    if not ped or ped == 0 or not DoesEntityExist(ped) then return end
+
+    local carCoords = nil
+    if veh and veh ~= 0 and DoesEntityExist(veh) then
+        local ok, value = pcall(GetEntityCoords, veh)
+        if ok and value and type(value.x) == "number" then carCoords = value end
+    end
+
+    pcall(ClearPedTasksImmediately, ped)
+    pcall(SetEntityCoordsNoOffset, ped, snap.x, snap.y, snap.z,
+        false, false, false)
+    pcall(SetEntityVelocity, ped, 0.0, 0.0, 0.0)
+    pcall(SetEntityHeading, ped, snap.heading or 0.0)
+
+    -- Teleporting a seated ped unseats it; the chassis is then put back where
+    -- the action left it so nothing drifts while the body hold resumes.
+    if carCoords and DoesEntityExist(veh) then
+        pcall(SetEntityCoordsNoOffset, veh, carCoords.x, carCoords.y,
+            carCoords.z, false, false, false)
+    end
+
+    FA.bodyX, FA.bodyY, FA.bodyZ = snap.x, snap.y, snap.z
+    FA.bodyHeading = snap.heading or 0.0
+    FA.bodyVeh = snap.veh or 0
+    FA.bodySeat = snap.seat or -2
+
+    if FA.bodyVeh ~= 0 and DoesEntityExist(FA.bodyVeh)
+        and type(FA.bodySeat) == "number" and FA.bodySeat >= -1 then
+        pcall(SetPedIntoVehicle, ped, FA.bodyVeh, FA.bodySeat)
+    end
+end
+
+-- Pulls the body back to its baseline: the seat it was in at arm, or the
+-- anchor point if it was on foot. Used after a base sandbox seats the body in
+-- the cars it handles (Crush). Returns true when the body was moved so the
+-- caller can keep checking while the sandbox is still running.
+H.recallBody = function(ped)
+    local veh = 0
+    if type(GetVehiclePedIsIn) == "function" then
+        local ok, value = pcall(GetVehiclePedIsIn, ped, false)
+        if ok and type(value) == "number" then veh = value end
+    end
+    if veh == 0 then return false end
+    if FA.bodyVeh ~= 0 and veh == FA.bodyVeh then return false end
+    pcall(ClearPedTasksImmediately, ped)
+    if FA.bodyVeh ~= 0 and DoesEntityExist(FA.bodyVeh)
+        and type(FA.bodySeat) == "number" and FA.bodySeat >= -1 then
+        local reseatOk = pcall(SetPedIntoVehicle, ped, FA.bodyVeh, FA.bodySeat)
+        if reseatOk and type(GetPedInVehicleSeat) == "function" then
+            local ok, value = pcall(GetPedInVehicleSeat, FA.bodyVeh, FA.bodySeat)
+            reseatOk = ok and value == ped
         end
-        H.wait(0)
-        pcall(NetworkRequestControlOfEntity, veh)
+        if reseatOk then return true end
+    end
+    pcall(SetEntityCoordsNoOffset, ped, FA.bodyX, FA.bodyY, FA.bodyZ,
+        false, false, false)
+    pcall(SetEntityVelocity, ped, 0.0, 0.0, 0.0)
+    FA.bodyVeh = 0
+    FA.bodySeat = -2
+    H.holdBody(ped, O.now())
+    return true
+end
+
+-- Launch Player borrows the menu selection for the exact Crush pipeline. The
+-- borrow is returned on stop, but only while the selection is still the id the
+-- freecam set; an operator who picked another target in the meantime keeps it.
+H.restoreCrushTarget = function()
+    local sid = FA.crushSid
+    if sid == nil then return end
+    FA.crushSid = nil
+    local borrowed = FA.crushPrevSet
+    local prev = FA.crushPrev
+    FA.crushPrevSet = false
+    FA.crushPrev = nil
+    if not borrowed or type(Menu) ~= "table" then return end
+    if tonumber(Menu.SelectedPlayer) ~= sid then return end
+    if type(Menu.__vgdSetSelectedPlayer) == "function" then
+        pcall(Menu.__vgdSetSelectedPlayer, prev, "freecam launch end")
+    else
+        Menu.SelectedPlayer = prev
+    end
+end
+
+-- Runs a vehicle effect through the strongest accepted path. The direct branch
+-- is only reachable with a free driver seat; otherwise the event branch runs on
+-- server-accepted primitives. Both branches stay inside the freecam job
+-- generation, so a stop aborts the sequence.
+H.vehicleEffect = function(veh, direct, event)
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
+    H.job(function(gen)
+        if H.freeDriverSeat(veh) and H.beginDance(veh, gen) then
+            local ok, result = pcall(direct, veh, gen)
+            H.endDance()
+            if ok and result ~= false then return end
+        end
+        if H.alive(gen) then pcall(event, veh, gen) end
+    end)
+    return true
+end
+
+-- ADD_EXPLOSION 0xE3AD2BDBAEE269AC with the ninth noDamage argument, exactly
+-- the tag the base Online > Troll Launch Player row sends (damageScale 5.0,
+-- inaudible, invisible, no shake, noDamage true). The positive damageScale is
+-- what gives the blast its radial impulse; noDamage keeps health untouched.
+-- This module never sends a raw damaging blast: a damageScale > 0 blast with
+-- vehicleNetworkId == 0 is the signature WaveShield V4's explosion module
+-- cancels and reports (see the explode-vehicle note below), and type 7 in
+-- particular is the public recipe's target. Launch/push use types 4 and 5.
+H.blastAt = function(x, y, z, exType, scale, audible, invisible, shake, noDamage)
+    if type(x) ~= "number" or type(y) ~= "number" or type(z) ~= "number" then
+        return false
+    end
+    local kind = tonumber(exType) or C.BLAST_TYPE
+    local power = tonumber(scale) or C.BLAST_SCALE
+    if type(Citizen) == "table" and type(Citizen.InvokeNative) == "function" then
+        return pcall(Citizen.InvokeNative, 0xE3AD2BDBAEE269AC,
+            x, y, z, kind, power,
+            audible == true, invisible ~= false, shake or 0.0, noDamage ~= false)
+    end
+    if type(AddExplosion) ~= "function" then return false end
+    return pcall(AddExplosion, x, y, z, kind, power,
+        audible == true, invisible ~= false, shake or 0.0, noDamage ~= false)
+end
+
+H.blastLift = function(veh, exType, blasts, message)
+    H.job(function(gen)
+        local count = math.max(1, tonumber(blasts) or C.BLASTS)
+        for _ = 1, count do
+            if not H.alive(gen) or not DoesEntityExist(veh) then break end
+            local c = GetEntityCoords(veh)
+            H.blastAt(c.x, c.y, c.z + 0.6, exType or C.BLAST_TYPE)
+            H.wait(C.BLAST_GAP_MS + math.random(0, 8))
+        end
+        if H.alive(gen) and message then H.toast(message) end
+    end)
+end
+
+H.blastPush = function(veh, dir, blasts, message)
+    H.job(function(gen)
+        local count = math.max(1, tonumber(blasts) or 3)
+        for _ = 1, count do
+            if not H.alive(gen) or not DoesEntityExist(veh) then break end
+            local c = GetEntityCoords(veh)
+            H.blastAt(c.x - dir.x * 4.0, c.y - dir.y * 4.0, c.z + 0.5,
+                5, C.BLAST_SCALE)
+            H.wait(C.BLAST_GAP_MS + math.random(0, 8))
+        end
+        if H.alive(gen) and message then H.toast(message) end
+    end)
+end
+
+H.burstWheels = function(veh)
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
+    for wheel = 0, 7 do
+        local broke = type(BreakOffVehicleWheel) == "function"
+        if broke then
+            broke = pcall(BreakOffVehicleWheel, veh, wheel, true, true, false)
+        end
+        if not broke then
+            pcall(SetVehicleTyreBurst, veh, wheel, true, 1000.0)
+        end
     end
     return true
+end
+
+-- Local mission copy. isNetwork is false on both paths, so the entity never
+-- reaches the server: no network id, no spawn event, no sync. The house
+-- primitive is tried first; a plain local CreateVehicle is the fallback. Both
+-- are deleted on stop or after the TTL by the sweep.
+H.spawnEphemeral = function(model, x, y, z, heading, ttl)
+    if type(model) ~= "number" or model == 0 then return 0 end
+    local veh = 0
+    local api = H.susano()
+    if api and type(api.CreateSpoofedVehicle) == "function" then
+        local ok, value = pcall(api.CreateSpoofedVehicle, model,
+            x, y, z, heading or 0.0, false, false, false)
+        if ok and type(value) == "number" then veh = value end
+    end
+    if (not veh or veh == 0) then
+        if type(CreateVehicle) ~= "function" then return 0 end
+        veh = CreateVehicle(model, x, y, z, heading or 0.0, false, false)
+    end
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return 0 end
+    pcall(SetEntityAsMissionEntity, veh, true, true)
+    FA.locals[#FA.locals + 1] = {
+        entity = veh,
+        dropAt = O.now() + (ttl or C.LOCAL_TTL_MS),
+    }
+    return veh
+end
+
+H.clearLocals = function()
+    for i = #FA.locals, 1, -1 do
+        local record = FA.locals[i]
+        FA.locals[i] = nil
+        if record and record.entity and DoesEntityExist(record.entity) then
+            pcall(SetEntityAsMissionEntity, record.entity, true, true)
+            pcall(DeleteEntity, record.entity)
+            if type(DeleteVehicle) == "function" then
+                pcall(DeleteVehicle, record.entity)
+            end
+        end
+    end
+end
+
+H.sweepLocals = function(now)
+    for i = #FA.locals, 1, -1 do
+        local record = FA.locals[i]
+        if not record or now >= record.dropAt
+            or not DoesEntityExist(record.entity) then
+            if record and record.entity then
+                pcall(SetEntityAsMissionEntity, record.entity, true, true)
+                pcall(DeleteEntity, record.entity)
+            end
+            table.remove(FA.locals, i)
+        end
+    end
+end
+
+-- Occupied-car branch of Steal: a local mission copy at the freecam body.
+-- Nothing is written to the server and the copy is deleted on stop or TTL.
+H.cloneAtBody = function(veh, gen, message)
+    if not DoesEntityExist(veh) then return false end
+    local model = GetEntityModel(veh)
+    if type(model) ~= "number" or model == 0 then
+        H.toast("Clone failed")
+        return false
+    end
+    if not H.loadModel(model, 4000, gen) then
+        H.toast("Clone failed")
+        return false
+    end
+    local copy = H.spawnEphemeral(model, FA.bodyX, FA.bodyY, FA.bodyZ,
+        FA.bodyHeading or 0.0)
+    if type(SetModelAsNoLongerNeeded) == "function" then
+        pcall(SetModelAsNoLongerNeeded, model)
+    end
+    if copy == 0 then
+        H.toast("Clone failed")
+        return false
+    end
+    if type(GetVehicleNumberPlateText) == "function"
+        and type(SetVehicleNumberPlateText) == "function" then
+        local plate = GetVehicleNumberPlateText(veh)
+        if type(plate) == "string" and plate ~= "" then
+            pcall(SetVehicleNumberPlateText, copy, plate)
+        end
+    end
+    H.toast(message or "Vehicle cloned")
+    return true
+end
+
+H.stealVehicle = function(veh)
+    H.vehicleEffect(veh,
+        function()
+            local snap = FA.dance
+            if not snap then return end
+            H.declareTeleport()
+            pcall(SetEntityCoordsNoOffset, veh, snap.x, snap.y, snap.z,
+                false, false, false)
+            pcall(SetEntityHeading, veh, snap.heading or 0.0)
+            pcall(SetEntityVelocity, veh, 0.0, 0.0, 0.0)
+            pcall(SetVehicleDoorsLocked, veh, 1)
+            H.wait(120)
+            H.toast("Vehicle brought")
+        end,
+        function(veh2, gen)
+            -- The occupied car cannot be taken from this side: its driver owns
+            -- the simulation. The row still delivers a real car at the anchor
+            -- as a local-only mission copy, deleted on stop or TTL.
+            H.cloneAtBody(veh2, gen, "Occupied  |  local copy")
+        end)
 end
 
 H.damage = function(target, damage, weaponName, flags)
@@ -42046,21 +42599,18 @@ H.damage = function(target, damage, weaponName, flags)
     return false
 end
 
+-- The network ragdoll request is the only synced lever this sandbox exposes on
+-- another player's ped. No local fallback task is written: ClearPedTasks and
+-- SetPedToRagdoll on a remote ped are local-only, revert on the next task
+-- update, and are exactly the presentation the anti-pattern list rejects.
 H.ragdoll = function(target)
+    if not target or target == 0 or not DoesEntityExist(target) then return false end
     local api = H.susano()
-    local guid = nil
-    if type(GetEntityGuid) == "function" then
-        local ok, value = pcall(GetEntityGuid, target)
-        if ok then guid = value end
-    end
-    if guid and api and type(api.RequestRagdoll) == "function" then
-        local ok = pcall(api.RequestRagdoll, guid)
-        if ok then return true end
-    end
-    if type(SetPedToRagdoll) == "function" then
-        pcall(SetPedToRagdoll, target, 5000, 5000, 0, true, true, false)
-    end
-    return false
+    if not api or type(api.RequestRagdoll) ~= "function" then return false end
+    if type(GetEntityGuid) ~= "function" then return false end
+    local okGuid, guid = pcall(GetEntityGuid, target)
+    if not okGuid or type(guid) ~= "number" or guid == 0 then return false end
+    return pcall(api.RequestRagdoll, guid)
 end
 
 H.toss = function(target)
@@ -42275,240 +42825,189 @@ H.attachProp = function(model, aim)
     end)
 end
 
-H.restoreBody = function(ped)
-    H.declareTeleport()
-    local seat = FA.bodySeat
-    local seatOk = type(seat) == "number" and seat >= -1
-    if FA.bodyVeh ~= 0 and DoesEntityExist(FA.bodyVeh) and seatOk then
-        pcall(SetPedIntoVehicle, ped, FA.bodyVeh, seat)
-    else
-        pcall(SetEntityCoordsNoOffset, ped, FA.bodyX, FA.bodyY, FA.bodyZ,
-            false, false, false)
-        pcall(SetEntityVelocity, ped, 0.0, 0.0, 0.0)
-    end
-    if not H.inVehicle(ped) then H.holdBody(ped, O.now()) end
-end
-
-H.moveVehicleToBody = function(veh)
-    H.declareTeleport()
-    pcall(SetEntityCoordsNoOffset, veh, FA.bodyX, FA.bodyY, FA.bodyZ + 0.5,
-        false, false, false)
-    pcall(SetEntityHeading, veh, FA.bodyHeading or 0.0)
-    pcall(SetEntityVelocity, veh, 0.0, 0.0, 0.0)
-end
-
-H.carjack = function(veh, keep)
+H.ejectPilot = function(veh)
     H.job(function(gen)
-        local ped = PlayerPedId()
-        H.saveBody(ped)
-        if not H.controlLoop(veh, C.CONTROL_MS, gen) then
-            H.toast("No vehicle control")
+        if not H.alive(gen) or not DoesEntityExist(veh) then return end
+        local driver = 0
+        if type(GetPedInVehicleSeat) == "function" then
+            local ok, value = pcall(GetPedInVehicleSeat, veh, -1)
+            if ok then driver = value end
+        end
+        if driver == 0 or driver == PlayerPedId() then
+            H.toast("No pilot")
             return
         end
-        local driver = GetPedInVehicleSeat(veh, -1)
-        if driver == 0 then
-            if keep then
-                H.declareTeleport()
-                H.releaseBody()
-                pcall(SetPedIntoVehicle, ped, veh, -1)
-                H.wait(100)
-                H.moveVehicleToBody(veh)
-                FA.bodyVeh = veh
-                FA.bodySeat = -1
-                H.toast("Vehicle stolen")
-            else
-                H.toast("No driver")
-            end
-            return
-        end
-        if driver == ped then
-            if keep then
-                H.moveVehicleToBody(veh)
-                H.toast("Vehicle stolen")
-            else
-                H.toast("You are the driver")
-            end
-            return
-        end
-
-        H.declareTeleport()
-        H.releaseBody()
-        for _ = 1, 30 do
-            if not H.alive(gen) then return end
-            pcall(NetworkRequestControlOfEntity, veh)
-            pcall(ClearPedTasksImmediately, driver)
-            pcall(TaskLeaveVehicle, driver, veh, 16)
-            pcall(SetPedIntoVehicle, ped, veh, -1)
-            H.wait(50)
-            local nowDriver = GetPedInVehicleSeat(veh, -1)
-            if nowDriver == ped or nowDriver == 0 then break end
-        end
-
-        if GetPedInVehicleSeat(veh, -1) ~= ped then
-            H.toast("Carjack failed")
-            H.restoreBody(ped)
-            return
-        end
-
-        if keep then
-            H.moveVehicleToBody(veh)
-            FA.bodyVeh = veh
-            FA.bodySeat = -1
-            H.toast("Vehicle stolen")
+        if H.ragdoll(driver) then
+            H.toast("Pilot ragdolled")
         else
-            H.restoreBody(ped)
-            H.toast("Pilot removed")
+            H.toast("Pilot request failed")
         end
     end)
 end
 
 H.wheels = function(veh)
-    H.job(function(gen)
-        if not H.controlLoop(veh, 900, gen) then
-            H.toast("No vehicle control")
-            return
-        end
-        if type(SetVehicleWheelsCanBreak) == "function" then
-            pcall(SetVehicleWheelsCanBreak, veh, true)
-        end
-        if type(SetVehicleWheelsCanBreakOffWhenBlowUp) == "function" then
-            pcall(SetVehicleWheelsCanBreakOffWhenBlowUp, veh, true)
-        end
-        local untilAt = GetGameTimer() + 1500
-        while GetGameTimer() < untilAt and DoesEntityExist(veh) do
-            if not H.alive(gen) then return end
-            for i = 0, 7 do
-                pcall(SetVehicleTyreBurst, veh, i, true, 1000.0)
-            end
-            H.wait(100)
-        end
-        H.toast("Wheels broken")
-    end)
-end
-
-H.timedVehicle = function(veh, ms, apply, restore, message)
-    H.job(function(gen)
-        if not H.controlLoop(veh, 900, gen) then
-            H.toast("No vehicle control")
-            return
-        end
-        local untilAt = GetGameTimer() + ms
-        while GetGameTimer() < untilAt and DoesEntityExist(veh) do
-            if not H.alive(gen) then
-                if DoesEntityExist(veh) and restore then pcall(restore, veh) end
-                return
-            end
-            apply(veh)
-            H.wait(0)
-        end
-        if DoesEntityExist(veh) and restore then pcall(restore, veh) end
-        H.toast(message or "Done")
-    end)
-end
-
-H.disableVehicle = function(veh)
-    local wasRunning = true
-    if type(GetIsVehicleEngineRunning) == "function" then
-        local ok, running = pcall(GetIsVehicleEngineRunning, veh)
-        if ok and running == false then wasRunning = false end
-    end
-    H.timedVehicle(veh, 2000,
+    H.vehicleEffect(veh,
         function(v)
-            pcall(SetVehicleEngineOn, v, false, true, true)
+            if type(SetVehicleWheelsCanBreak) == "function" then
+                pcall(SetVehicleWheelsCanBreak, v, true)
+            end
+            H.burstWheels(v)
+            H.wait(120)
+            H.toast("Wheels broken")
+        end,
+        function(v)
+            H.burstWheels(v)
+            H.toast("Occupied  |  wheels burst")
+        end)
+end
+
+-- Stop and Disable share the immobilizer shape: the burst tyre state is the
+-- synced half every client keeps. With a free driver seat the engine and
+-- undriveable writes are real while this client owns the car; on an occupied
+-- car they stay local, and the burst is what the server retains.
+H.stopVehicle = function(veh, message)
+    H.vehicleEffect(veh,
+        function(v)
+            H.burstWheels(v)
             pcall(SetVehicleUndriveable, v, true)
+            pcall(SetVehicleEngineOn, v, false, true, true)
+            H.wait(150)
+            H.toast(message or "Vehicle stopped")
         end,
         function(v)
-            pcall(SetVehicleEngineOn, v, wasRunning, true, false)
-            pcall(SetVehicleUndriveable, v, false)
-        end,
-        "Vehicle disabled")
+            -- The burst is the only write the server keeps for a car this
+            -- client does not simulate; the engine/undriveable flags would be
+            -- local lies, so the event branch does not write them.
+            H.burstWheels(v)
+            H.toast("Occupied  |  tyres burst")
+        end)
 end
 
 H.freezeVehicle = function(veh)
-    local wasFrozen = false
-    if type(IsEntityPositionFrozen) == "function" then
-        local ok, frozen = pcall(IsEntityPositionFrozen, veh)
-        if ok and frozen == true then wasFrozen = true end
+    H.stopVehicle(veh, "Vehicle frozen")
+end
+
+H.disableVehicle = function(veh)
+    H.stopVehicle(veh, "Vehicle disabled")
+end
+
+-- Networked vehicle explosion: the blast is attached to the vehicle network id
+-- (f210 != 0), the branch WaveShield V4's explosion module returns on. A raw
+-- ADD_EXPLOSION is never sent from this module for destruction: a positive
+-- damageScale with f210 == 0 is the signature that module cancels and reports,
+-- and type 7 is the public recipe's target. A local, non-networked entity has
+-- no network id to attach the event to and the loud path refuses instead of
+-- producing the f210 == 0 signature (the Delete row can still remove a local
+-- mission car, which never existed on the server).
+H.blowUp = function(veh, silent)
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
+    local netId = 0
+    if type(NetworkGetEntityIsNetworked) == "function"
+        and type(NetworkGetNetworkIdFromEntity) == "function" then
+        local okNet, networked = pcall(NetworkGetEntityIsNetworked, veh)
+        if okNet and (networked == true or networked == 1) then
+            local okId, value = pcall(NetworkGetNetworkIdFromEntity, veh)
+            if okId and type(value) == "number" then netId = value end
+        end
     end
-    H.timedVehicle(veh, 2000,
-        function(v) pcall(FreezeEntityPosition, v, true) end,
-        function(v)
-            if not wasFrozen then pcall(FreezeEntityPosition, v, false) end
-        end,
-        "Vehicle frozen")
+    if netId == 0 then return false end
+    if type(NetworkExplodeVehicle) ~= "function" then return false end
+    return pcall(NetworkExplodeVehicle, veh,
+        silent ~= true, silent == true, false)
 end
 
 H.explodeVehicle = function(veh)
-    H.job(function(gen)
-        if not H.controlLoop(veh, 800, gen) then
-            H.toast("No vehicle control")
-            return
-        end
-        local ok = pcall(NetworkExplodeVehicle, veh, true, false, false)
-        if not ok and type(ExplodeVehicleInCutscene) == "function" then
-            pcall(ExplodeVehicleInCutscene, veh, true)
-        end
+    if H.blowUp(veh, false) then
         H.toast("Vehicle exploded")
-    end)
+    else
+        H.toast("Explosion unavailable")
+    end
 end
 
 H.deleteVehicle = function(veh)
-    H.job(function(gen)
-        if not H.controlLoop(veh, 1200, gen) then
-            H.toast("No vehicle control")
-            return
-        end
-        pcall(SetEntityAsMissionEntity, veh, true, true)
-        local untilAt = GetGameTimer() + 2000
-        while GetGameTimer() < untilAt and DoesEntityExist(veh) do
-            if not H.alive(gen) then return end
-            pcall(NetworkRequestControlOfEntity, veh)
-            pcall(DeleteEntity, veh)
-            if type(DeleteVehicle) == "function" then pcall(DeleteVehicle, veh) end
-            H.wait(50)
-        end
-        H.toast(DoesEntityExist(veh) and "Delete refused" or "Vehicle deleted")
-    end)
+    H.vehicleEffect(veh,
+        function(v)
+            pcall(SetEntityAsMissionEntity, v, true, true)
+            pcall(DeleteEntity, v)
+            if type(DeleteVehicle) == "function" then pcall(DeleteVehicle, v) end
+            H.wait(120)
+            local gone = not DoesEntityExist(v)
+            H.toast(gone and "Vehicle deleted" or "Delete failed")
+            return gone
+        end,
+        function(veh2)
+            -- An occupied car cannot be deleted from this side; the wreck is
+            -- the accepted effect and the server keeps the car entity.
+            if H.blowUp(veh2, true) then
+                H.toast("Occupied  |  vehicle wrecked")
+            else
+                H.toast("Occupied  |  wreck failed")
+            end
+        end)
 end
 
 H.launchVehicle = function(veh)
-    H.job(function(gen)
-        if not H.controlLoop(veh, 800, gen) then
-            H.toast("No vehicle control")
-            return
-        end
-        pcall(ApplyForceToEntity, veh, 3, 0.0, 0.0, 40.0,
-            0.0, 0.0, 0.0, 0, false, true, true, false, true)
-        H.toast("Vehicle launched")
-    end)
+    H.vehicleEffect(veh,
+        function(v)
+            pcall(SetEntityVelocity, v, 0.0, 0.0, 32.0)
+            pcall(ApplyForceToEntity, v, 1, 0.0, 0.0, 35.0,
+                0.0, 0.0, 0.0, 0, false, true, true, false, true)
+            H.wait(120)
+            H.toast("Vehicle launched")
+        end,
+        function(veh2)
+            H.blastLift(veh2, C.BLAST_TYPE, C.BLASTS, "Vehicle launched")
+        end)
 end
 
 H.shootExistingVehicle = function(veh)
-    H.job(function(gen)
-        if not H.controlLoop(veh, 1200, gen) then
-            H.toast("No vehicle control")
-            return
-        end
-        local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
-        H.declareTeleport()
-        pcall(FreezeEntityPosition, veh, false)
-        pcall(SetEntityCoordsNoOffset,
-            veh, FA.x + dir.x * 5.0, FA.y + dir.y * 5.0, FA.z + 1.0,
-            false, false, false)
-        pcall(SetEntityRotation, veh, 0.0, 0.0, FA.yaw, 2, true)
-        pcall(ApplyForceToEntity, veh, 1,
-            dir.x * 190.0, dir.y * 190.0, dir.z * 190.0 + 10.0,
-            0.0, 0.0, 0.0, 0, false, true, true, false, true)
-        H.toast("Vehicle fired")
-    end)
+    local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
+    H.vehicleEffect(veh,
+        function(v)
+            H.declareTeleport()
+            pcall(FreezeEntityPosition, v, false)
+            pcall(SetEntityCoordsNoOffset,
+                v, FA.x + dir.x * 5.0, FA.y + dir.y * 5.0, FA.z + 1.0,
+                false, false, false)
+            pcall(SetEntityRotation, v, 0.0, 0.0, FA.yaw, 2, true)
+            pcall(ApplyForceToEntity, v, 1,
+                dir.x * 190.0, dir.y * 190.0, dir.z * 190.0 + 10.0,
+                0.0, 0.0, 0.0, 0, false, true, true, false, true)
+            H.wait(160)
+            H.toast("Vehicle fired")
+        end,
+        function(veh2)
+            H.blastPush(veh2, dir, 3, "Vehicle fired")
+        end)
 end
 
+-- Tow keeps the body in the driver seat for the whole link: that seat is the
+-- ownership. The car follows the camera from H.tickTow; E throws it and the
+-- body is put back. An occupied car cannot be towed from this side, so the
+-- action falls back to the launch blast instead of a dead toast.
 H.startTow = function(veh)
-    FA.tow = veh
-    FA.towReq = 0
-    pcall(FreezeEntityPosition, veh, false)
-    H.declareTeleport()
-    H.toast("Tow linked  |  E launches")
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return end
+    if FA.tow == veh then return end
+    H.clearTow()
+    if not H.freeDriverSeat(veh) then
+        H.blastLift(veh, C.BLAST_TYPE, 4, "Tow blocked  |  vehicle launched")
+        return
+    end
+    H.job(function(gen)
+        if not H.alive(gen) then return end
+        if not H.beginDance(veh, gen) then
+            if H.alive(gen) then H.toast("Tow unavailable") end
+            return
+        end
+        if not H.alive(gen) then
+            H.endDance()
+            return
+        end
+        H.declareTeleport()
+        FA.tow = veh
+        FA.towReq = 0
+        H.toast("Tow linked  |  E launches")
+    end)
 end
 
 H.tickTow = function(now, ePressed)
@@ -42516,30 +43015,31 @@ H.tickTow = function(now, ePressed)
     if veh == 0 then return end
     if not DoesEntityExist(veh) then
         FA.tow = 0
+        H.endDance()
         H.toast("Tow target gone")
         return
-    end
-    if now - FA.towReq > 250 then
-        FA.towReq = now
-        pcall(NetworkRequestControlOfEntity, veh)
     end
     local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
     pcall(SetEntityCoordsNoOffset, veh,
         FA.x + dir.x * 6.0, FA.y + dir.y * 6.0, FA.z - 1.5,
         false, false, false)
     pcall(SetEntityVelocity, veh, 0.0, 0.0, 0.0)
+    pcall(SetEntityHeading, veh, FA.yaw)
     if ePressed then
         pcall(ApplyForceToEntity, veh, 3,
             dir.x * 150.0, dir.y * 150.0, dir.z * 150.0 + 30.0,
             0.0, 0.0, 0.0, 0, false, true, true, false, true)
-        FA.tow = 0
+        pcall(SetEntityVelocity, veh, dir.x * 30.0, dir.y * 30.0, 25.0)
+        H.clearTow()
         H.toast("Vehicle launched")
     end
 end
 
 H.clearTow = function()
+    local linked = FA.tow ~= 0
     FA.tow = 0
     FA.towReq = 0
+    if linked then H.endDance() end
 end
 
 H.teleportBody = function()
@@ -42592,6 +43092,7 @@ D.actions = {
     { id = "tazer_player",  label = "Tazer Player",             group = "player",    target = "player" },
     { id = "limbar_player", label = "Limbar Player",            group = "player",    target = "player" },
     { id = "fall_player",   label = "Fall Player",              group = "player",    target = "player" },
+    { id = "launch_player", label = "Launch Player",            group = "player",    target = "player" },
     { id = "grenade",       label = "Drop Grenade",             group = "projectile", target = "aim" },
     { id = "c4",            label = "Drop C4",                  group = "projectile", target = "aim" },
     { id = "molotov",       label = "Drop Molotov",             group = "projectile", target = "aim" },
@@ -42680,6 +43181,68 @@ D.run.fall_player = function()
     if not ped then return end
     H.ragdoll(ped)
     H.toast("Player dropped")
+end
+
+-- Launch Player: the Online > Troll "Crush Player" pipeline, aimed.
+-- The base row is the one the operator runs every day, so the freecam does not
+-- reimplement it. The clicked player goes through the one selection entry
+-- point, the 12 s report choke is opened (the same LFArmBlockAC call the row
+-- makes) and the exact Menu.ActionCrush runs. The base Crush sandbox seats the
+-- operator's body in every car it drops, so the freecam body hold stands down
+-- for the action window and pulls the body back when it closes. The selection
+-- is borrowed and given back on stop.
+D.run.launch_player = function()
+    if type(Menu) ~= "table" or type(Menu.ActionCrush) ~= "function" then
+        H.toast("Launch unavailable")
+        return
+    end
+    local ped = H.requirePlayer()
+    if not ped then return end
+    local player = H.playerForPed(ped)
+    if not player then
+        H.toast("Launch: unresolved")
+        return
+    end
+    local sid = GetPlayerServerId(player)
+    if type(sid) ~= "number" or sid <= 0 then
+        H.toast("Launch: unresolved")
+        return
+    end
+
+    local arm = Menu.__vgdArmBlockAC
+    if type(arm) == "function" then pcall(arm, 12000) end
+
+    FA.crushSid = sid
+    if not FA.crushPrevSet then
+        FA.crushPrevSet = true
+        FA.crushPrev = Menu.SelectedPlayer
+    end
+    if type(Menu.__vgdSetSelectedPlayer) == "function" then
+        pcall(Menu.__vgdSetSelectedPlayer, sid, "freecam launch")
+    else
+        Menu.SelectedPlayer = sid
+    end
+
+    H.releaseHeldPed()
+    H.releaseHeldVehicle()
+    -- The Crush sandbox seats the operator's body in every car it handles for
+    -- as long as its scan runs. Stand the body hold down for the full window
+    -- and schedule the recall just after it; maintainBody re-arms the recall
+    -- while the body keeps being re-seated.
+    local launchAt = O.now()
+    FA.holdSuppressUntil = launchAt + 6000
+    FA.recallAt = launchAt + 6000
+
+    local started = H.job(function(gen)
+        if not H.alive(gen) then return end
+        local ok = pcall(Menu.ActionCrush)
+        if not H.alive(gen) then return end
+        H.toast(ok and "Launch sent" or "Launch failed")
+    end)
+    if not started then
+        pcall(Menu.ActionCrush)
+        H.toast("Launch sent")
+    end
 end
 
 D.run.fall_all = function()
@@ -42838,27 +43401,13 @@ end
 D.run.remove_pilot = function()
     local veh = H.requireVehicle()
     if not veh then return end
-    H.job(function(gen)
-        if not H.controlLoop(veh, C.CONTROL_MS, gen) then
-            H.toast("No vehicle control")
-            return
-        end
-        local driver = GetPedInVehicleSeat(veh, -1)
-        if driver == 0 or driver == PlayerPedId() then
-            H.toast("No pilot")
-            return
-        end
-        pcall(ClearPedTasksImmediately, driver)
-        pcall(TaskLeaveVehicle, driver, veh, 16)
-        H.wait(250)
-        H.toast("Pilot removed")
-    end)
+    H.ejectPilot(veh)
 end
 
 D.run.steal_vehicle = function()
     local veh = H.requireVehicle()
     if not veh then return end
-    H.carjack(veh, true)
+    H.stealVehicle(veh)
 end
 
 D.run.wheels = function()
@@ -43063,6 +43612,18 @@ FA.arm = function()
     FA.guardNames = policy.waveNames
     FA.toastText = nil
     FA.toastUntil = 0
+    H.clearLocals()
+    FA.locals = {}
+    FA.seatVeh = 0
+    FA.dance = nil
+    FA.holdSuppressUntil = 0
+    FA.recallAt = 0
+    FA.crushSid = nil
+    FA.crushPrev = nil
+    FA.crushPrevSet = false
+    FA.nextLocalSweep = 0
+    FA.tow = 0
+    FA.towReq = 0
     if #D.actions > 0 then
         FA.action = math.max(1, math.min(#D.actions, FA.action or 1))
     end
@@ -43115,7 +43676,10 @@ FA.stop = function(reason)
     end
 
     FA.job = FA.job + 1
+    H.restoreCrushTarget()
     H.clearTow()
+    H.endDance()
+    H.clearLocals()
     H.clearListeners()
 
     if FA.mode == "native" then
@@ -43150,6 +43714,10 @@ FA.stop = function(reason)
     FA.lastScroll = 0
     FA.bodyVeh = 0
     FA.bodySeat = -2
+    FA.seatVeh = 0
+    FA.dance = nil
+    FA.holdSuppressUntil = 0
+    FA.recallAt = 0
 
     H.setIntent(false)
 
@@ -43494,6 +44062,11 @@ H.tick = function(now, dt)
     if now >= FA.nextListen then
         FA.nextListen = now + O.jitter(C.LISTEN_MS, 0.2)
         H.updateListeners()
+    end
+
+    if now >= FA.nextLocalSweep then
+        FA.nextLocalSweep = now + 5000
+        H.sweepLocals(now)
     end
 
     if FA.tow ~= 0 then
