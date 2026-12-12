@@ -113,16 +113,21 @@ local function replaceAllPlain(code, needle, replacement)
     return code, count
 end
 
--- Patch tag display [RISK] (red) / [DYNASTY] (violet) / [SEED] (green) and
--- the optional per-row name tint. A row may set item.nameColor = {r,g,b}
--- (0..1); only its label takes that colour. Every row without it keeps
--- Menu.Colors.TextWhite exactly as before, and the [RISK]/[DYNASTY]/[SEED]
--- tags keep their own fixed colours. The Online player list sets nameColor on
--- staff rows so the pseudo reads in the same alert red as the staff marker.
+-- Patch tag display RISK / [DYNASTY] (violet) / [SEED] (green) and the
+-- optional per-row name tint. A row may set item.nameColor = {r,g,b} (0..1);
+-- only its label takes that colour. Every row without it keeps
+-- Menu.Colors.TextWhite exactly as before. The risk marker is the same warning
+-- triangle the operator supplied for the staff badge (Menu.__vgdRiskTagIcon,
+-- uploaded once by the module from its embedded warning.png); it is painted
+-- white right after the label. The [DYNASTY]/[SEED] tags keep their fixed
+-- colours. When the texture is missing or the upload failed, the risk marker
+-- falls back to the red "  [RISK]" text so the row never loses its warning.
+-- The Online player list sets nameColor on staff rows so the pseudo reads in
+-- the same alert red as the staff marker.
 LibraryCode = string.gsub(
     LibraryCode,
     'Menu%.DrawText%(textX, textY, item%.name, 19, Menu%.Colors%.TextWhite%.r / 255%.0, Menu%.Colors%.TextWhite%.g / 255%.0, Menu%.Colors%.TextWhite%.b / 255%.0, 1%.0%)',
-    'Menu.DrawText(textX, textY, item.name, 19, (item.nameColor and item.nameColor.r) or Menu.Colors.TextWhite.r / 255.0, (item.nameColor and item.nameColor.g) or Menu.Colors.TextWhite.g / 255.0, (item.nameColor and item.nameColor.b) or Menu.Colors.TextWhite.b / 255.0, 1.0); if (item.risk or item.dynasty or item.seed) and Susano and Susano.GetTextWidth then local _sc = 19 * (Menu.Scale or 1.0); local _ox = Susano.GetTextWidth(item.name, _sc); if item.risk then Menu.DrawText(textX + _ox, textY, "  [RISK]", 19, 1.0, 0.15, 0.15, 1.0); _ox = _ox + Susano.GetTextWidth("  [RISK]", _sc) end; if item.dynasty then Menu.DrawText(textX + _ox, textY, "  [DYNASTY]", 19, 0.6, 0.2, 1.0, 1.0); _ox = _ox + Susano.GetTextWidth("  [DYNASTY]", _sc) end; if item.seed then Menu.DrawText(textX + _ox, textY, "  [SEED]", 19, 0.35, 0.75, 0.42, 1.0) end end'
+    'Menu.DrawText(textX, textY, item.name, 19, (item.nameColor and item.nameColor.r) or Menu.Colors.TextWhite.r / 255.0, (item.nameColor and item.nameColor.g) or Menu.Colors.TextWhite.g / 255.0, (item.nameColor and item.nameColor.b) or Menu.Colors.TextWhite.b / 255.0, 1.0); if (item.risk or item.dynasty or item.seed) and Susano and Susano.GetTextWidth then local _sc = 19 * (Menu.Scale or 1.0); local _ox = Susano.GetTextWidth(item.name, _sc); if item.risk then local _ri = Menu.__vgdRiskTagIcon; local _drawn = false; if _ri and Susano.DrawImage then local _rs = Menu.Scale or 1.0; local _ris = math.floor(16 * _rs + 0.5); _drawn = pcall(Susano.DrawImage, _ri, math.floor(textX + _ox + 8 * _rs + 0.5), math.floor(textY + 2 * _rs + 0.5), _ris, _ris, 1.0, 1.0, 1.0, 1.0, 0); if _drawn then _ox = _ox + 30 * _rs end end; if not _drawn then Menu.DrawText(textX + _ox, textY, "  [RISK]", 19, 1.0, 0.15, 0.15, 1.0); _ox = _ox + Susano.GetTextWidth("  [RISK]", _sc) end end; if item.dynasty then Menu.DrawText(textX + _ox, textY, "  [DYNASTY]", 19, 0.6, 0.2, 1.0, 1.0); _ox = _ox + Susano.GetTextWidth("  [DYNASTY]", _sc) end; if item.seed then Menu.DrawText(textX + _ox, textY, "  [SEED]", 19, 0.35, 0.75, 0.42, 1.0) end end'
 )
 
 -- ============================================
@@ -21598,13 +21603,21 @@ end
 
 local Toasts = {}
 
+-- Every notice goes through the shared card engine so this surface carries the
+-- same mark as the rest of the menu. Toasts stays as the fallback list for a
+-- build where the notice module is absent.
 local function Notify(message, colour)
-    Toasts[#Toasts + 1] = {
-        text = tostring(message),
-        at = GetGameTimer(),
-        colour = colour or C.white,
-    }
-    if #Toasts > 6 then table.remove(Toasts, 1) end
+    local notice = type(Menu) == "table" and Menu.__vgdNotice or nil
+    if type(notice) == "table" and type(notice.push) == "function" then
+        pcall(notice.push, tostring(message), 6000, colour)
+    else
+        Toasts[#Toasts + 1] = {
+            text = tostring(message),
+            at = GetGameTimer(),
+            colour = colour or C.white,
+        }
+        if #Toasts > 6 then table.remove(Toasts, 1) end
+    end
     Log("INFO", "%s", message)
 end
 
@@ -22828,7 +22841,10 @@ end
 
 local function DrawToasts()
     local style = type(Menu) == "table" and Menu.__vgdNotice or nil
-    if style and type(style.render) == "function" then
+    if type(style) ~= "table" then return end
+    if type(style.renderQueue) == "function" then
+        style.renderQueue(GetGameTimer())
+    elseif type(style.render) == "function" then
         style.render(Toasts, GetGameTimer())
     end
 end
@@ -23713,6 +23729,12 @@ local VGDNotice = {}
 -- from the notice path.
 VGDNotice.logoSize = 30.0
 
+-- One shared card queue for every producer: the seed menu, the Lumia feature
+-- rows and the Vanguard freecam all push here. A notice therefore carries the
+-- same card, the same mark and the same stacking on every surface, and two
+-- modules can never paint two different styles over each other.
+VGDNotice.queue = {}
+
 local function NoticeApi()
     local api = rawget(_G, "Susano")
     if type(api) == "table" then return api end
@@ -23801,11 +23823,49 @@ function VGDNotice.drawLogo(x, y, size, alpha)
     return true
 end
 
+-- Cards expire per entry. Feature feedback is short-lived, state notices sit a
+-- little longer; the caller passes the window and the renderer honours it.
+function VGDNotice.push(text, ttl, colour)
+    local message = tostring(text or "")
+    if message == "" then return false end
+    local now = GetGameTimer()
+    if type(VGDNotice.queue) ~= "table" then VGDNotice.queue = {} end
+    local queue = VGDNotice.queue
+    local last = queue[#queue]
+    -- A repeat of the same line inside the settle window refreshes the card
+    -- instead of stacking a twin underneath it (held bind, double click).
+    if last and last.text == message
+        and now - (tonumber(last.at) or 0) < 600 then
+        last.at = now
+        last.ttl = math.max(600, tonumber(ttl) or tonumber(last.ttl) or 4000)
+        return true
+    end
+    queue[#queue + 1] = {
+        text = message,
+        at = now,
+        ttl = math.max(600, tonumber(ttl) or 4000),
+        colour = colour,
+    }
+    while #queue > 6 do table.remove(queue, 1) end
+    return true
+end
+
+-- Every draw pass funnels through here. Menu.OnRender is a single chain, but
+-- the guard keeps a second pass on the same millisecond from repainting the
+-- same cards twice.
+function VGDNotice.renderQueue(now)
+    now = tonumber(now) or GetGameTimer()
+    if VGDNotice.frame == now then return end
+    VGDNotice.frame = now
+    VGDNotice.render(VGDNotice.queue, now)
+end
+
 function VGDNotice.render(list, now)
     if type(list) ~= "table" or #list == 0 then return end
     now = tonumber(now) or GetGameTimer()
     for i = #list, 1, -1 do
-        if now - (tonumber(list[i].at) or now) > 6000 then table.remove(list, i) end
+        local ttl = tonumber(list[i].ttl) or 6000
+        if now - (tonumber(list[i].at) or now) > ttl then table.remove(list, i) end
     end
     if #list == 0 then return end
     local w, h = NoticeScreen()
@@ -23824,7 +23884,7 @@ function VGDNotice.render(list, now)
         local toast = list[i]
         local age = now - (tonumber(toast.at) or now)
         local alpha = math.min(1.0, math.max(0.0, age / 180.0))
-        local remaining = 6000 - age
+        local remaining = (tonumber(toast.ttl) or 6000) - age
         if remaining < 450 then alpha = math.min(alpha, remaining / 450.0) end
         if alpha > 0.01 then
             local text = tostring(toast.text or "")
@@ -40480,38 +40540,36 @@ local FA = (function(O,S,B)
 --   mission vehicles/props, never a networked entity.
 --
 --   Vehicle actions never request control. A bare request-control event is
---   refused on this build, so every vehicle effect takes either the seated
---   path (the local body fills a free driver seat, which makes this client the
---   simulation owner, and every direct write is real) or the event path
---   (no-damage blast, network explosion, tyre burst, ragdoll request). No
---   row waits on NetworkHasControlOfEntity. An occupied Delete wreck the car
---   through the vehicle-attached network explosion; an occupied Steal leaves a
---   local-only mission copy at the anchor, deleted on stop.
+--   refused on this build (WaveShield V4 ships sv_filterRequestControl=4), so
+--   every vehicle effect uses the path FiveM accepts: it enters. The local
+--   body is put in the driver seat with SetPedIntoVehicle; the seat swap
+--   removes the pilot and makes this client the vehicle's simulation owner,
+--   then the original direct effect runs (force, engine, freeze, burst,
+--   delete, tow) and the body returns to its baseline. Remove Pilot and Steal
+--   are the same carjack without and with keeping the seat. Explode is the one
+--   row that needs no seat: NetworkExplodeVehicle is the vehicle-attached path
+--   the server already accepts.
 --
 -- Cleanup
 --   Stop order is fixed: abort jobs, return the borrowed Crush selection,
---   release the tow, end the seat session, delete local copies, clear
---   listeners, unlock and unhook, destroy any script camera, release the
---   on-foot body and chassis holds, clear focus. Each hold is only released if
---   this module set it.
+--   release the tow, end the seat session, clear listeners, unlock and unhook,
+--   destroy any script camera, release the on-foot body and chassis holds,
+--   clear focus. Each hold is only released if this module set it.
 --
 -- Residual risk
 --   * Server authority over distance, vehicle ownership and damage is not
---     bypassed by a client camera. A towed or brought car can be resynced away
---     by the server.
---   * A car driven by another player is only reachable through event
---     primitives (no-damage blast, network explosion, tyre burst, ragdoll
---     request). Direct writes are reserved for cars whose driver seat this
---     client occupies.
---   * The launch and push bursts are the same inaudible, invisible, noDamage
---     tag the base Launch Player row sends (damageScale 5, f210 == 0, types 4
---     and 5). A custom explosion logger still sees them; this module never
---     sends the raw damaging type-7 blast that WaveShield's recipe cancels.
---   * Occupied Delete is a silent network explosion: the wreck stays until the
---     server's own cleanup removes it.
---   * Occupied Steal spawns a local-only mission copy at the anchor: no
---     network id, deleted on stop or after the TTL. A client-side entity-pool
---     scanner can still see it while it lives.
+--     bypassed by a client camera. A car the server does not hand to this
+--     client can be resynced away after the body leaves the seat.
+--   * The seat entry, the pilot displacement and the ownership handoff are
+--     real vehicle state changes. They replicate like a normal carjack and the
+--     server sees the seat change; only the AC's event filter is avoided, not
+--     the state itself.
+--   * Direct vehicle writes are only made while the body occupies the driver
+--     seat. The car keeps the state the action wrote after the seat is
+--     released; the server may resync a transform it does not accept.
+--   * Explode uses NetworkExplodeVehicle exactly like the base menu does (the
+--     event carries the vehicle id); this module never sends a raw
+--     ADD_EXPLOSION blast.
 --   * Spawn rows create local mission vehicles/props, never a networked
 --     entity; nearby clients do not see them.
 --   * An unmodelled camera reader on a guard absent from the corpus can still
@@ -40561,19 +40619,30 @@ C.LISTEN_MIN    = 10.0
 C.LISTEN_MAX    = 500.0
 C.DECLARE_MS    = 250
 C.HOLD_MS       = 1000
-C.SEAT_MS       = 360
-C.SEAT_POLL_MS  = 25
-C.BLAST_SCALE   = 5.0
-C.BLAST_TYPE    = 4
-C.BLASTS        = 6
-C.BLAST_GAP_MS  = 25
-C.LOCAL_TTL_MS  = 60000
+C.SEAT_MS       = 1600
+C.SEAT_POLL_MS  = 50
 C.PICK_RADIUS   = 0.06
 C.PICK_RANGE    = 450.0
 C.NEAR_RANGE    = 7.0
-C.SPEED_MIN     = 0.1
+-- Click picking: the ray is the first pass, the cone is the rescue. A click
+-- on a visible body must land even when the shape test is mid-flight, the
+-- target moved between probes, or the ray stopped on glass. The cone is
+-- measured as lateral distance from the aim line to the nearest body point
+-- (head, chest, feet), so it scales with distance without a projection.
+C.PICK_LATERAL   = 1.35
+C.PICK_DEPTH_MIN = 0.3
+-- Carousel: selection rows are one class larger than the old 19.5/30
+-- geometry. The column slides between rows, the selected row grows and
+-- brightens as it reaches the centre, and its neighbours step down.
+C.CAR_LINE      = 38.0
+C.CAR_SIZE_MAX  = 26.0
+C.CAR_SIZE_MIN  = 18.5
+C.CAR_EASE      = 18.0
+C.CAR_SNAP      = 1.75
+C.CAR_VISIBLE   = 2.6
+C.SPEED_MIN     = 1.0
 C.SPEED_MAX     = 3.0
-C.SPEED_STEP    = 0.1
+C.SPEED_STEP    = 1.0
 C.FOV_MIN       = 30.0
 C.FOV_MAX       = 120.0
 C.FOV_STEP      = 1.0
@@ -40682,12 +40751,14 @@ FA.y = 0.0
 FA.z = 0.0
 FA.pitch = 0.0
 FA.yaw = 0.0
-FA.speed = 1.0
+FA.speed = 3.0
 FA.speedLabel = "NORMAL"
 FA.fov = C.CAM_FOV
 FA.range = C.LISTEN_MAX
 FA.action = 1
 FA.scroll = 0
+FA.carPos = nil
+FA.carAt = 0
 FA.models = { plane = 1, tank = 1, boat = 1, prop = 1, destroy = 1 }
 FA.hoverPed = 0
 FA.hoverVeh = 0
@@ -40725,8 +40796,6 @@ FA.seatVeh = 0
 FA.dance = nil
 FA.holdSuppressUntil = 0
 FA.recallAt = 0
-FA.locals = {}
-FA.nextLocalSweep = 0
 FA.crushSid = nil
 FA.crushPrev = nil
 FA.crushPrevSet = false
@@ -40781,15 +40850,26 @@ H.menuOpen = function()
         or Menu.SelectingBind == true
 end
 
+-- Freecam feedback rides the same logo card as every other surface: push into
+-- the shared notice queue, keep the local fields for the harness seams and for
+-- a build where the notice module is absent (the plain fallback draw below).
 H.toast = function(text, ms)
     FA.toastText = text
     FA.toastUntil = O.now() + (ms or 1600)
+    local notice = type(Menu) == "table" and Menu.__vgdNotice or nil
+    if type(notice) == "table" and type(notice.push) == "function" then
+        pcall(notice.push, tostring(text), ms or 2200)
+    end
 end
 
 H.notice = function(text, ms)
     FA.noticeText = text
     FA.noticeAt = O.now()
     FA.noticeUntil = FA.noticeAt + (ms or 3000)
+    local notice = type(Menu) == "table" and Menu.__vgdNotice or nil
+    if type(notice) == "table" and type(notice.push) == "function" then
+        pcall(notice.push, tostring(text), ms or 3000)
+    end
 end
 
 H.keyDown = function(api, code)
@@ -41989,6 +42069,47 @@ H.pollAim = function()
     end
 end
 
+-- The click frame samples the crosshair once more, synchronously. The async
+-- probe is fresh almost every frame, but a click can land on the frame the
+-- probe restarted or read a sample taken before a moving target crossed the
+-- line. The synchronous LOS probe returns its result on the spot: one call
+-- at the press, no yield, no per-frame cost. On builds without it the cached
+-- async sample stands and the cone pass still resolves the click.
+H.refreshAimSync = function()
+    if type(StartExpensiveSynchronousShapeTestLosProbe) ~= "function"
+        or type(GetShapeTestResult) ~= "function" then
+        return false
+    end
+    local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
+    local ex = FA.x + dir.x * C.AIM_RANGE
+    local ey = FA.y + dir.y * C.AIM_RANGE
+    local ez = FA.z + dir.z * C.AIM_RANGE
+    local ok, handle = pcall(StartExpensiveSynchronousShapeTestLosProbe,
+        FA.x, FA.y, FA.z, ex, ey, ez, -1, PlayerPedId(), 7)
+    if not ok or type(handle) ~= "number" or handle == 0 then return false end
+    local status, didHit, coords, ent = nil, nil, nil, nil
+    for _ = 1, 4 do
+        local okRead, st, hit, c, _, e = pcall(GetShapeTestResult, handle)
+        if not okRead then return false end
+        status, didHit, coords, ent = st, hit, c, e
+        if status ~= 1 then break end
+    end
+    if status ~= 2 and status ~= true then return false end
+    if coords and type(coords.x) == "number" then
+        FA.aimX, FA.aimY, FA.aimZ = coords.x, coords.y, coords.z
+    end
+    if (didHit == true or didHit == 1) and coords
+        and type(coords.x) == "number" then
+        FA.aimEntity = type(ent) == "number" and ent or 0
+        FA.aimHit = true
+    else
+        FA.aimEntity = 0
+        FA.aimHit = false
+    end
+    FA.aimProbeAt = O.now()
+    return true
+end
+
 H.updateAim = function(now)
     H.pollAim()
     if FA.aimHandle ~= 0 then
@@ -42021,6 +42142,84 @@ H.rayAim = function()
         z = FA.z + dir.z * C.AIM_RANGE
     end
     return { x = x, y = y, z = z }, FA.aimEntity, hit
+end
+
+-- Click picking, second pass. A click is a point the operator places on a
+-- visible body, and the shape test is only one way to read that point: it
+-- misses a target that moved between two 16 ms probes, that stands behind a
+-- window or a door, or that sits just outside the probe's thickness. The
+-- rescue pass measures each player's body points against the crosshair line
+-- itself — lateral distance in metres, forward depth positive — and keeps the
+-- closest. Fixed metric tolerance, so it behaves the same at 10 m and 300 m.
+H.bodyAimPoints = function(ped)
+    local points = nil
+    if type(GetPedBoneCoords) == "function" then
+        points = {}
+        for _, bone in ipairs({ 31086, 24818 }) do
+            local ok, coords = pcall(GetPedBoneCoords, ped, bone, 0.0, 0.0, 0.0)
+            if ok and coords and type(coords.x) == "number" then
+                points[#points + 1] = coords
+            end
+        end
+        if #points == 0 then points = nil end
+    end
+    if not points then
+        local ok, coords = pcall(GetEntityCoords, ped)
+        if not ok or not coords or type(coords.x) ~= "number" then return nil end
+        points = {
+            { x = coords.x, y = coords.y, z = coords.z + 0.10 },
+            { x = coords.x, y = coords.y, z = coords.z + 1.00 },
+            { x = coords.x, y = coords.y, z = coords.z + 1.72 },
+        }
+    end
+    return points
+end
+
+H.coneScore = function(ped, dir)
+    local points = H.bodyAimPoints(ped)
+    if not points then return nil end
+    local best = nil
+    for i = 1, #points do
+        local p = points[i]
+        local dx, dy, dz = p.x - FA.x, p.y - FA.y, p.z - FA.z
+        local depth = dx * dir.x + dy * dir.y + dz * dir.z
+        if depth > C.PICK_DEPTH_MIN then
+            local lateral2 = dx * dx + dy * dy + dz * dz - depth * depth
+            if lateral2 < 0.0 then lateral2 = 0.0 end
+            -- The depth term only orders exact lateral ties: two players on
+            -- the same line resolve to the one in front, never the one behind.
+            local lateral = math.sqrt(lateral2) / C.PICK_LATERAL
+                + depth * 0.00001
+            if not best or lateral < best then best = lateral end
+        end
+    end
+    return best
+end
+
+H.conePickPlayer = function()
+    local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
+    local me = PlayerPedId()
+    local players = GetActivePlayers() or {}
+    local best, bestScore = 0, 1.0
+    for i = 1, #players do
+        local ped = GetPlayerPed(players[i])
+        if type(ped) == "number" and ped ~= 0 and ped ~= me
+            and DoesEntityExist(ped) then
+            local dead = false
+            if type(IsEntityDead) == "function" then
+                local okDead, value = pcall(IsEntityDead, ped)
+                dead = okDead and (value == true or value == 1)
+            end
+            if not dead then
+                local score = H.coneScore(ped, dir)
+                if score and score <= bestScore then
+                    best = ped
+                    bestScore = score
+                end
+            end
+        end
+    end
+    return best
 end
 
 H.playerForPed = function(ped)
@@ -42086,6 +42285,12 @@ H.pickPlayer = function()
             if player then return entity end
         end
     end
+
+    -- Ray missed the ped (glass, a moving target, a pending probe): resolve
+    -- the click from the body points around the crosshair line instead of
+    -- insisting the operator click again.
+    local coned = H.conePickPlayer()
+    if coned ~= 0 then return coned end
 
     local best, bestD = 0, C.NEAR_RANGE + 1.0
     local players = GetActivePlayers() or {}
@@ -42221,19 +42426,24 @@ end
 -- ACTION HELPERS
 -- ---------------------------------------------------------------------------
 -- ---------------------------------------------------------------------------
--- OWNERSHIP
+-- OWNERSHIP — THE DRIVER SEAT IS THE PERMISSION
 -- ---------------------------------------------------------------------------
--- A client can only write to a networked vehicle it simulates. The server
--- refuses a bare request-control event on this build (WaveShield V4 ships
--- sv_filterRequestControl=4), so the old NetworkRequestControlOfEntity wait
--- loops always expired in "No vehicle control".
+-- A client can only write to a vehicle it simulates. On this build the server
+-- drops a bare request-control event (WaveShield V4 ships
+-- sv_filterRequestControl=4), so NetworkRequestControlOfEntity never lands and
+-- the old wait loops always expired in "No vehicle control".
 --
--- The accepted lever is the driver seat: the local body warps into an empty
--- driver seat, the client becomes the simulation owner and every direct write
--- is real. H.endDance puts the body back. When the driver seat is occupied -
--- the victim's own car - ownership cannot be acquired from this side; those
--- actions run their event branch instead (blast, explosion, burst wheels,
--- ragdoll), which are paths the server already accepts.
+-- The path FiveM accepts is the one a player uses: get in. The local body is
+-- placed in the driver seat with SetPedIntoVehicle; the seat swap removes the
+-- pilot (ClearPedTasksImmediately + TaskLeaveVehicle run on the displaced ped,
+-- and the game drags out whatever still holds the seat), and the entering
+-- player becomes the vehicle's simulation owner. Every direct write that
+-- follows is real and replicates. H.endDance puts the body back on its
+-- baseline; the vehicle keeps the state the action gave it.
+--
+-- Explode is the one row that does not need the seat: NetworkExplodeVehicle is
+-- the vehicle-attached path the server already accepts (f210 != 0), used
+-- exactly as the base menu uses it.
 
 H.hasControl = function(entity)
     if not entity or entity == 0 then return false end
@@ -42242,30 +42452,21 @@ H.hasControl = function(entity)
     return ok and (value == true or value == 1)
 end
 
-H.freeDriverSeat = function(veh)
-    if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
-    if type(IsVehicleSeatFree) == "function" then
-        local ok, free = pcall(IsVehicleSeatFree, veh, -1)
-        if ok then return free == true or free == 1 end
-    end
-    if type(GetPedInVehicleSeat) == "function" then
-        local ok, ped = pcall(GetPedInVehicleSeat, veh, -1)
-        if ok then return ped == 0 end
-    end
-    return false
-end
-
 H.seatedAsDriver = function(veh, ped)
     if type(GetPedInVehicleSeat) ~= "function" then return H.hasControl(veh) end
     local ok, value = pcall(GetPedInVehicleSeat, veh, -1)
     return ok and value == ped
 end
 
+-- Take the driver seat. The seat is the permission: FiveM makes the entering
+-- player the vehicle's simulation owner, so the direct writes that follow are
+-- real state changes, not client-side lies. The pilot is removed by the seat
+-- swap itself; the task calls let an NPC leave cleanly and the repeated claim
+-- handles a remote client fighting the seat for a frame.
 H.beginDance = function(veh, gen)
     if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
     if FA.seatVeh == veh then return true end
     if FA.seatVeh ~= 0 then H.endDance() end
-    if not H.freeDriverSeat(veh) then return false end
 
     local ped = PlayerPedId()
     if not ped or ped == 0 or not DoesEntityExist(ped) then return false end
@@ -42279,17 +42480,28 @@ H.beginDance = function(veh, gen)
     end
 
     -- The seat entry from a held body is a teleport from the guard's point of
-    -- view; declare it exactly the way the body teleport does. The seat itself
-    -- is what makes this client the simulation owner, so the direct writes that
-    -- follow are real and replicate.
+    -- view; declare it exactly the way the body teleport does. The hold is
+    -- released first: a frozen body cannot be seated cleanly.
     H.declareTeleport()
+    H.releaseBody()
     pcall(SetEntityAsMissionEntity, veh, true, true)
-    pcall(SetPedIntoVehicle, ped, veh, -1)
 
     local start = GetGameTimer()
     while GetGameTimer() - start < C.SEAT_MS do
         if not H.alive(gen) then break end
-        if H.seatedAsDriver(veh, ped) or H.hasControl(veh) then break end
+        if H.seatedAsDriver(veh, ped) then break end
+        local driver = 0
+        if type(GetPedInVehicleSeat) == "function" then
+            local ok, value = pcall(GetPedInVehicleSeat, veh, -1)
+            if ok then driver = value end
+        end
+        if driver ~= 0 and driver ~= ped then
+            pcall(ClearPedTasksImmediately, driver)
+            if type(TaskLeaveVehicle) == "function" then
+                pcall(TaskLeaveVehicle, driver, veh, 16)
+            end
+        end
+        pcall(SetPedIntoVehicle, ped, veh, -1)
         H.wait(C.SEAT_POLL_MS)
     end
 
@@ -42393,72 +42605,24 @@ H.restoreCrushTarget = function()
     end
 end
 
--- Runs a vehicle effect through the strongest accepted path. The direct branch
--- is only reachable with a free driver seat; otherwise the event branch runs on
--- server-accepted primitives. Both branches stay inside the freecam job
--- generation, so a stop aborts the sequence.
-H.vehicleEffect = function(veh, direct, event)
+-- Vehicle effects run on the seat, always. No request-control event, no event
+-- fallback: take the driver seat, run the direct effect, put the body back.
+-- The 120 ms after the effect gives the last owned write one replication pass
+-- before the body leaves the seat.
+H.vehicleEffect = function(veh, direct)
     if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
     H.job(function(gen)
-        if H.freeDriverSeat(veh) and H.beginDance(veh, gen) then
-            local ok, result = pcall(direct, veh, gen)
-            H.endDance()
-            if ok and result ~= false then return end
+        if not H.alive(gen) then return end
+        if not H.beginDance(veh, gen) then
+            if H.alive(gen) then H.toast("Carjack failed") end
+            return
         end
-        if H.alive(gen) then pcall(event, veh, gen) end
+        local ok, err = pcall(direct, veh, gen)
+        if not ok then H.emit("vehicle action: %s", tostring(err)) end
+        if H.alive(gen) then H.wait(120) end
+        H.endDance()
     end)
     return true
-end
-
--- ADD_EXPLOSION 0xE3AD2BDBAEE269AC with the ninth noDamage argument, exactly
--- the tag the base Online > Troll Launch Player row sends (damageScale 5.0,
--- inaudible, invisible, no shake, noDamage true). The positive damageScale is
--- what gives the blast its radial impulse; noDamage keeps health untouched.
--- This module never sends a raw damaging blast: a damageScale > 0 blast with
--- vehicleNetworkId == 0 is the signature WaveShield V4's explosion module
--- cancels and reports (see the explode-vehicle note below), and type 7 in
--- particular is the public recipe's target. Launch/push use types 4 and 5.
-H.blastAt = function(x, y, z, exType, scale, audible, invisible, shake, noDamage)
-    if type(x) ~= "number" or type(y) ~= "number" or type(z) ~= "number" then
-        return false
-    end
-    local kind = tonumber(exType) or C.BLAST_TYPE
-    local power = tonumber(scale) or C.BLAST_SCALE
-    if type(Citizen) == "table" and type(Citizen.InvokeNative) == "function" then
-        return pcall(Citizen.InvokeNative, 0xE3AD2BDBAEE269AC,
-            x, y, z, kind, power,
-            audible == true, invisible ~= false, shake or 0.0, noDamage ~= false)
-    end
-    if type(AddExplosion) ~= "function" then return false end
-    return pcall(AddExplosion, x, y, z, kind, power,
-        audible == true, invisible ~= false, shake or 0.0, noDamage ~= false)
-end
-
-H.blastLift = function(veh, exType, blasts, message)
-    H.job(function(gen)
-        local count = math.max(1, tonumber(blasts) or C.BLASTS)
-        for _ = 1, count do
-            if not H.alive(gen) or not DoesEntityExist(veh) then break end
-            local c = GetEntityCoords(veh)
-            H.blastAt(c.x, c.y, c.z + 0.6, exType or C.BLAST_TYPE)
-            H.wait(C.BLAST_GAP_MS + math.random(0, 8))
-        end
-        if H.alive(gen) and message then H.toast(message) end
-    end)
-end
-
-H.blastPush = function(veh, dir, blasts, message)
-    H.job(function(gen)
-        local count = math.max(1, tonumber(blasts) or 3)
-        for _ = 1, count do
-            if not H.alive(gen) or not DoesEntityExist(veh) then break end
-            local c = GetEntityCoords(veh)
-            H.blastAt(c.x - dir.x * 4.0, c.y - dir.y * 4.0, c.z + 0.5,
-                5, C.BLAST_SCALE)
-            H.wait(C.BLAST_GAP_MS + math.random(0, 8))
-        end
-        if H.alive(gen) and message then H.toast(message) end
-    end)
 end
 
 H.burstWheels = function(veh)
@@ -42475,113 +42639,53 @@ H.burstWheels = function(veh)
     return true
 end
 
--- Local mission copy. isNetwork is false on both paths, so the entity never
--- reaches the server: no network id, no spawn event, no sync. The house
--- primitive is tried first; a plain local CreateVehicle is the fallback. Both
--- are deleted on stop or after the TTL by the sweep.
-H.spawnEphemeral = function(model, x, y, z, heading, ttl)
-    if type(model) ~= "number" or model == 0 then return 0 end
-    local veh = 0
-    local api = H.susano()
-    if api and type(api.CreateSpoofedVehicle) == "function" then
-        local ok, value = pcall(api.CreateSpoofedVehicle, model,
-            x, y, z, heading or 0.0, false, false, false)
-        if ok and type(value) == "number" then veh = value end
-    end
-    if (not veh or veh == 0) then
-        if type(CreateVehicle) ~= "function" then return 0 end
-        veh = CreateVehicle(model, x, y, z, heading or 0.0, false, false)
-    end
-    if not veh or veh == 0 or not DoesEntityExist(veh) then return 0 end
-    pcall(SetEntityAsMissionEntity, veh, true, true)
-    FA.locals[#FA.locals + 1] = {
-        entity = veh,
-        dropAt = O.now() + (ttl or C.LOCAL_TTL_MS),
-    }
-    return veh
-end
-
-H.clearLocals = function()
-    for i = #FA.locals, 1, -1 do
-        local record = FA.locals[i]
-        FA.locals[i] = nil
-        if record and record.entity and DoesEntityExist(record.entity) then
-            pcall(SetEntityAsMissionEntity, record.entity, true, true)
-            pcall(DeleteEntity, record.entity)
-            if type(DeleteVehicle) == "function" then
-                pcall(DeleteVehicle, record.entity)
-            end
-        end
-    end
-end
-
-H.sweepLocals = function(now)
-    for i = #FA.locals, 1, -1 do
-        local record = FA.locals[i]
-        if not record or now >= record.dropAt
-            or not DoesEntityExist(record.entity) then
-            if record and record.entity then
-                pcall(SetEntityAsMissionEntity, record.entity, true, true)
-                pcall(DeleteEntity, record.entity)
-            end
-            table.remove(FA.locals, i)
-        end
-    end
-end
-
--- Occupied-car branch of Steal: a local mission copy at the freecam body.
--- Nothing is written to the server and the copy is deleted on stop or TTL.
-H.cloneAtBody = function(veh, gen, message)
-    if not DoesEntityExist(veh) then return false end
-    local model = GetEntityModel(veh)
-    if type(model) ~= "number" or model == 0 then
-        H.toast("Clone failed")
-        return false
-    end
-    if not H.loadModel(model, 4000, gen) then
-        H.toast("Clone failed")
-        return false
-    end
-    local copy = H.spawnEphemeral(model, FA.bodyX, FA.bodyY, FA.bodyZ,
-        FA.bodyHeading or 0.0)
-    if type(SetModelAsNoLongerNeeded) == "function" then
-        pcall(SetModelAsNoLongerNeeded, model)
-    end
-    if copy == 0 then
-        H.toast("Clone failed")
-        return false
-    end
-    if type(GetVehicleNumberPlateText) == "function"
-        and type(SetVehicleNumberPlateText) == "function" then
-        local plate = GetVehicleNumberPlateText(veh)
-        if type(plate) == "string" and plate ~= "" then
-            pcall(SetVehicleNumberPlateText, copy, plate)
-        end
-    end
-    H.toast(message or "Vehicle cloned")
-    return true
-end
-
+-- Take the driver seat, bring the car to the body anchor and keep the body in
+-- it. This is the original carjack(keep): the seat stays, so the stolen car
+-- becomes the body baseline and the hold treats it as the body's own vehicle.
 H.stealVehicle = function(veh)
-    H.vehicleEffect(veh,
-        function()
-            local snap = FA.dance
-            if not snap then return end
-            H.declareTeleport()
-            pcall(SetEntityCoordsNoOffset, veh, snap.x, snap.y, snap.z,
-                false, false, false)
-            pcall(SetEntityHeading, veh, snap.heading or 0.0)
-            pcall(SetEntityVelocity, veh, 0.0, 0.0, 0.0)
-            pcall(SetVehicleDoorsLocked, veh, 1)
-            H.wait(120)
-            H.toast("Vehicle brought")
-        end,
-        function(veh2, gen)
-            -- The occupied car cannot be taken from this side: its driver owns
-            -- the simulation. The row still delivers a real car at the anchor
-            -- as a local-only mission copy, deleted on stop or TTL.
-            H.cloneAtBody(veh2, gen, "Occupied  |  local copy")
-        end)
+    H.job(function(gen)
+        if not H.alive(gen) or not DoesEntityExist(veh) then return end
+        local ped = PlayerPedId()
+        local driver = 0
+        if type(GetPedInVehicleSeat) == "function" then
+            local ok, value = pcall(GetPedInVehicleSeat, veh, -1)
+            if ok then driver = value end
+        end
+        if driver == ped then
+            H.toast("You are the driver")
+            return
+        end
+        if not H.beginDance(veh, gen) then
+            if H.alive(gen) then H.toast("Carjack failed") end
+            return
+        end
+        local snap = FA.dance
+        if not snap then
+            H.endDance()
+            H.toast("Carjack failed")
+            return
+        end
+        H.declareTeleport()
+        pcall(SetEntityCoordsNoOffset, veh, snap.x, snap.y, snap.z,
+            false, false, false)
+        pcall(SetEntityHeading, veh, snap.heading or 0.0)
+        pcall(SetEntityVelocity, veh, 0.0, 0.0, 0.0)
+        pcall(SetVehicleDoorsLocked, veh, 1)
+        H.wait(120)
+        if not H.alive(gen) then
+            H.endDance()
+            return
+        end
+        -- Keep the seat: the body now rides in the stolen car. That car becomes
+        -- the body baseline, so the hold treats it as the body's own vehicle.
+        FA.bodyX, FA.bodyY, FA.bodyZ = snap.x, snap.y, snap.z
+        FA.bodyHeading = snap.heading or 0.0
+        FA.bodyVeh = veh
+        FA.bodySeat = -1
+        FA.seatVeh = 0
+        FA.dance = nil
+        H.toast("Vehicle stolen")
+    end)
 end
 
 H.damage = function(target, damage, weaponName, flags)
@@ -42825,6 +42929,8 @@ H.attachProp = function(model, aim)
     end)
 end
 
+-- Remove Pilot Vehicle: the original row. Taking the seat pushes the pilot out
+-- (the seat swap plus the task leave), then the body returns to its baseline.
 H.ejectPilot = function(veh)
     H.job(function(gen)
         if not H.alive(gen) or not DoesEntityExist(veh) then return end
@@ -42833,130 +42939,125 @@ H.ejectPilot = function(veh)
             local ok, value = pcall(GetPedInVehicleSeat, veh, -1)
             if ok then driver = value end
         end
-        if driver == 0 or driver == PlayerPedId() then
-            H.toast("No pilot")
+        if driver == 0 then
+            H.toast("No driver")
             return
         end
-        if H.ragdoll(driver) then
-            H.toast("Pilot ragdolled")
-        else
-            H.toast("Pilot request failed")
+        if driver == PlayerPedId() then
+            H.toast("You are the driver")
+            return
         end
+        if not H.beginDance(veh, gen) then
+            if H.alive(gen) then H.toast("Carjack failed") end
+            return
+        end
+        H.endDance()
+        H.toast("Pilot removed")
     end)
 end
 
 H.wheels = function(veh)
     H.vehicleEffect(veh,
-        function(v)
+        function(v, gen)
             if type(SetVehicleWheelsCanBreak) == "function" then
                 pcall(SetVehicleWheelsCanBreak, v, true)
             end
-            H.burstWheels(v)
-            H.wait(120)
+            if type(SetVehicleWheelsCanBreakOffWhenBlowUp) == "function" then
+                pcall(SetVehicleWheelsCanBreakOffWhenBlowUp, v, true)
+            end
+            local untilAt = O.now() + 1500
+            while O.now() < untilAt and DoesEntityExist(v) do
+                if not H.alive(gen) then return end
+                H.burstWheels(v)
+                H.wait(100)
+            end
             H.toast("Wheels broken")
-        end,
-        function(v)
-            H.burstWheels(v)
-            H.toast("Occupied  |  wheels burst")
         end)
 end
 
--- Stop and Disable share the immobilizer shape: the burst tyre state is the
--- synced half every client keeps. With a free driver seat the engine and
--- undriveable writes are real while this client owns the car; on an occupied
--- car they stay local, and the burst is what the server retains.
-H.stopVehicle = function(veh, message)
-    H.vehicleEffect(veh,
-        function(v)
-            H.burstWheels(v)
-            pcall(SetVehicleUndriveable, v, true)
-            pcall(SetVehicleEngineOn, v, false, true, true)
-            H.wait(150)
-            H.toast(message or "Vehicle stopped")
-        end,
-        function(v)
-            -- The burst is the only write the server keeps for a car this
-            -- client does not simulate; the engine/undriveable flags would be
-            -- local lies, so the event branch does not write them.
-            H.burstWheels(v)
-            H.toast("Occupied  |  tyres burst")
-        end)
-end
-
+-- Freeze and Disable are the original timed effects: the car is held for two
+-- seconds while the body owns the seat, then the previous state is restored.
 H.freezeVehicle = function(veh)
-    H.stopVehicle(veh, "Vehicle frozen")
+    H.vehicleEffect(veh,
+        function(v, gen)
+            local wasFrozen = false
+            if type(IsEntityPositionFrozen) == "function" then
+                local ok, frozen = pcall(IsEntityPositionFrozen, v)
+                if ok and (frozen == true or frozen == 1) then wasFrozen = true end
+            end
+            local untilAt = O.now() + 2000
+            while O.now() < untilAt and DoesEntityExist(v) do
+                if not H.alive(gen) then break end
+                pcall(FreezeEntityPosition, v, true)
+                H.wait(50)
+            end
+            if not wasFrozen and DoesEntityExist(v) then
+                pcall(FreezeEntityPosition, v, false)
+            end
+            H.toast("Vehicle frozen")
+        end)
 end
 
 H.disableVehicle = function(veh)
-    H.stopVehicle(veh, "Vehicle disabled")
+    H.vehicleEffect(veh,
+        function(v, gen)
+            local wasRunning = true
+            if type(GetIsVehicleEngineRunning) == "function" then
+                local ok, running = pcall(GetIsVehicleEngineRunning, v)
+                if ok and (running == false or running == 0) then
+                    wasRunning = false
+                end
+            end
+            local untilAt = O.now() + 2000
+            while O.now() < untilAt and DoesEntityExist(v) do
+                if not H.alive(gen) then break end
+                pcall(SetVehicleEngineOn, v, false, true, true)
+                pcall(SetVehicleUndriveable, v, true)
+                H.wait(50)
+            end
+            if DoesEntityExist(v) then
+                pcall(SetVehicleEngineOn, v, wasRunning, true, false)
+                pcall(SetVehicleUndriveable, v, false)
+            end
+            H.toast("Vehicle disabled")
+        end)
 end
 
--- Networked vehicle explosion: the blast is attached to the vehicle network id
--- (f210 != 0), the branch WaveShield V4's explosion module returns on. A raw
--- ADD_EXPLOSION is never sent from this module for destruction: a positive
--- damageScale with f210 == 0 is the signature that module cancels and reports,
--- and type 7 is the public recipe's target. A local, non-networked entity has
--- no network id to attach the event to and the loud path refuses instead of
--- producing the f210 == 0 signature (the Delete row can still remove a local
--- mission car, which never existed on the server).
-H.blowUp = function(veh, silent)
-    if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
-    local netId = 0
-    if type(NetworkGetEntityIsNetworked) == "function"
-        and type(NetworkGetNetworkIdFromEntity) == "function" then
-        local okNet, networked = pcall(NetworkGetEntityIsNetworked, veh)
-        if okNet and (networked == true or networked == 1) then
-            local okId, value = pcall(NetworkGetNetworkIdFromEntity, veh)
-            if okId and type(value) == "number" then netId = value end
-        end
-    end
-    if netId == 0 then return false end
-    if type(NetworkExplodeVehicle) ~= "function" then return false end
-    return pcall(NetworkExplodeVehicle, veh,
-        silent ~= true, silent == true, false)
-end
-
+-- Explode Vehicle: NetworkExplodeVehicle is the vehicle-attached explosion the
+-- server accepts (the event carries f210 != 0). No seat is needed and no raw
+-- ADD_EXPLOSION is ever sent from this module.
 H.explodeVehicle = function(veh)
-    if H.blowUp(veh, false) then
+    H.job(function(gen)
+        if not H.alive(gen) or not DoesEntityExist(veh) then return end
+        local ok = pcall(NetworkExplodeVehicle, veh, true, false, false)
+        if not ok and type(ExplodeVehicleInCutscene) == "function" then
+            pcall(ExplodeVehicleInCutscene, veh, true)
+        end
         H.toast("Vehicle exploded")
-    else
-        H.toast("Explosion unavailable")
-    end
+    end)
 end
 
 H.deleteVehicle = function(veh)
     H.vehicleEffect(veh,
-        function(v)
+        function(v, gen)
             pcall(SetEntityAsMissionEntity, v, true, true)
-            pcall(DeleteEntity, v)
-            if type(DeleteVehicle) == "function" then pcall(DeleteVehicle, v) end
-            H.wait(120)
-            local gone = not DoesEntityExist(v)
-            H.toast(gone and "Vehicle deleted" or "Delete failed")
-            return gone
-        end,
-        function(veh2)
-            -- An occupied car cannot be deleted from this side; the wreck is
-            -- the accepted effect and the server keeps the car entity.
-            if H.blowUp(veh2, true) then
-                H.toast("Occupied  |  vehicle wrecked")
-            else
-                H.toast("Occupied  |  wreck failed")
+            local untilAt = O.now() + 2000
+            while O.now() < untilAt and DoesEntityExist(v) do
+                if not H.alive(gen) then return end
+                pcall(DeleteEntity, v)
+                if type(DeleteVehicle) == "function" then pcall(DeleteVehicle, v) end
+                H.wait(50)
             end
+            H.toast(DoesEntityExist(v) and "Delete refused" or "Vehicle deleted")
         end)
 end
 
 H.launchVehicle = function(veh)
     H.vehicleEffect(veh,
         function(v)
-            pcall(SetEntityVelocity, v, 0.0, 0.0, 32.0)
-            pcall(ApplyForceToEntity, v, 1, 0.0, 0.0, 35.0,
+            pcall(ApplyForceToEntity, v, 3, 0.0, 0.0, 40.0,
                 0.0, 0.0, 0.0, 0, false, true, true, false, true)
-            H.wait(120)
             H.toast("Vehicle launched")
-        end,
-        function(veh2)
-            H.blastLift(veh2, C.BLAST_TYPE, C.BLASTS, "Vehicle launched")
         end)
 end
 
@@ -42973,30 +43074,21 @@ H.shootExistingVehicle = function(veh)
             pcall(ApplyForceToEntity, v, 1,
                 dir.x * 190.0, dir.y * 190.0, dir.z * 190.0 + 10.0,
                 0.0, 0.0, 0.0, 0, false, true, true, false, true)
-            H.wait(160)
             H.toast("Vehicle fired")
-        end,
-        function(veh2)
-            H.blastPush(veh2, dir, 3, "Vehicle fired")
         end)
 end
 
 -- Tow keeps the body in the driver seat for the whole link: that seat is the
 -- ownership. The car follows the camera from H.tickTow; E throws it and the
--- body is put back. An occupied car cannot be towed from this side, so the
--- action falls back to the launch blast instead of a dead toast.
+-- body is put back.
 H.startTow = function(veh)
     if not veh or veh == 0 or not DoesEntityExist(veh) then return end
     if FA.tow == veh then return end
     H.clearTow()
-    if not H.freeDriverSeat(veh) then
-        H.blastLift(veh, C.BLAST_TYPE, 4, "Tow blocked  |  vehicle launched")
-        return
-    end
     H.job(function(gen)
         if not H.alive(gen) then return end
         if not H.beginDance(veh, gen) then
-            if H.alive(gen) then H.toast("Tow unavailable") end
+            if H.alive(gen) then H.toast("Tow failed") end
             return
         end
         if not H.alive(gen) then
@@ -43029,7 +43121,6 @@ H.tickTow = function(now, ePressed)
         pcall(ApplyForceToEntity, veh, 3,
             dir.x * 150.0, dir.y * 150.0, dir.z * 150.0 + 30.0,
             0.0, 0.0, 0.0, 0, false, true, true, false, true)
-        pcall(SetEntityVelocity, veh, dir.x * 30.0, dir.y * 30.0, 25.0)
         H.clearTow()
         H.toast("Vehicle launched")
     end
@@ -43517,6 +43608,8 @@ end
 H.useAction = function()
     local action = D.actions[FA.action]
     if not action then return end
+    -- Every click re-samples the crosshair before the action reads a target.
+    H.refreshAimSync()
     local fn = D.run[action.id]
     if type(fn) ~= "function" then
         H.toast("Action unavailable")
@@ -43612,8 +43705,6 @@ FA.arm = function()
     FA.guardNames = policy.waveNames
     FA.toastText = nil
     FA.toastUntil = 0
-    H.clearLocals()
-    FA.locals = {}
     FA.seatVeh = 0
     FA.dance = nil
     FA.holdSuppressUntil = 0
@@ -43621,12 +43712,13 @@ FA.arm = function()
     FA.crushSid = nil
     FA.crushPrev = nil
     FA.crushPrevSet = false
-    FA.nextLocalSweep = 0
     FA.tow = 0
     FA.towReq = 0
     if #D.actions > 0 then
         FA.action = math.max(1, math.min(#D.actions, FA.action or 1))
     end
+    FA.carPos = FA.action
+    FA.carAt = 0
 
     H.saveBody(ped)
     H.setIntent(true)
@@ -43679,7 +43771,6 @@ FA.stop = function(reason)
     H.restoreCrushTarget()
     H.clearTow()
     H.endDance()
-    H.clearLocals()
     H.clearListeners()
 
     if FA.mode == "native" then
@@ -43712,6 +43803,8 @@ FA.stop = function(reason)
     FA.toastText = nil
     FA.toastUntil = 0
     FA.lastScroll = 0
+    FA.carPos = nil
+    FA.carAt = 0
     FA.bodyVeh = 0
     FA.bodySeat = -2
     FA.seatVeh = 0
@@ -43743,9 +43836,35 @@ FA.isActive = function()
     return FA.active
 end
 
+-- Two surfaces own a Freecam Speed row (Exploit and Lumia > Freecam). Without
+-- a mirror the stale row wins at arm time, because H.syncMenu applies every
+-- row with that name in category order. One write keeps both rows on the value
+-- the camera is actually using.
+H.syncSpeedRows = function(value)
+    if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then return end
+    for i = 1, #Menu.Categories do
+        local category = Menu.Categories[i]
+        if type(category) == "table" and type(category.tabs) == "table" then
+            for j = 1, #category.tabs do
+                local tab = category.tabs[j]
+                if type(tab) == "table" and type(tab.items) == "table" then
+                    for k = 1, #tab.items do
+                        local item = tab.items[k]
+                        if type(item) == "table" and item.name == "Freecam Speed"
+                            and item.type == "slider" then
+                            item.value = value
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
 FA.setSpeed = function(value)
     if type(value) ~= "number" then return FA.speed end
     FA.speed = math.max(C.SPEED_MIN, math.min(C.SPEED_MAX, value))
+    H.syncSpeedRows(FA.speed)
     return FA.speed
 end
 
@@ -43844,23 +43963,24 @@ H.render = function(now)
 
     local w, h = H.screenSize()
     local s = math.max(0.8, math.min(1.6, h / 1080.0))
-    local size = 19.5 * s
-    local line = 30.0 * s
+    local size = C.CAR_SIZE_MAX * s
+    local line = C.CAR_LINE * s
 
     local function centered(text, y, textSize, alpha, weight)
         local width = H.measure(text, textSize)
         local x = (w - width) * 0.5
         H.outlinedText(x, y, text, textSize, 1.0, 1.0, 1.0, alpha)
         if weight then
-            local off = math.min(0.75, math.max(0.4, 0.45 * s))
-            H.outlinedText(x - off, y, text, textSize, 1.0, 1.0, 1.0, alpha)
-            H.outlinedText(x + off, y, text, textSize, 1.0, 1.0, 1.0, alpha)
+            local off = math.min(0.8, math.max(0.45, 0.5 * s))
+            local side = alpha * weight
+            H.outlinedText(x - off, y, text, textSize, 1.0, 1.0, 1.0, side)
+            H.outlinedText(x + off, y, text, textSize, 1.0, 1.0, 1.0, side)
         end
     end
 
     if FA.pending then
         local y = h - 104.0 * s
-        centered("LINKING CAMERA", y, size, 0.95, true)
+        centered("LINKING CAMERA", y, 19.5 * s, 0.95, true)
         centered("WAITING FOR THE DECLARATION", y + 28.0 * s, 13.5 * s, 0.42)
         return
     end
@@ -43869,33 +43989,71 @@ H.render = function(now)
         H.crosshair(w, h)
     end
 
-    if not D.actions[FA.action] then return end
-
     local count = #D.actions
-    local window = math.min(5, count)
-    local start = FA.action - math.floor(window * 0.5)
-    if start < 1 then start = 1 end
-    if start + window - 1 > count then start = count - window + 1 end
-    if start < 1 then start = 1 end
-    FA.scroll = start
+    if count == 0 or not D.actions[FA.action] then return end
 
-    local baseY = h - 48.0 * s - (window - 1) * line
-    for i = start, start + window - 1 do
-        local selected = (i == FA.action)
-        local distance = math.abs(i - FA.action)
-        local alpha = 0.44
-        if distance == 1 then alpha = 0.62 end
-        if selected then alpha = 1.0 end
-        centered(D.actions[i].label, baseY + (i - start) * line, size,
-            alpha, selected)
+    -- The carousel glides between selections. FA.carPos is a continuous
+    -- position in action-index space: the selected index is the target and
+    -- the column eases toward it every render pass. A wheel step is always
+    -- one index (wrap included), so it always animates. A programmatic jump
+    -- (setAction, a rearm, a harness) is farther than one step and snaps
+    -- instead of sliding through rows the operator never scrolled past.
+    if FA.carPos == nil then FA.carPos = FA.action end
+    local delta = (FA.action - FA.carPos) % count
+    if delta > count * 0.5 then delta = delta - count end
+    if math.abs(delta) > C.CAR_SNAP then
+        FA.carPos = FA.action
+        FA.carAt = now
+    elseif math.abs(delta) > 0.0008 then
+        local dt = (now - (FA.carAt or now)) / 1000.0
+        FA.carAt = now
+        if dt > 0.1 then dt = 1.0 / 60.0 end
+        if dt > 0.0 then
+            FA.carPos = FA.carPos + delta * (1.0 - math.exp(-C.CAR_EASE * dt))
+            local remain = (FA.action - FA.carPos) % count
+            if remain > count * 0.5 then remain = remain - count end
+            if math.abs(remain) < 0.0008 then FA.carPos = FA.action end
+        end
+    else
+        FA.carPos = FA.action
+        FA.carAt = now
     end
 
-    if FA.toastText and now < FA.toastUntil then
-        centered(FA.toastText, baseY - line * 1.02, 15.0 * s, 0.92)
+    local pos = FA.carPos
+    local centerY = h - 48.0 * s - 2.0 * line
+    FA.scroll = math.floor(pos + 0.5)
+    for i = 1, count do
+        local d = (i - pos) % count
+        if d > count * 0.5 then d = d - count end
+        local ad = math.abs(d)
+        if ad <= C.CAR_VISIBLE then
+            local fade = math.max(0.0, 1.0 - ad / 2.9)
+            local alpha = 0.30 + 0.70 * (fade ^ 1.4)
+            local grow = math.max(0.0, 1.0 - ad / 2.0) ^ 1.3
+            local bold = math.max(0.0, 1.0 - ad / 1.2) ^ 2
+            local textSize = C.CAR_SIZE_MIN
+                + (C.CAR_SIZE_MAX - C.CAR_SIZE_MIN) * grow
+            centered(D.actions[i].label, centerY + d * line, textSize * s,
+                alpha, bold > 0.04 and bold or nil)
+        end
+    end
+
+    local noticeStyle = type(Menu) == "table" and Menu.__vgdNotice or nil
+    local carded = type(noticeStyle) == "table"
+        and type(noticeStyle.push) == "function"
+    if not carded and FA.toastText and now < FA.toastUntil then
+        centered(FA.toastText, centerY - line * 3.02, 15.0 * s, 0.92)
     end
 end
 
 H.renderNotice = function(now)
+    local noticeStyle = type(Menu) == "table" and Menu.__vgdNotice or nil
+    if type(noticeStyle) == "table"
+        and type(noticeStyle.renderQueue) == "function" then
+        pcall(noticeStyle.renderQueue, now)
+        return
+    end
+
     local w, h = H.screenSize()
     local s = math.max(0.8, math.min(1.6, h / 1080.0))
 
@@ -44062,11 +44220,6 @@ H.tick = function(now, dt)
     if now >= FA.nextListen then
         FA.nextListen = now + O.jitter(C.LISTEN_MS, 0.2)
         H.updateListeners()
-    end
-
-    if now >= FA.nextLocalSweep then
-        FA.nextLocalSweep = now + 5000
-        H.sweepLocals(now)
     end
 
     if FA.tow ~= 0 then
@@ -44683,6 +44836,13 @@ end
 -- leaves the table empty; vector glyphs still draw, and the car stays blank
 -- rather than falling back to a hand-built silhouette.
 pcall(loadIconTextures)
+
+-- The risk marker patch on the library reads this field at draw time and
+-- paints the operator-supplied warning triangle instead of the old "  [RISK]"
+-- text. Only the reference is shared: the tag keeps its white tint, the staff
+-- badge keeps its staff red. A failed upload leaves the field nil and the
+-- patched tag draws the red text exactly as before.
+Menu.__vgdRiskTagIcon = ICON_TEXTURES.staff
 
 -- ---------------------------------------------------------------------------
 -- ICONS
@@ -47761,6 +47921,10 @@ if type(FA) == "table" then
     local function freecamToast(text)
         FA.toastText = tostring(text)
         FA.toastUntil = O.now() + 2500
+        local notice = type(Menu) == "table" and Menu.__vgdNotice or nil
+        if type(notice) == "table" and type(notice.push) == "function" then
+            pcall(notice.push, tostring(text), 2500)
+        end
     end
 
     FA.fightParty = function()
@@ -51810,9 +51974,9 @@ local function installVoice()
         name = "Freecam Speed",
         type = "slider",
         value = FA.getSpeed(),
-        min = 0.1,
+        min = 1.0,
         max = 3.0,
-        step = 0.1,
+        step = 1.0,
         onClick = function(value)
             freecamSpeed.value = FA.setSpeed(value)
             return freecamSpeed.value
@@ -55279,13 +55443,18 @@ local function installLumiaFeatures()
             O.log("lumia: %s", text)
             return
         end
-        local c = colour or LF_COLORS.white
-        LF.toasts[#LF.toasts + 1] = {
-            text = text,
-            at = GetGameTimer(),
-            colour = c,
-        }
-        if #LF.toasts > 5 then table.remove(LF.toasts, 1) end
+        local notice = type(Menu) == "table" and Menu.__vgdNotice or nil
+        if type(notice) == "table" and type(notice.push) == "function" then
+            pcall(notice.push, text, 6000, colour)
+        else
+            local c = colour or LF_COLORS.white
+            LF.toasts[#LF.toasts + 1] = {
+                text = text,
+                at = GetGameTimer(),
+                colour = c,
+            }
+            if #LF.toasts > 5 then table.remove(LF.toasts, 1) end
+        end
         O.log("lumia: %s", text)
     end
 
@@ -55966,7 +56135,10 @@ local function installLumiaFeatures()
 
     local function LFDrawToasts()
         local style = Menu.__vgdNotice
-        if style and type(style.render) == "function" then
+        if type(style) ~= "table" then return end
+        if type(style.renderQueue) == "function" then
+            style.renderQueue(GetGameTimer())
+        elseif type(style.render) == "function" then
             style.render(LF.toasts, GetGameTimer())
         end
     end
@@ -62442,7 +62614,7 @@ local function installLumiaFeatures()
                 end))
         Add(freecamTab, Slider("Freecam Speed",
             type(FA) == "table" and type(FA.getSpeed) == "function"
-                and FA.getSpeed() or 1.0, 0.1, 3.0, 0.1, function(value)
+                and FA.getSpeed() or 3.0, 1.0, 3.0, 1.0, function(value)
             if type(FA) == "table" and type(FA.setSpeed) == "function" then
                 FA.setSpeed(value)
             end
@@ -63050,7 +63222,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-06-r158"
+local MENU_REV = "2026-12-13-r161"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -64055,6 +64227,63 @@ Menu.__vgdInstallBan = function()
 end
 
 -- ---------------------------------------------------------------------------
+-- ONLINE > TROLL WARNING MARKERS
+-- ---------------------------------------------------------------------------
+-- The Troll page is the live selected-player surface: shoot, taze, flash,
+-- explosion, launch, cage, ragdoll, vehicle and attach rows all act on a
+-- remote player, their vehicle or the server, so each one keeps the warning
+-- marker (the patched library paints the operator's warning triangle instead
+-- of the old "  [RISK]" text). Rows that only read local state or clean up
+-- after an action stay unmarked, and the inert selectors that only configure
+-- another row stay clean too. Default is marked: a future Troll row is
+-- offensive unless it is explicitly listed here as local. Runs once per build,
+-- after the base rows, the Flash rows and the Lumia merge are all in place.
+Menu.__vgdTagTrollRisk = function()
+    if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then return false end
+    local online = nil
+    for _, category in ipairs(Menu.Categories) do
+        if type(category) == "table" and category.name == "Online" then
+            online = category
+            break
+        end
+    end
+    local troll = nil
+    for _, tab in ipairs((online and online.tabs) or {}) do
+        if type(tab) == "table" and tab.name == "Troll" then
+            troll = tab
+            break
+        end
+    end
+    if not troll or type(troll.items) ~= "table" then return false end
+
+    -- No effect on another player, no marker: local waypoint/read helpers,
+    -- cleanup rows, and the selectors that are inert until their action row.
+    local localOnly = {
+        ["Waypoint Selected"] = true,
+        ["Copy Plate"] = true,
+        ["Detach Objects"] = true,
+        ["Stop Hitmen"] = true,
+        ["Delete All Parachutes"] = true,
+        ["Object"] = true,
+        ["Hit Method"] = true,
+        ["Hitman Ped"] = true,
+        ["Hitman Weapon"] = true,
+        ["Hitman Accuracy"] = true,
+        ["Hitman God"] = true,
+        ["Hitman Explodes"] = true,
+    }
+
+    for i = 1, #troll.items do
+        local item = troll.items[i]
+        if type(item) == "table" and not item.isSeparator
+            and type(item.name) == "string" and item.name ~= "" then
+            item.risk = (localOnly[item.name] ~= true) or nil
+        end
+    end
+    return true
+end
+
+-- ---------------------------------------------------------------------------
 -- BUILD
 -- ---------------------------------------------------------------------------
 local function build()
@@ -64097,6 +64326,12 @@ local function build()
     -- legacy purge: one "Lumia" page, no Visual tab, Online rows mirrored.
     if type(Menu.__vgdEnforceLumiaSurface) == "function" then
         Menu.__vgdEnforceLumiaSurface()
+    end
+
+    -- The Troll markers land after the Lumia merge and the legacy purge, so a
+    -- row mounted by any installer is covered exactly once.
+    if type(Menu.__vgdTagTrollRisk) == "function" then
+        Menu.__vgdTagTrollRisk()
     end
 
     -- If an old script calls AddCategory after us, keep the legacy tab out.
