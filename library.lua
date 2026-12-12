@@ -518,6 +518,38 @@ local function findNextNonSeparator(items, startIndex, direction)
     return startIndex
 end
 
+-- Held-key repeat for the up/down navigation: the first frame moves at once,
+-- then the key repeats after a short delay at a steady cadence, so a long list
+-- can be crossed without tapping. Each direction owns its clock and the clock
+-- resets the moment the key is released or the menu closes.
+local NAV_REPEAT_DELAY_MS = 280
+local NAV_REPEAT_RATE_MS = 60
+
+local function navRepeat(now, down, pressed, wasDown, state)
+    if pressed and not down then
+        -- Edge-only report from an executor that never holds the state: move
+        -- once and leave the repeat disarmed.
+        state.at = 0
+        state.next = 0
+        return true
+    end
+    if not down then
+        state.at = 0
+        state.next = 0
+        return false
+    end
+    if pressed or not wasDown or state.at == 0 then
+        state.at = now
+        state.next = now + NAV_REPEAT_DELAY_MS
+        return true
+    end
+    if now >= state.next then
+        state.next = now + NAV_REPEAT_RATE_MS
+        return true
+    end
+    return false
+end
+
 function Menu.DrawItem(x, itemY, width, itemHeight, item, isSelected)
     if item.isSeparator then
         if item.separatorText then
@@ -1749,6 +1781,18 @@ end
 
 Menu.KeyStates = {}
 
+Menu.NavRepeat = Menu.NavRepeat or {
+    up = { at = 0, next = 0 },
+    down = { at = 0, next = 0 },
+}
+
+local function resetNavRepeat()
+    Menu.NavRepeat.up.at = 0
+    Menu.NavRepeat.up.next = 0
+    Menu.NavRepeat.down.at = 0
+    Menu.NavRepeat.down.next = 0
+end
+
 function Menu.IsKeyJustPressed(keyCode)
     if not (Susano and Susano.GetAsyncKeyState) then
         return false
@@ -1974,6 +2018,7 @@ function Menu.HandleInput()
             Menu.Visible = not Menu.Visible
 
             if wasVisible and not Menu.Visible and not Menu.ShowKeybinds then
+                resetNavRepeat()
                 if Susano and Susano.ResetFrame then
                     Susano.ResetFrame()
                 end
@@ -2183,9 +2228,10 @@ function Menu.HandleInput()
                     end
                 end
 
-                if (upPressed == true) or (upDown == true and not upWasDown) then
+                local navNow = GetGameTimer() or 0
+                if navRepeat(navNow, upDown == true, upPressed == true, upWasDown, Menu.NavRepeat.up) then
                     Menu.CurrentItem = findNextNonSeparator(currentTab.items, Menu.CurrentItem, -1)
-                elseif (downPressed == true) or (downDown == true and not downWasDown) then
+                elseif navRepeat(navNow, downDown == true, downPressed == true, downWasDown, Menu.NavRepeat.down) then
                     Menu.CurrentItem = findNextNonSeparator(currentTab.items, Menu.CurrentItem, 1)
                 elseif (aPressed == true) or (aDown == true and not aWasDown) then
                     if Menu.CurrentTab > 1 then
@@ -2421,12 +2467,13 @@ function Menu.HandleInput()
             if aDown == true then Menu.KeyStates[0x41] = true else Menu.KeyStates[0x41] = false end
             if eDown == true then Menu.KeyStates[0x45] = true else Menu.KeyStates[0x45] = false end
 
-            if (upPressed == true) or (upDown == true and not upWasDown) then
+            local navNow = GetGameTimer() or 0
+            if navRepeat(navNow, upDown == true, upPressed == true, upWasDown, Menu.NavRepeat.up) then
                 Menu.CurrentCategory = Menu.CurrentCategory - 1
                 if Menu.CurrentCategory < 2 then
                     Menu.CurrentCategory = #Menu.Categories
                 end
-            elseif (downPressed == true) or (downDown == true and not downWasDown) then
+            elseif navRepeat(navNow, downDown == true, downPressed == true, downWasDown, Menu.NavRepeat.down) then
                 Menu.CurrentCategory = Menu.CurrentCategory + 1
                 if Menu.CurrentCategory > #Menu.Categories then
                     Menu.CurrentCategory = 2
