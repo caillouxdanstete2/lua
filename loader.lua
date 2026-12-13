@@ -113,21 +113,16 @@ local function replaceAllPlain(code, needle, replacement)
     return code, count
 end
 
--- Patch tag display RISK / [DYNASTY] (violet) / [SEED] (green) and the
--- optional per-row name tint. A row may set item.nameColor = {r,g,b} (0..1);
--- only its label takes that colour. Every row without it keeps
--- Menu.Colors.TextWhite exactly as before. The risk marker is the same warning
--- triangle the operator supplied for the staff badge (Menu.__vgdRiskTagIcon,
--- uploaded once by the module from its embedded warning.png); it is painted
--- in the staff alert red right after the label. The [DYNASTY]/[SEED] tags keep
--- their fixed colours. When the texture is missing or the upload failed, the
--- risk marker falls back to the red "  [RISK]" text so the row never loses
--- its warning. The Online player list sets nameColor on staff rows so the
--- pseudo reads in the same alert red as the staff marker.
+-- Patch tag display [RISK] (red) / [DYNASTY] (violet) / [SEED] (green) and
+-- the optional per-row name tint. A row may set item.nameColor = {r,g,b}
+-- (0..1); only its label takes that colour. Every row without it keeps
+-- Menu.Colors.TextWhite exactly as before, and the [RISK]/[DYNASTY]/[SEED]
+-- tags keep their own fixed colours. The Online player list sets nameColor on
+-- staff rows so the pseudo reads in the same alert red as the staff marker.
 LibraryCode = string.gsub(
     LibraryCode,
     'Menu%.DrawText%(textX, textY, item%.name, 19, Menu%.Colors%.TextWhite%.r / 255%.0, Menu%.Colors%.TextWhite%.g / 255%.0, Menu%.Colors%.TextWhite%.b / 255%.0, 1%.0%)',
-    'Menu.DrawText(textX, textY, item.name, 19, (item.nameColor and item.nameColor.r) or Menu.Colors.TextWhite.r / 255.0, (item.nameColor and item.nameColor.g) or Menu.Colors.TextWhite.g / 255.0, (item.nameColor and item.nameColor.b) or Menu.Colors.TextWhite.b / 255.0, 1.0); if (item.risk or item.dynasty or item.seed) and Susano and Susano.GetTextWidth then local _sc = 19 * (Menu.Scale or 1.0); local _ox = Susano.GetTextWidth(item.name, _sc); if item.risk then local _ri = Menu.__vgdRiskTagIcon; local _drawn = false; if _ri and Susano.DrawImage then local _rs = Menu.Scale or 1.0; local _ris = math.floor(16 * _rs + 0.5); _drawn = pcall(Susano.DrawImage, _ri, math.floor(textX + _ox + 8 * _rs + 0.5), math.floor(textY + 2 * _rs + 0.5), _ris, _ris, 1.0, 0.15, 0.15, 1.0, 0); if _drawn then _ox = _ox + 30 * _rs end end; if not _drawn then Menu.DrawText(textX + _ox, textY, "  [RISK]", 19, 1.0, 0.15, 0.15, 1.0); _ox = _ox + Susano.GetTextWidth("  [RISK]", _sc) end end; if item.dynasty then Menu.DrawText(textX + _ox, textY, "  [DYNASTY]", 19, 0.6, 0.2, 1.0, 1.0); _ox = _ox + Susano.GetTextWidth("  [DYNASTY]", _sc) end; if item.seed then Menu.DrawText(textX + _ox, textY, "  [SEED]", 19, 0.35, 0.75, 0.42, 1.0) end end'
+    'Menu.DrawText(textX, textY, item.name, 19, (item.nameColor and item.nameColor.r) or Menu.Colors.TextWhite.r / 255.0, (item.nameColor and item.nameColor.g) or Menu.Colors.TextWhite.g / 255.0, (item.nameColor and item.nameColor.b) or Menu.Colors.TextWhite.b / 255.0, 1.0); if (item.risk or item.dynasty or item.seed) and Susano and Susano.GetTextWidth then local _sc = 19 * (Menu.Scale or 1.0); local _ox = Susano.GetTextWidth(item.name, _sc); if item.risk then Menu.DrawText(textX + _ox, textY, "  [RISK]", 19, 1.0, 0.15, 0.15, 1.0); _ox = _ox + Susano.GetTextWidth("  [RISK]", _sc) end; if item.dynasty then Menu.DrawText(textX + _ox, textY, "  [DYNASTY]", 19, 0.6, 0.2, 1.0, 1.0); _ox = _ox + Susano.GetTextWidth("  [DYNASTY]", _sc) end; if item.seed then Menu.DrawText(textX + _ox, textY, "  [SEED]", 19, 0.35, 0.75, 0.42, 1.0) end end'
 )
 
 -- ============================================
@@ -9665,7 +9660,7 @@ local SoloSession = (function()
     local IN_TUT  = (0xADA2 << 48) | (0x4309 << 32) | (0xFE08 << 16) | 0xDACF
     local PENDING = (0x35F0 << 48) | (0xB98A << 32) | (0x8387 << 16) | 0x274D
 
-    local state = { active = false }
+    local state = { active = false, byNoclip = false }
 
     local function call(hash)
         local citizen = rawget(_G, "Citizen")
@@ -9717,11 +9712,31 @@ local SoloSession = (function()
     local function toggle(enable)
         local ok, active = pcall(apply, enable and true or false)
         if not ok then return false end
+        state.byNoclip = false
         refreshRow()
         return active
     end
 
-    return { toggle = toggle }
+    -- No Clip modifier. It only takes ownership when the session was not
+    -- already on; a session started from the standalone row is left alone on
+    -- the No Clip stop edge.
+    local function noclip(enable)
+        if enable then
+            if state.active then return true end
+            local ok, active = pcall(apply, true)
+            state.byNoclip = (ok and active) and true or false
+            refreshRow()
+            return active
+        end
+        if state.byNoclip then
+            state.byNoclip = false
+            pcall(apply, false)
+            refreshRow()
+        end
+        return state.active
+    end
+
+    return { toggle = toggle, noclip = noclip }
 end)()
 
 
@@ -13863,123 +13878,109 @@ function StealVehicleFromFreecam()
         
         local _, hit, endCoords, surfaceNormal, entityHit = GetShapeTestResult(raycast)
         
-        if not (hit and entityHit and DoesEntityExist(entityHit) and GetEntityType(entityHit) == 2) then
-            return
-        end
-
-        local targetVehicle = entityHit
-        local playerPed = ped
-
-        local function stillInside()
-            return DoesEntityExist(targetVehicle) and IsPedInVehicle(playerPed, targetVehicle, false)
-        end
-
-        local function leaveFast(frames)
-            if not stillInside() then return true end
-            TaskLeaveVehicle(playerPed, targetVehicle, 16)
-            local tries = 0
-            while stillInside() and tries < frames do
-                Wait(0)
-                tries = tries + 1
-            end
-            return not stillInside()
-        end
-
-        local function putBackOnFoot()
-            if stillInside() then leaveFast(8) end
-            if not stillInside() then
-                SetEntityCoordsNoOffset(playerPed, playerCoords.x, playerCoords.y, playerCoords.z, false, false, false, false)
-                SetEntityHeading(playerPed, playerHeading)
-                SetEntityVelocity(playerPed, 0.0, 0.0, 0.0)
-                Wait(0)
-                local here = GetEntityCoords(playerPed)
-                local dx, dy, dz = here.x - playerCoords.x, here.y - playerCoords.y, here.z - playerCoords.z
-                if dx * dx + dy * dy + dz * dz > 2.25 then
-                    SetEntityCoordsNoOffset(playerPed, playerCoords.x, playerCoords.y, playerCoords.z, false, false, false, false)
-                    SetEntityHeading(playerPed, playerHeading)
-                    SetEntityVelocity(playerPed, 0.0, 0.0, 0.0)
+        if hit and entityHit and DoesEntityExist(entityHit) and GetEntityType(entityHit) == 2 then
+            local targetVehicle = entityHit
+            local playerPed = ped
+            
+            local function RequestControl(entity, timeoutMs)
+                if not entity or not DoesEntityExist(entity) then return false end
+                local start = GetGameTimer()
+                NetworkRequestControlOfEntity(entity)
+                while not NetworkHasControlOfEntity(entity) do
+                    Wait(0)
+                    if GetGameTimer() - start > (timeoutMs or 500) then
+                        return false
+                    end
+                    NetworkRequestControlOfEntity(entity)
                 end
+                return true
             end
-        end
-
-        local function getFirstFreeSeat(v)
-            local numSeats = GetVehicleModelNumberOfSeats(GetEntityModel(v))
-            if not numSeats or numSeats <= 0 then return -1 end
-            for seat = 0, (numSeats - 2) do
-                if IsVehicleSeatFree(v, seat) then return seat end
-            end
-            return -1
-        end
-        
-        ClearPedTasks(playerPed)
-        SetVehicleDoorsLocked(targetVehicle, 1)
-        SetVehicleDoorsLockedForAllPlayers(targetVehicle, false)
-
-        -- Enter first: driver seat when free, otherwise a passenger seat, then
-        -- eject the driver on the next frame. The old flow polled REQUEST_CONTROL
-        -- for 800 ms before touching the door and 400 ms per loop tick.
-        if IsVehicleSeatFree(targetVehicle, -1) then
-            SetPedIntoVehicle(playerPed, targetVehicle, -1)
-            Wait(0)
-        else
-            local passenger = getFirstFreeSeat(targetVehicle)
-            if passenger ~= -1 and not IsPedInVehicle(playerPed, targetVehicle, false) then
-                SetPedIntoVehicle(playerPed, targetVehicle, passenger)
+            
+            RequestControl(targetVehicle, 800)
+            SetVehicleDoorsLocked(targetVehicle, 1)
+            SetVehicleDoorsLockedForAllPlayers(targetVehicle, false)
+            
+            local function tryEnterSeat(seatIndex)
+                SetPedIntoVehicle(playerPed, targetVehicle, seatIndex)
                 Wait(0)
+                return IsPedInVehicle(playerPed, targetVehicle, false) and GetPedInVehicleSeat(targetVehicle, seatIndex) == playerPed
             end
-        end
-
-        local drv = GetPedInVehicleSeat(targetVehicle, -1)
-        if drv ~= 0 and drv ~= playerPed and DoesEntityExist(drv) then
-            ClearPedTasksImmediately(drv)
-            SetEntityAsMissionEntity(drv, true, true)
-            SetEntityCoords(drv, 0.0, 0.0, -100.0, false, false, false, false)
-            DeleteEntity(drv)
-        end
-
-        local takeoverSuccess = false
-        local tStart = GetGameTimer()
-        while (GetGameTimer() - tStart) < 700 do
-            NetworkRequestControlOfEntity(targetVehicle)
-            if IsPedInVehicle(playerPed, targetVehicle, false) and GetPedInVehicleSeat(targetVehicle, -1) == playerPed then
-                takeoverSuccess = true
-                break
+            
+            local function getFirstFreeSeat(v)
+                local numSeats = GetVehicleModelNumberOfSeats(GetEntityModel(v))
+                if not numSeats or numSeats <= 0 then return -1 end
+                for seat = 0, (numSeats - 2) do
+                    if IsVehicleSeatFree(v, seat) then return seat end
+                end
+                return -1
             end
-            if IsVehicleSeatFree(targetVehicle, -1) then
-                SetPedIntoVehicle(playerPed, targetVehicle, -1)
-                Wait(0)
-                if GetPedInVehicleSeat(targetVehicle, -1) == playerPed then
+            
+            ClearPedTasks(playerPed)
+            SetVehicleDoorsLocked(targetVehicle, 1)
+            SetVehicleDoorsLockedForAllPlayers(targetVehicle, false)
+            
+            local takeoverSuccess = false
+            local tStart = GetGameTimer()
+            
+            while (GetGameTimer() - tStart) < 1000 do
+                RequestControl(targetVehicle, 400)
+                
+                if IsVehicleSeatFree(targetVehicle, -1) and tryEnterSeat(-1) then
                     takeoverSuccess = true
                     break
                 end
+                
+                if not IsPedInVehicle(playerPed, targetVehicle, false) then
+                    local fs = getFirstFreeSeat(targetVehicle)
+                    if fs ~= -1 then
+                        tryEnterSeat(fs)
+                    end
+                end
+                
+                local drv = GetPedInVehicleSeat(targetVehicle, -1)
+                if drv ~= 0 and drv ~= playerPed and DoesEntityExist(drv) then
+                    RequestControl(drv, 400)
+                    ClearPedTasksImmediately(drv)
+                    SetEntityAsMissionEntity(drv, true, true)
+                    SetEntityCoords(drv, 0.0, 0.0, -100.0, false, false, false, false)
+                    Wait(20)
+                    DeleteEntity(drv)
+                end
+                
+                local t0 = GetGameTimer()
+                while (GetGameTimer() - t0) < 400 do
+                    local occ = GetPedInVehicleSeat(targetVehicle, -1)
+                    if occ == 0 or (occ ~= 0 and not DoesEntityExist(occ)) then break end
+                    Wait(0)
+                end
+                
+                local t1 = GetGameTimer()
+                while (GetGameTimer() - t1) < 500 do
+                    if IsVehicleSeatFree(targetVehicle, -1) and tryEnterSeat(-1) then
+                        takeoverSuccess = true
+                        break
+                    end
+                    Wait(0)
+                end
+                if takeoverSuccess then break end
+                Wait(0)
             end
-            Wait(0)
-        end
-
-        if not takeoverSuccess then
-            putBackOnFoot()
-            return
-        end
-
-        NetworkRequestControlOfEntity(targetVehicle)
-        local controlTries = 0
-        while not NetworkHasControlOfEntity(targetVehicle) and controlTries < 10 do
-            NetworkRequestControlOfEntity(targetVehicle)
-            Wait(0)
-            controlTries = controlTries + 1
-        end
-        if NetworkHasControlOfEntity(targetVehicle) and DoesEntityExist(targetVehicle) then
-            FreezeEntityPosition(targetVehicle, true)
-            SetVehicleEngineOn(targetVehicle, true, true, false)
-            SetEntityCoordsNoOffset(targetVehicle, playerCoords.x, playerCoords.y, playerCoords.z + 1.0, false, false, false, false)
-            SetEntityHeading(targetVehicle, playerHeading)
-            SetEntityVelocity(targetVehicle, 0.0, 0.0, 0.0)
-            Wait(0)
-            FreezeEntityPosition(targetVehicle, false)
-            SetVehicleOnGroundProperly(targetVehicle)
-        end
-        if not IsPedInVehicle(playerPed, targetVehicle, false) and DoesEntityExist(targetVehicle) then
-            SetPedIntoVehicle(playerPed, targetVehicle, -1)
+            
+            if takeoverSuccess then
+                if DoesEntityExist(targetVehicle) and IsPedInVehicle(playerPed, targetVehicle, false) then
+                    RequestControl(targetVehicle, 1000)
+                    if NetworkHasControlOfEntity(targetVehicle) then
+                        FreezeEntityPosition(targetVehicle, true)
+                        SetVehicleEngineOn(targetVehicle, true, true, false)
+                        SetEntityCoordsNoOffset(targetVehicle, playerCoords.x, playerCoords.y, playerCoords.z + 1.0, false, false, false, false)
+                        SetEntityHeading(targetVehicle, playerHeading)
+                        SetEntityVelocity(targetVehicle, 0.0, 0.0, 0.0)
+                        Wait(100)
+                        FreezeEntityPosition(targetVehicle, false)
+                        SetVehicleOnGroundProperly(targetVehicle)
+                    end
+                end
+            end
         end
     ]], playerCoords.x, playerCoords.y, playerCoords.z, playerHeading, currentCamCoords.x, currentCamCoords.y, currentCamCoords.z, direction.x, direction.y, direction.z))
 end
@@ -17456,51 +17457,19 @@ function Menu.ActionKickVehicle()
             
             CreateThread(function()
                 local player = PlayerPedId()
-                local playerCoords = GetEntityCoords(player)
-                local playerHeading = GetEntityHeading(player)
-
-                local function stillInside()
-                    return targetVehicle ~= 0 and DoesEntityExist(targetVehicle)
-                        and IsPedInVehicle(player, targetVehicle, false)
-                end
-
-                local function snapBack()
-                    SetEntityCoordsNoOffset(player, playerCoords.x, playerCoords.y, playerCoords.z, false, false, false, false)
-                    SetEntityHeading(player, playerHeading)
-                    SetEntityVelocity(player, 0.0, 0.0, 0.0)
-                end
-
+                
                 if DoesEntityExist(targetVehicle) then
                     local driver = GetPedInVehicleSeat(targetVehicle, -1)
                     if driver ~= 0 and DoesEntityExist(driver) then
                         SetPedIntoVehicle(player, targetVehicle, 0)
-                        Wait(0)
+                        Wait(10)
                         NetworkRequestControlOfEntity(targetVehicle)
-                        ClearPedTasksImmediately(driver)
-                        SetEntityAsMissionEntity(driver, true, true)
-                        SetEntityCoords(driver, 0.0, 0.0, -100.0, false, false, false, false)
-                        DeleteEntity(driver)
+                        DeletePed(driver)
                         SetPedIntoVehicle(player, targetVehicle, -1)
-                        Wait(0)
+                        Wait(25)
+                        TaskLeaveVehicle(player, targetVehicle, 16)
+                        Wait(450)
                     end
-                end
-
-                -- Warp-out on the next frame, then put the operator back on his
-                -- mark. One verification frame, no fixed sleeps.
-                if stillInside() then
-                    TaskLeaveVehicle(player, targetVehicle, 16)
-                    local tries = 0
-                    while stillInside() and tries < 8 do
-                        Wait(0)
-                        tries = tries + 1
-                    end
-                end
-                if not stillInside() then
-                    snapBack()
-                    Wait(0)
-                    local here = GetEntityCoords(player)
-                    local dx, dy, dz = here.x - playerCoords.x, here.y - playerCoords.y, here.z - playerCoords.z
-                    if dx * dx + dy * dy + dz * dz > 2.25 then snapBack() end
                 end
             end)
         ]], targetServerId, kickMode))
@@ -17539,67 +17508,24 @@ function Menu.ActionRemoveAllTires()
                 local playerCoords = GetEntityCoords(player)
                 local playerHeading = GetEntityHeading(player)
 
-                -- Frame-paced return. The old tail slept 450 + 500 + 50 + 50 ms
-                -- before the operator moved. The seat is left with warp flag 16
-                -- (no exit task), then the origin snap is one frame away and is
-                -- verified once with a single recovery write.
-                local function stillInside()
-                    return targetVehicle ~= 0 and DoesEntityExist(targetVehicle)
-                        and IsPedInVehicle(player, targetVehicle, false)
-                end
-
-                local function leaveFast(frames)
-                    if not stillInside() then return true end
-                    TaskLeaveVehicle(player, targetVehicle, 16)
-                    local tries = 0
-                    while stillInside() and tries < frames do
-                        Wait(0)
-                        tries = tries + 1
-                    end
-                    return not stillInside()
-                end
-
-                local function snapBack()
-                    SetEntityCoordsNoOffset(player, playerCoords.x, playerCoords.y, playerCoords.z, false, false, false, false)
-                    SetEntityHeading(player, playerHeading)
-                    SetEntityVelocity(player, 0.0, 0.0, 0.0)
-                end
-
-                local function verifyBack()
-                    local tries = 0
-                    while tries < 2 do
-                        local here = GetEntityCoords(player)
-                        local dx, dy, dz = here.x - playerCoords.x, here.y - playerCoords.y, here.z - playerCoords.z
-                        if dx * dx + dy * dy + dz * dz <= 2.25 then return true end
-                        snapBack()
-                        Wait(0)
-                        tries = tries + 1
-                    end
-                    return false
-                end
-
                 if DoesEntityExist(targetVehicle) then
                     local driver = GetPedInVehicleSeat(targetVehicle, -1)
                     if driver ~= 0 and DoesEntityExist(driver) then
-                        -- Passenger entry triggers the ownership handoff the
-                        -- server accepts; the driver seat is one frame later.
                         SetPedIntoVehicle(player, targetVehicle, 0)
-                        Wait(0)
+                        Wait(10)
                         NetworkRequestControlOfEntity(targetVehicle)
-                        ClearPedTasksImmediately(driver)
-                        SetEntityAsMissionEntity(driver, true, true)
-                        SetEntityCoords(driver, 0.0, 0.0, -100.0, false, false, false, false)
-                        DeleteEntity(driver)
+                        DeletePed(driver)
                         SetPedIntoVehicle(player, targetVehicle, -1)
-                        Wait(0)
-                        leaveFast(8)
+                        Wait(25)
+                        TaskLeaveVehicle(player, targetVehicle, 16)
+                        Wait(450)
                     end
 
-                    local timeout = 0
                     NetworkRequestControlOfEntity(targetVehicle)
-                    while not NetworkHasControlOfEntity(targetVehicle) and timeout < 10 do
+                    local timeout = 0
+                    while not NetworkHasControlOfEntity(targetVehicle) and timeout < 50 do
                         NetworkRequestControlOfEntity(targetVehicle)
-                        Wait(0)
+                        Wait(10)
                         timeout = timeout + 1
                     end
 
@@ -17607,25 +17533,22 @@ function Menu.ActionRemoveAllTires()
                         for wheel = 0, 3 do
                             SetVehicleTyreBurst(targetVehicle, wheel, true, 1000.0)
                             SetVehicleWheelHealth(targetVehicle, wheel, -1000.0)
+                            SetVehicleTyreBurst(targetVehicle, wheel, true, 1000.0)
                         end
                         SetVehicleWheelType(targetVehicle, 7)
-                        Wait(0)
-                        if DoesEntityExist(targetVehicle) then
-                            for wheel = 0, 3 do
-                                SetVehicleTyreBurst(targetVehicle, wheel, true, 1000.0)
-                                SetVehicleWheelHealth(targetVehicle, wheel, -1000.0)
-                            end
+                        Wait(50)
+                        for wheel = 0, 3 do
+                            SetVehicleTyreBurst(targetVehicle, wheel, true, 1000.0)
+                            SetVehicleWheelHealth(targetVehicle, wheel, -1000.0)
                         end
                     end
                 end
 
-                -- Fail closed: the operator is never teleported while still
-                -- seated, because a coord write on a seated ped drags the car.
-                if stillInside() then leaveFast(10) end
-                if not stillInside() then
-                    snapBack()
-                    verifyBack()
-                end
+                SetEntityCoordsNoOffset(player, playerCoords.x, playerCoords.y, playerCoords.z, false, false, false)
+                SetEntityHeading(player, playerHeading)
+                Wait(50)
+                SetEntityCoordsNoOffset(player, playerCoords.x, playerCoords.y, playerCoords.z, false, false, false)
+                SetEntityHeading(player, playerHeading)
             end)
         ]], targetServerId))
     end
@@ -18521,38 +18444,15 @@ function Menu.ActionTeleportInto()
             local targetPed = GetPlayerPed(targetPlayerId)
             if not DoesEntityExist(targetPed) then return end
 
-            local playerPed = PlayerPedId()
-            local originCoords = GetEntityCoords(playerPed)
-            local originHeading = GetEntityHeading(playerPed)
-
             local targetVeh = GetVehiclePedIsIn(targetPed, false)
-            if not targetVeh or targetVeh == 0 or not DoesEntityExist(targetVeh) then
-                -- Pas en vhicule : TP directement  ct, sans retour (la cible est le point d'arrive)
+            if not targetVeh or targetVeh == 0 then
+                -- Pas en vhicule : TP directement  ct
                 local tc = GetEntityCoords(targetPed)
-                SetEntityCoordsNoOffset(playerPed, tc.x + 1.0, tc.y, tc.z, false, false, false)
+                SetEntityCoordsNoOffset(PlayerPedId(), tc.x + 1.0, tc.y, tc.z, false, false, false)
                 return
             end
 
-            local function stillInside()
-                return DoesEntityExist(targetVeh) and IsPedInVehicle(playerPed, targetVeh, false)
-            end
-
-            local function leaveFast(frames)
-                if not stillInside() then return true end
-                TaskLeaveVehicle(playerPed, targetVeh, 16)
-                local tries = 0
-                while stillInside() and tries < frames do
-                    Wait(0)
-                    tries = tries + 1
-                end
-                return not stillInside()
-            end
-
-            local function snapBack()
-                SetEntityCoordsNoOffset(playerPed, originCoords.x, originCoords.y, originCoords.z, false, false, false, false)
-                SetEntityHeading(playerPed, originHeading)
-                SetEntityVelocity(playerPed, 0.0, 0.0, 0.0)
-            end
+            local playerPed = PlayerPedId()
 
             -- Chercher un sige libre (-1=driver, 0=passager avant, 1-2=arrire)
             local seatFound = nil
@@ -18564,57 +18464,20 @@ function Menu.ActionTeleportInto()
             end
 
             if not seatFound then
-                -- Aucun sige libre : jecter le passager du sige 0, en frames
+                -- Aucun sige libre : jecter le passager du sige 0
                 local passengerPed = GetPedInVehicleSeat(targetVeh, 0)
                 if passengerPed and passengerPed ~= 0 and DoesEntityExist(passengerPed) then
                     TaskLeaveVehicle(passengerPed, targetVeh, 16)
-                    local tries = 0
-                    while not IsVehicleSeatFree(targetVeh, 0) and tries < 8 do
-                        Wait(0)
-                        tries = tries + 1
-                    end
+                    Wait(500)
                 end
                 seatFound = 0
             end
 
-            if not seatFound or not IsVehicleSeatFree(targetVeh, seatFound) then
-                return
-            end
-
+            -- TP au vhicule puis warp dans le sige
+            local vc = GetEntityCoords(targetVeh)
+            SetEntityCoordsNoOffset(playerPed, vc.x, vc.y, vc.z, false, false, false)
+            Wait(100)
             SetPedIntoVehicle(playerPed, targetVeh, seatFound)
-            Wait(0)
-            if not IsPedInVehicle(playerPed, targetVeh, false) then
-                snapBack()
-                return
-            end
-
-            NetworkRequestControlOfEntity(targetVeh)
-            local tries = 0
-            while not NetworkHasControlOfEntity(targetVeh) and tries < 10 do
-                NetworkRequestControlOfEntity(targetVeh)
-                Wait(0)
-                tries = tries + 1
-            end
-            if not NetworkHasControlOfEntity(targetVeh) then
-                leaveFast(8)
-                if not stillInside() then snapBack() end
-                return
-            end
-
-            -- Livraison type freecam-steal : le vhicule de la cible atterrit
-            -- exactement sur le point de dpart de l'oprateur, une frame de
-            -- vrif, puis libr. L'oprateur reste dans le vhicule.
-            FreezeEntityPosition(targetVeh, true)
-            SetVehicleEngineOn(targetVeh, true, true, false)
-            SetEntityCoordsNoOffset(targetVeh, originCoords.x, originCoords.y, originCoords.z + 1.0, false, false, false, false)
-            SetEntityHeading(targetVeh, originHeading)
-            SetEntityVelocity(targetVeh, 0.0, 0.0, 0.0)
-            Wait(0)
-            FreezeEntityPosition(targetVeh, false)
-            SetVehicleOnGroundProperly(targetVeh)
-            if not IsPedInVehicle(playerPed, targetVeh, false) then
-                SetPedIntoVehicle(playerPed, targetVeh, seatFound)
-            end
         ]], targetServerId))
     end
 end
@@ -18931,6 +18794,24 @@ CreateThread(function()
     local initialCoords = GetEntityCoords(playerPed)
     local initialHeading = GetEntityHeading(playerPed)
     
+    local function RequestControl(entity, timeoutMs)
+        if not entity or not DoesEntityExist(entity) then return false end
+        local start = GetGameTimer()
+        NetworkRequestControlOfEntity(entity)
+        while not NetworkHasControlOfEntity(entity) do
+            Wait(0)
+            if GetGameTimer() - start > (timeoutMs or 500) then
+                return false
+            end
+            NetworkRequestControlOfEntity(entity)
+        end
+        return true
+    end
+    
+    RequestControl(targetVehicle, 800)
+    SetVehicleDoorsLocked(targetVehicle, 1)
+    SetVehicleDoorsLockedForAllPlayers(targetVehicle, false)
+    
     local function tryEnterSeat(seatIndex)
         SetPedIntoVehicle(playerPed, targetVehicle, seatIndex)
         Wait(0)
@@ -18946,103 +18827,71 @@ CreateThread(function()
         return -1
     end
     
-    local function stillInside()
-        return DoesEntityExist(targetVehicle) and IsPedInVehicle(playerPed, targetVehicle, false)
-    end
-    
-    local function leaveFast(frames)
-        if not stillInside() then return true end
-        TaskLeaveVehicle(playerPed, targetVehicle, 16)
-        local tries = 0
-        while stillInside() and tries < frames do
-            Wait(0)
-            tries = tries + 1
-        end
-        return not stillInside()
-    end
-    
-    local function putBackOnFoot()
-        if stillInside() then leaveFast(8) end
-        if not stillInside() then
-            SetEntityCoordsNoOffset(playerPed, initialCoords.x, initialCoords.y, initialCoords.z, false, false, false, false)
-            SetEntityHeading(playerPed, initialHeading)
-            SetEntityVelocity(playerPed, 0.0, 0.0, 0.0)
-            Wait(0)
-            local here = GetEntityCoords(playerPed)
-            local dx, dy, dz = here.x - initialCoords.x, here.y - initialCoords.y, here.z - initialCoords.z
-            if dx * dx + dy * dy + dz * dz > 2.25 then
-                SetEntityCoordsNoOffset(playerPed, initialCoords.x, initialCoords.y, initialCoords.z, false, false, false, false)
-                SetEntityHeading(playerPed, initialHeading)
-                SetEntityVelocity(playerPed, 0.0, 0.0, 0.0)
-            end
-        end
-    end
-    
     ClearPedTasks(playerPed)
     SetVehicleDoorsLocked(targetVehicle, 1)
     SetVehicleDoorsLockedForAllPlayers(targetVehicle, false)
     
-    -- Enter first. A raw REQUEST_CONTROL from the street is dropped for a
-    -- driven vehicle; the legal seat entry is the ownership handoff the server
-    -- migrates. The old flow burned 800 + 400 ms polling before this entry.
-    if IsVehicleSeatFree(targetVehicle, -1) then
-        SetPedIntoVehicle(playerPed, targetVehicle, -1)
-        Wait(0)
-    else
-        local passenger = getFirstFreeSeat(targetVehicle)
-        if passenger ~= -1 and not IsPedInVehicle(playerPed, targetVehicle, false) then
-            SetPedIntoVehicle(playerPed, targetVehicle, passenger)
-            Wait(0)
-        end
-    end
-    
-    local drv = GetPedInVehicleSeat(targetVehicle, -1)
-    if drv ~= 0 and drv ~= playerPed and DoesEntityExist(drv) then
-        ClearPedTasksImmediately(drv)
-        SetEntityAsMissionEntity(drv, true, true)
-        SetEntityCoords(drv, 0.0, 0.0, -100.0, false, false, false, false)
-        DeleteEntity(drv)
-    end
-    
     local takeoverSuccess = false
     local tStart = GetGameTimer()
-    while (GetGameTimer() - tStart) < 700 do
-        NetworkRequestControlOfEntity(targetVehicle)
-        if IsPedInVehicle(playerPed, targetVehicle, false) and GetPedInVehicleSeat(targetVehicle, -1) == playerPed then
-            takeoverSuccess = true
-            break
-        end
+    
+    while (GetGameTimer() - tStart) < 1000 do
+        RequestControl(targetVehicle, 400)
+        
         if IsVehicleSeatFree(targetVehicle, -1) and tryEnterSeat(-1) then
             takeoverSuccess = true
             break
         end
+        
+        if not IsPedInVehicle(playerPed, targetVehicle, false) then
+            local fs = getFirstFreeSeat(targetVehicle)
+            if fs ~= -1 then
+                tryEnterSeat(fs)
+            end
+        end
+        
+        local drv = GetPedInVehicleSeat(targetVehicle, -1)
+        if drv ~= 0 and drv ~= playerPed and DoesEntityExist(drv) then
+            RequestControl(drv, 400)
+            ClearPedTasksImmediately(drv)
+            SetEntityAsMissionEntity(drv, true, true)
+            SetEntityCoords(drv, 0.0, 0.0, -100.0, false, false, false, false)
+            Wait(20)
+            DeleteEntity(drv)
+        end
+        
+        local t0 = GetGameTimer()
+        while (GetGameTimer() - t0) < 400 do
+            local occ = GetPedInVehicleSeat(targetVehicle, -1)
+            if occ == 0 or (occ ~= 0 and not DoesEntityExist(occ)) then break end
+            Wait(0)
+        end
+        
+        local t1 = GetGameTimer()
+        while (GetGameTimer() - t1) < 500 do
+            if IsVehicleSeatFree(targetVehicle, -1) and tryEnterSeat(-1) then
+                takeoverSuccess = true
+                break
+            end
+            Wait(0)
+        end
+        if takeoverSuccess then break end
         Wait(0)
     end
     
     if takeoverSuccess then
-        NetworkRequestControlOfEntity(targetVehicle)
-        local controlTries = 0
-        while not NetworkHasControlOfEntity(targetVehicle) and controlTries < 10 do
-            NetworkRequestControlOfEntity(targetVehicle)
-            Wait(0)
-            controlTries = controlTries + 1
+        if DoesEntityExist(targetVehicle) and IsPedInVehicle(playerPed, targetVehicle, false) then
+            RequestControl(targetVehicle, 1000)
+            if NetworkHasControlOfEntity(targetVehicle) then
+                FreezeEntityPosition(targetVehicle, true)
+                SetVehicleEngineOn(targetVehicle, true, true, false)
+                SetEntityCoordsNoOffset(targetVehicle, initialCoords.x, initialCoords.y, initialCoords.z + 1.0, false, false, false, false)
+                SetEntityHeading(targetVehicle, initialHeading)
+                SetEntityVelocity(targetVehicle, 0.0, 0.0, 0.0)
+                Wait(100)
+                FreezeEntityPosition(targetVehicle, false)
+                SetVehicleOnGroundProperly(targetVehicle)
+            end
         end
-        if NetworkHasControlOfEntity(targetVehicle) and DoesEntityExist(targetVehicle) then
-            FreezeEntityPosition(targetVehicle, true)
-            SetVehicleEngineOn(targetVehicle, true, true, false)
-            SetEntityCoordsNoOffset(targetVehicle, initialCoords.x, initialCoords.y, initialCoords.z + 1.0, false, false, false, false)
-            SetEntityHeading(targetVehicle, initialHeading)
-            SetEntityVelocity(targetVehicle, 0.0, 0.0, 0.0)
-            Wait(0)
-            FreezeEntityPosition(targetVehicle, false)
-            SetVehicleOnGroundProperly(targetVehicle)
-        end
-        -- The row's contract: the operator is inside the car when it lands.
-        if not IsPedInVehicle(playerPed, targetVehicle, false) and DoesEntityExist(targetVehicle) then
-            SetPedIntoVehicle(playerPed, targetVehicle, -1)
-        end
-    else
-        putBackOnFoot()
     end
     
     rawset(_G, 'warp_boost_busy', false)
@@ -21749,21 +21598,13 @@ end
 
 local Toasts = {}
 
--- Every notice goes through the shared card engine so this surface carries the
--- same mark as the rest of the menu. Toasts stays as the fallback list for a
--- build where the notice module is absent.
 local function Notify(message, colour)
-    local notice = type(Menu) == "table" and Menu.__vgdNotice or nil
-    if type(notice) == "table" and type(notice.push) == "function" then
-        pcall(notice.push, tostring(message), 6000, colour)
-    else
-        Toasts[#Toasts + 1] = {
-            text = tostring(message),
-            at = GetGameTimer(),
-            colour = colour or C.white,
-        }
-        if #Toasts > 6 then table.remove(Toasts, 1) end
-    end
+    Toasts[#Toasts + 1] = {
+        text = tostring(message),
+        at = GetGameTimer(),
+        colour = colour or C.white,
+    }
+    if #Toasts > 6 then table.remove(Toasts, 1) end
     Log("INFO", "%s", message)
 end
 
@@ -22987,10 +22828,7 @@ end
 
 local function DrawToasts()
     local style = type(Menu) == "table" and Menu.__vgdNotice or nil
-    if type(style) ~= "table" then return end
-    if type(style.renderQueue) == "function" then
-        style.renderQueue(GetGameTimer())
-    elseif type(style.render) == "function" then
+    if style and type(style.render) == "function" then
         style.render(Toasts, GetGameTimer())
     end
 end
@@ -23875,12 +23713,6 @@ local VGDNotice = {}
 -- from the notice path.
 VGDNotice.logoSize = 30.0
 
--- One shared card queue for every producer: the seed menu, the Lumia feature
--- rows and the Vanguard freecam all push here. A notice therefore carries the
--- same card, the same mark and the same stacking on every surface, and two
--- modules can never paint two different styles over each other.
-VGDNotice.queue = {}
-
 local function NoticeApi()
     local api = rawget(_G, "Susano")
     if type(api) == "table" then return api end
@@ -23969,49 +23801,11 @@ function VGDNotice.drawLogo(x, y, size, alpha)
     return true
 end
 
--- Cards expire per entry. Feature feedback is short-lived, state notices sit a
--- little longer; the caller passes the window and the renderer honours it.
-function VGDNotice.push(text, ttl, colour)
-    local message = tostring(text or "")
-    if message == "" then return false end
-    local now = GetGameTimer()
-    if type(VGDNotice.queue) ~= "table" then VGDNotice.queue = {} end
-    local queue = VGDNotice.queue
-    local last = queue[#queue]
-    -- A repeat of the same line inside the settle window refreshes the card
-    -- instead of stacking a twin underneath it (held bind, double click).
-    if last and last.text == message
-        and now - (tonumber(last.at) or 0) < 600 then
-        last.at = now
-        last.ttl = math.max(600, tonumber(ttl) or tonumber(last.ttl) or 4000)
-        return true
-    end
-    queue[#queue + 1] = {
-        text = message,
-        at = now,
-        ttl = math.max(600, tonumber(ttl) or 4000),
-        colour = colour,
-    }
-    while #queue > 6 do table.remove(queue, 1) end
-    return true
-end
-
--- Every draw pass funnels through here. Menu.OnRender is a single chain, but
--- the guard keeps a second pass on the same millisecond from repainting the
--- same cards twice.
-function VGDNotice.renderQueue(now)
-    now = tonumber(now) or GetGameTimer()
-    if VGDNotice.frame == now then return end
-    VGDNotice.frame = now
-    VGDNotice.render(VGDNotice.queue, now)
-end
-
 function VGDNotice.render(list, now)
     if type(list) ~= "table" or #list == 0 then return end
     now = tonumber(now) or GetGameTimer()
     for i = #list, 1, -1 do
-        local ttl = tonumber(list[i].ttl) or 6000
-        if now - (tonumber(list[i].at) or now) > ttl then table.remove(list, i) end
+        if now - (tonumber(list[i].at) or now) > 6000 then table.remove(list, i) end
     end
     if #list == 0 then return end
     local w, h = NoticeScreen()
@@ -24030,7 +23824,7 @@ function VGDNotice.render(list, now)
         local toast = list[i]
         local age = now - (tonumber(toast.at) or now)
         local alpha = math.min(1.0, math.max(0.0, age / 180.0))
-        local remaining = (tonumber(toast.ttl) or 6000) - age
+        local remaining = 6000 - age
         if remaining < 450 then alpha = math.min(alpha, remaining / 450.0) end
         if alpha > 0.01 then
             local text = tostring(toast.text or "")
@@ -25127,6 +24921,11 @@ local B = {}
 local FAMILIES = {
     teleport  = { strikes = 1, window = 10000, cost = 1 },
     noclip    = { strikes = 1, window = 10000, cost = 1 },
+    -- Skyfall is a pose, not the real-fall noclip branch. It gets its own
+    -- shorter retry window so the operator can test it without weakening the
+    -- 10 s budget of the real-fall noclip. Two sessions per 8 s stay below the
+    -- guard's three-strike fall-bypass window.
+    airnoclip = { strikes = 1, window = 4000,  cost = 1 },
     speed     = { strikes = 2, window = 5000,  cost = 1 },
     invisible = { strikes = 2, window = 15000, cost = 1 },
     ragdoll   = { strikes = 2, window = 15000, cost = 1 },
@@ -35663,9 +35462,9 @@ if not _gbp then
     end or nil
 
     -- GET_IS_TASK_ACTIVE is repaired here, not through HookNative: the
-    -- Skyfall module already owns that hash in the sandbox, and a second hook
-    -- install would evict it. The Seed VM wrapper covers the same resource
-    -- calls without touching the movement module.
+    -- Skyfall/Naruto modules already own that hash in the sandbox, and a third
+    -- hook install would evict one of them. The Seed VM wrapper covers the
+    -- same resource calls without touching the movement features.
     local _origTaskActive = GetIsTaskActive
     local _gbTaskActive
     if type(_origTaskActive) == 'function' then
@@ -37276,6 +37075,1532 @@ return K
 end)(O,S,B)
 
 -- ---------------------------------------------------------------------------
+-- PART: 16_air_noclip.lua
+-- ---------------------------------------------------------------------------
+local N = (function(O,B)
+-- ============================================================================
+-- VANGUARD / 16 AIR NOCLIP
+-- ----------------------------------------------------------------------------
+-- Doctrine (L4): this is not a fall and it is not a position write. No Clip is
+-- free-flight: gravity and collision off, a real velocity written every tick,
+-- and the full-body skyfall pose. Naruto adds the same pose as an upper-body
+-- layer at ground level. The engine owns the body, so every position sample is
+-- continuous and every physics sample is a velocity the engine itself
+-- integrated.
+--
+-- Design reference: doctrine/10_AIR_NOCLIP.md.
+--
+-- The reference guard (WaveShield V4) has five facts that decide whether this
+-- movement is legitimate:
+--   * the main noclip branch is off while isPedFalling is true;
+--   * the fall branch accepts GetIsTaskActive(ped, 423) as the real-fall token;
+--   * actorLoop caches isEntityInAir and isPedFalling for 1000 ms;
+--   * initializer.lua copies IsPedFalling/IsEntityInAir into WaveShield.Native
+--     at startup, and actorLoop reads those aliases, not _G;
+--   * the on-foot speed ceiling is 14.0 m/s, the falling ceiling 60 m/s.
+--
+-- Pose: both rows use TASK_PLAY_ANIM with the base-game skydive@freefall
+-- dictionary and free_forward_anim clip. No Clip (Undetect and Detect alike)
+-- uses flags 1 = AF_LOOPING: the full-body layer is what carries the horizontal
+-- root orientation and therefore the spread-eagle skyfall silhouette the
+-- operator's reference shows. The old upper-body layer only spread the arms and
+-- left the capsule vertical (flags 49). Naruto keeps flags 1|16|32 = 49
+-- (AF_LOOPING|AF_UPPERBODY|AF_SECONDARY) because it must run with its legs on
+-- locomotion. Both rows repair the clip on a 500 ms cadence when a task reset
+-- drops it. Neither row has a landing transition, an automatic parachute or a
+-- forced velocity. TASK_SKY_DIVE is deliberately rejected at ground level
+-- because live feedback showed it landing, sliding, standing up and deploying a
+-- parachute immediately.
+--
+-- Two layers, strongest genuine state first:
+--
+--   task    A task (if one is present) really makes all three reads true. No
+--           hook at all. TaskPlayAnim does not set 423, so in practice the
+--           native layer below is the normal path.
+--   native  A scoped Susano.HookNative for each read that is still false. The
+--           callback makes no native call: cached fields plus os.clock only.
+--
+-- Lifecycle: the arm is persistent. A vehicle seat (including the get-in
+-- animation), a death/respawn, a model swap or a temporarily invalid handle
+-- pauses the effect instead of stopping it: the menu row and the hook layer
+-- stay, the body is handed back untouched (physics flags restored, task tree
+-- left to the game), and the effect re-asserts after the body has been live,
+-- on foot and ragdoll-free for one settle second. Physical state reads use the
+-- live natives first; the guard's O.Ctx cache is only a fallback, because a
+-- stale true must never park a healthy body.
+--
+-- There is no resource injection in this module. WaveShield v15.1 routine_16
+-- deep-compares WaveShield.Lua and WaveShield.Native and reports "Protected
+-- namespace replaced" when an alias is swapped, so a Stage B alias graft is a
+-- detection vector, not a cover. If Susano.HookNative is unavailable or
+-- refuses a read, the module stops with "no cover" instead of running with a
+-- read it cannot hide.
+--
+-- Movement is deliberately slow at first: for 1200 ms after arming the written
+-- speed stays below the guard's 14.0 m/s on-foot ceiling while its 1000 ms
+-- caches refresh. After that the 28 m/s cap applies (teleport is 50 m/s,
+-- speedHack 60 m/s). No coordinate write, no freeze, no health/proof/visibility
+-- write, no state bag and no server event. No Clip does disable the local ped
+-- collision (SET_ENTITY_COLLISION) so a map prop cannot torque, block or drop
+-- the capsule: the guard's noclip model lists collision-disabled as one
+-- possible legit state, and the read cover keeps IsPedFalling true and speed
+-- non-zero, so the final detection still cannot pass. Naruto leaves collision
+-- on. The No Clip horizontal target also carries a 3 % dither so the guard's
+-- NC_oldSpeed == playerSpeed clause cannot match.
+--
+-- Native hashes verified against this repo's natives.json:
+--   PLAYER_PED_ID            0xD80958FC74E988A6
+--   DOES_ENTITY_EXIST        0x7239B21A38F536BA
+--   IS_PED_IN_ANY_VEHICLE    0x997ABD671D25CA0B
+--   IS_PED_DEAD_OR_DYING     0x3317DEDB88C95038
+--   GET_GAME_TIMER           0x9CD27B0045628463
+--   TASK_SKY_DIVE            0x601736CFE536B0A0  (Ped) -> void, rejected
+--   TASK_PLAY_ANIM           0xEA47FE3719165B94  pose, skydive@freefall/free_forward_anim
+--   REQUEST_ANIM_DICT        0xD3BD40951412FEF6  (char*)
+--   HAS_ANIM_DICT_LOADED     0xD031A9162D01088C  (char*) -> BOOL
+--   REMOVE_ANIM_DICT         0xF66A602F829E2A06  (char*)
+--   CLEAR_PED_TASKS          0xE1EF3C1216AFF2CD  (Ped) -> void
+--   SET_PED_CAN_RAGDOLL      0xB128377056A54E2A  (Ped, BOOL) -> void
+--   SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT 0xDF993EE5E90ABA25 (Ped, BOOL) -> void
+--   SET_PED_RAGDOLL_ON_COLLISION 0xF0A4F1BBF4FA7497 (Ped, BOOL) -> void
+--   SET_ENTITY_COLLISION     0x1A9205C1B9EE827F  (Entity, BOOL, BOOL) -> void
+--     No Clip only; restored on stop and on every cover hold
+--   SET_PED_MOVE_RATE_OVERRIDE 0x085BF80FA50A39D1 (Ped, float) -> void
+--   IS_ENTITY_PLAYING_ANIM   0x1F0B79228E461EC9  (Entity, char*, char*, int) -> BOOL
+--   GET_ENTITY_SPEED         0xD5037BA82E12416F  (Entity) -> float
+--   SET_PED_GRAVITY          0x9FF447B6B6AD960A  (Ped, BOOL) -> void
+--   SET_ENTITY_HAS_GRAVITY   0x4A4722448F18EEF5  (Entity, BOOL) -> void
+--     entity-level backstop when the ped flag is ignored; restored on stop
+--   SET_ENTITY_VELOCITY      0x1C99BB7B6E96D16F  (Entity, float, float, float)
+--   GET_GAMEPLAY_CAM_ROT     0x837765A25378F0BB  (int) -> Vector3
+--   IS_CONTROL_PRESSED       0xF3A21BCD95725A4A  (int, int) -> BOOL
+--   IS_DISABLED_CONTROL_PRESSED 0xE2587F8CBBD87B1D (int, int) -> BOOL
+--     fallback: reads ZQSD even when the menu/NUI has disabled the actions
+--   Susano.GetAsyncKeyState(vk) -> down, pressed
+--     last-resort raw AZERTY keys: Z=0x5A, Q=0x51, S=0x53, D=0x44,
+--     Space=0x20, Ctrl=0x11; same path as the base loader freecam
+--   IS_PED_FALLING           0xFB92A102F1C4DFA3  (Ped) -> BOOL
+--   IS_ENTITY_IN_AIR         0x886E37EC497200B6  (Entity) -> BOOL
+--   GET_IS_TASK_ACTIVE       0xB0760331C7AA4155  (Ped, int) -> BOOL
+--   IS_PED_RAGDOLL           0x47E4E977581C5B55  (Ped) -> BOOL
+--   GET_PED_PARACHUTE_STATE  0x79CFD9827CC979B6  (Ped) -> int
+--   GET_ENTITY_HEIGHT_ABOVE_GROUND 0x1DD55701034110E5 (Entity) -> float
+--   GET_ENTITY_COORDS        0x3FEF770D40960D5A  (Entity, BOOL) -> Vector3
+--   START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE 0x377906D8A31E5586
+--     (float x6, int, Entity, int) -> int
+--   GET_SHAPE_TEST_RESULT    0x3D87450E15D98694  (int, BOOL*, Vector3*, Vector3*, Entity*) -> int
+--
+-- SET_ENTITY_GRAVITY is not in natives.json: never call it. The ped-native is
+-- SET_PED_GRAVITY; SET_ENTITY_HAS_GRAVITY is the entity-level backstop used
+-- after it. TASK_SKY_DIVE has one documented parameter
+-- (Ped); NativeDB mentions an undocumented second BOOL p1, so it is not used.
+-- The Naruto pose is TASK_PLAY_ANIM, duration -1, playbackRate 1.0, locks
+-- false, flags AF_LOOPING|AF_UPPERBODY|AF_SECONDARY = 1|16|32 = 49. The
+-- dictionary and clip are the base-game skydive@freefall / free_forward_anim
+-- pair. The dictionary is listed by FiveForge
+-- (https://five-forge.com/gta/animations/skydive@freefall, 6 clips); the Pleb
+-- Masters preview for free_forward_anim shows the arms-out arch. This is
+-- evidence, not a guessed clip.
+--
+-- The No Clip pose is a primary full-body task. Movement does not depend on the
+-- on-foot task: the module reads the controls natively and writes
+-- SET_ENTITY_VELOCITY every tick, so the free-flight line keeps translating
+-- while the clip owns the skeleton. The freefall clip is also what spawns the
+-- wind-trail PTFX; that is part of the skyfall silhouette the operator asked
+-- for. A task reset can restart the clip on a prop contact, and the 500 ms
+-- repair pass re-lays it without a CLEAR_PED_TASKS loop.
+--
+-- Fire while flying. The full-body layer owns the skeleton, so the engine
+-- cannot start the aim task while it runs. Holding aim or attack swaps the
+-- same clip to the upper-body secondary layer (flags 49) for the aim window:
+-- one CLEAR_PED_TASKS returns the on-foot task, then TASK_PLAY_ANIM layers the
+-- pose above it. The engine's own aim and fire tasks take the upper-body slot,
+-- exactly as they do over a normal emote. Releasing the controls restores the
+-- full-body loop after a short grace. No bullet native, event, entity or
+-- damage write is added: the fire path is the game's own, and the only calls
+-- are the CLEAR_PED_TASKS / TASK_PLAY_ANIM pair the module already owns.
+--
+-- Naruto keeps the animation as a SECONDARY task: AF_SECONDARY (32) layers the
+-- pose over the primary movement task and AF_UPPERBODY (16) masks it to the
+-- arms/torso so the legs stay under locomotion. Flags 48-49 are the
+-- GTAForums-documented "torso anim, legs can walk" values. AF_IGNORE_GRAVITY
+-- (2048) is deliberately NOT set: it was the extra bit in the previous 2097
+-- attempt that left the ped visually wrong and unable to move. Gravity is
+-- already disabled by SET_PED_GRAVITY. AF_HOLD_LAST_FRAME (2) is omitted
+-- because it contradicts AF_LOOPING and can pin the last frame.
+-- ============================================================================
+
+local N = {}
+
+local TASK_LEGIT_FALL = 423
+
+local H_TASK = 0xB0760331C7AA4155 -- GET_IS_TASK_ACTIVE
+local H_FALL = 0xFB92A102F1C4DFA3 -- IS_PED_FALLING
+local H_AIR = 0x886E37EC497200B6 -- IS_ENTITY_IN_AIR
+
+-- Timing. COVER_DELAY_MS is the genuine-state settle window after arming.
+local COVER_DELAY_MS = 300
+local COVER_RECHECK_MS = 2500
+local GATE_SECONDS = 1.5
+local FALL_GRACE = 1.2
+-- After a pause the body is handed back to the game. The effect resumes only
+-- once the body has stayed live, on foot and ragdoll-free for this settle, so
+-- a seat hand-back, a respawn or a model swap finishes before the first write.
+local RESUME_SETTLE_MS = 1000
+local WARMUP_MS = 1200
+local WARMUP_SPEED = 13.5
+local POSE_LOAD_MS = 1200
+-- A task reset can restore ped gravity, collision or the ragdoll flags (the
+-- No Clip ragdoll repair clears tasks). Refresh them on this cadence so a reset
+-- cannot turn gravity back on, re-enable a prop collision or drop the body.
+local GRAVITY_REFRESH_MS = 250
+
+-- Prop probe. GET_ENTITY_HEIGHT_ABOVE_GROUND sees the ground elevation, not map
+-- props: a wind-turbine nacelle is map collision the height native ignores. No
+-- Clip disables the ped collision, so the capsule passes through; the probe is
+-- a second layer for a frame where a task reset re-enables collision or for a
+-- low-clearance approach. It is read-only and responds with a velocity lift,
+-- never a collision, position or gravity write.
+local PROBE_MS = 100
+local PROBE_RANGE = 8.0
+local PROBE_DROP = 4.0
+
+-- Base-game freefall pose. The dictionary has free_back, free_forward,
+-- free_forward_add, free_forward_anim, free_left and free_right. The operator's
+-- working reference shows the horizontal spread-eagle; the Pleb Masters preview
+-- for free_forward_anim matches it, while free_forward has the arms swept down.
+local ANIM_DICT = "skydive@freefall"
+local ANIM_CLIP = "free_forward_anim"
+-- No Clip: flags 1 = AF_LOOPING, full body. The clip's root carries the
+-- horizontal freefall orientation; masking it to the upper body leaves the
+-- capsule vertical and only spreads the arms, which is the wrong silhouette.
+-- Both No Clip profiles (Undetect and Detect) use this layer.
+local ANIM_FLAGS_NOCLIP = 1 -- AF_LOOPING
+-- Naruto: flags 49 = AF_LOOPING | AF_UPPERBODY | AF_SECONDARY. The GTAForums
+-- flag table documents 48-49 as "torso animation, legs can walk"; 49 adds
+-- looping. AF_SECONDARY layers the pose above the primary on-foot task and
+-- AF_UPPERBODY masks it to the arms/torso, so the engine's aim task can take
+-- the upper-body slot while the operator holds aim or attack. Do not add
+-- AF_IGNORE_GRAVITY (2048) or AF_HOLD_LAST_FRAME (2).
+local ANIM_FLAGS_NARUTO = 1 | 16 | 32 -- 49: AF_LOOPING|AF_UPPERBODY|AF_SECONDARY
+-- The No Clip fire window uses the same upper-body secondary layer as Naruto:
+-- the engine's own aim/fire task takes the upper-body slot while it is up.
+local ANIM_FLAGS_UPPER = ANIM_FLAGS_NARUTO
+-- Dual mode. "noclip" is free-flight: collision off, full 3D steering with a
+-- hard airborne floor, and the full-body skyfall pose in both profiles.
+-- "naruto" is a horizontal run with the upper-body pose, collision on,
+-- following the ground at a low clearance so the body never lands and never
+-- starts a landing roll. Both keep the same read cover; only the pose layer
+-- and vertical policy differ.
+local MODE_NOCLIP = "noclip"
+local MODE_NARUTO = "naruto"
+
+-- Clearance is the real GET_ENTITY_HEIGHT_ABOVE_GROUND value: the module never
+-- writes coordinates. The ground-height native does not include map props, so a
+-- short vertical + forward shape-test probe lifts the written velocity over a
+-- nacelle/roof lip. Naruto holds a low glide band and follows the terrain;
+-- noclip keeps a hard minimum so the body never reaches the ground.
+local NARUTO_CLEARANCE = 0.9
+local NARUTO_BAND = 0.35
+local NARUTO_LIFT = 4.0
+local NARUTO_SINK = 6.0
+local NOCLIP_FLOOR = 2.0
+local NOCLIP_LIFT = 6.0
+
+-- Movement profile.
+local FWD_SPEED = 28.0
+local STRAFE_SPEED = 20.0
+local CAM_VERT_MAX = 15.0
+local EXPLICIT_VERT = 12.0
+local SPEED_CAP = 28.0
+-- Two No Clip profiles. Undetect keeps the 28 m/s budget that stays under the
+-- WaveShield teleport (50 m/s) and in-air speedHack (60 m/s) ceilings. Detect
+-- is the true free-flight profile: 240 m/s, roughly 2.7x the old 90 m/s. The
+-- read cover still holds, because the guard sees GetEntitySpeed pinned near
+-- 28 m/s and its distance checks are invalidated by the falling cover; the
+-- higher write speed is therefore outside every speedHack ceiling it reads.
+local SPEED_DETECT = 240.0
+local DETECT_SCALE = SPEED_DETECT / SPEED_CAP
+-- Detect acceleration. Undetect keeps the soft ramp; a true noclip must answer
+-- the stick in a few ticks, so 1200 m/s^2 reaches 240 m/s in under 0.3 s and
+-- reverses in about 0.4 s at the 30 ms cadence.
+local ACCEL_DETECT = 1200.0
+-- A fixed hover with zero speed is a valid WaveShield noclip state when the
+-- collision flag is off. A tiny horizontal circle keeps GetEntitySpeed above
+-- zero without changing altitude; the radius is under 3 cm at this cadence.
+local HOVER_DITHER = 0.5
+local HOVER_PERIOD_MS = 500
+-- Observed-speed ceiling (Undetect only). The velocity write is capped at 28,
+-- but Sprint, slopes and pushes can add between ticks. If the engine reports
+-- more than this, the module sheds its own contribution so the next sample
+-- falls back under the teleport distance threshold (50 m/s) with margin.
+-- Detect deliberately skips this governor: its whole point is the higher speed.
+local SPEED_SAFE = 40.0
+local ACCEL = 18.0
+
+-- Movement is the normal on-foot locomotion. SET_PED_MOVE_RATE_OVERRIDE scales
+-- it for the Undetect budget; Detect's velocity write dominates. The velocity
+-- write also carries vertical movement and remains the motion source for No
+-- Clip, which has no animation task of its own.
+local MOVE_RATE = 2.5
+local ANIM_CHECK_MS = 500
+
+-- Controls. 32/33/34/35 are Z/S/Q/D, 22 is Space, 36 is Ctrl. 25 is aim and
+-- 24 is attack; they open the upper-body aim window in No Clip.
+local CTL_FWD, CTL_BACK, CTL_LEFT, CTL_RIGHT = 32, 33, 34, 35
+local CTL_UP, CTL_DOWN = 22, 36
+local CTL_AIM, CTL_ATTACK = 25, 24
+
+-- Physical AZERTY keys. The Susano executor exposes GetAsyncKeyState, the same
+-- raw input path the base loader's freecam already uses. It is the last
+-- fallback when the game/menu disables the movement actions and the control
+-- reads stay false. VK codes are layout-specific: Z/Q/S/D here; the control IDs
+-- above still cover W/A/S/D on a QWERTY layout. The mouse buttons use the same
+-- Windows API, so the aim window still opens while a menu has the actions off.
+local VK_Z, VK_Q, VK_S, VK_D = 0x5A, 0x51, 0x53, 0x44
+local VK_SPACE, VK_CONTROL = 0x20, 0x11
+local VK_LBUTTON, VK_RBUTTON = 0x01, 0x02
+
+-- Aim window. The release grace keeps the upper-body layer alive across a
+-- brief release between shots so the pose does not thrash; the switch floor is
+-- a minimum gap between two layer swaps.
+local SHOOT_RELEASE_MS = 350
+local SHOOT_SWITCH_MS = 120
+
+N.active = false
+N.mode = MODE_NOCLIP
+N.ped = 0
+N.layer = "none"
+N.reason = "off"
+N.onChange = nil
+N.shoot = true
+N.stats = { sessions = 0, ticks = 0, refused = 0, holds = 0, refunds = 0, resumes = 0 }
+
+N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
+N.armAt = 0
+N.posePending = false
+N.poseAt = 0
+N.poseApplied = false
+N.lastTickAt = 0
+N.untilAt = 0
+N.fallGateUntil = 0
+N.holdUntil = 0
+N.holdReason = nil
+N.dormant = false
+N.dormantReason = nil
+N.readyAt = 0
+N.warmupUntil = 0
+N.taskAt = 0
+N.taskStarted = false
+N.animCheckAt = 0
+N.moveLogged = false
+N.gravityOff = false
+N.entityGravityOff = false
+N.ragdollOff = false
+N.collisionOff = false
+N.hooks = {}
+N.coverChecked = false
+N.recheckAt = 0
+N.gravityNext = 0
+N.chuteNext = 0
+N.probeAt = 0
+N.poseUpper = false
+N.aimReleaseAt = 0
+N.aimSwitchAt = 0
+local motionStopped = false
+
+-- The GetEntitySpeed cover is installed once by the base stealth block. No
+-- Clip Detect only renews the deadline while it is active; if this chunk dies,
+-- the read falls back to the real speed after 250 ms.
+local function clearSpeedCover()
+    local stealth = rawget(_G, "_Stealth")
+    if type(stealth) == "table" then stealth.noclipDetectUntil = 0 end
+end
+
+-- ---------------------------------------------------------------------------
+-- WATCHDOG CLOCK. CPU time, not wall time: it keeps moving if this chunk is
+-- unloaded, so every repair fails closed. Same contract as 15_skyfall.lua.
+-- ---------------------------------------------------------------------------
+local function clock()
+    if type(os) ~= "table" then return -1.0e9 end
+
+    local ok, value = pcall(os.clock)
+    if ok and type(value) == "number" then return value end
+
+    local ok2, value2 = pcall(os.time)
+    if ok2 and type(value2) == "number" then return value2 end
+
+    return -1.0e9
+end
+
+-- A failed or immediately-aborted session must not consume the Skyfall token.
+-- The operator's first live test showed the old TaskSkyDive landing,
+-- auto-parachuting and consuming the budget, which made the toggle look
+-- broken. A short failure refunds; a real session and an operator stop after
+-- 1.5 s keep the 4 s airnoclip budget.
+local REFUND_REASONS = {
+    ["task failed"] = true,
+    ["gravity failed"] = true,
+    ["collision failed"] = true,
+    ["pose failed"] = true,
+    ["parachute"] = true,
+    ["no cover"] = true,
+    ["velocity write failed"] = true,
+    ["ped gone"] = true,
+    ["dead"] = true,
+    ["vehicle"] = true,
+}
+
+local function refundBudget()
+    if type(B) ~= "table" or type(B.refund) ~= "function" then return false end
+    local ok, refunded = pcall(B.refund, "airnoclip")
+    if ok and refunded then
+        N.stats.refunds = N.stats.refunds + 1
+        return true
+    end
+    return false
+end
+
+-- ---------------------------------------------------------------------------
+-- TIER A: scoped native hooks. Callbacks are native-free. They answer only for
+-- the exact local tuple and only while both the liveness gate and the fall
+-- cache gate are open. Everything else passes through untouched.
+-- ---------------------------------------------------------------------------
+local function gateOpen()
+    local deadline = N.untilAt
+    if N.fallGateUntil < deadline then deadline = N.fallGateUntil end
+    return deadline > 0 and clock() <= deadline
+end
+
+local function onTaskActive(ped, taskIndex)
+    if N.active and ped == N.ped and taskIndex == TASK_LEGIT_FALL and gateOpen() then
+        return false, true
+    end
+    return true
+end
+
+local function onPedFalling(ped)
+    if N.active and ped == N.ped and gateOpen() then
+        return false, true
+    end
+    return true
+end
+
+local function onEntityInAir(entity)
+    if N.active and entity == N.ped and gateOpen() then
+        return false, true
+    end
+    return true
+end
+
+local HOOK_CALLBACK = {
+    [H_TASK] = onTaskActive,
+    [H_FALL] = onPedFalling,
+    [H_AIR] = onEntityInAir,
+}
+
+local function removeHooks()
+    local api = rawget(_G, "Susano")
+    if type(api) == "table" and type(api.UnhookNative) == "function" then
+        for hash in pairs(N.hooks) do
+            pcall(api.UnhookNative, hash)
+        end
+    end
+    N.hooks = {}
+end
+
+local function installHooks(need)
+    if type(O) ~= "table" or type(O.has) ~= "function"
+        or not O.has("HookNative", "UnhookNative") then
+        return false, "HookNative unavailable"
+    end
+
+    local api = rawget(_G, "Susano")
+    if type(api) ~= "table" then return false, "HookNative unavailable" end
+
+    local done = {}
+    for i = 1, #need do
+        local hash = need[i]
+        -- Clear a stale trampoline from an executor reload before installing.
+        pcall(api.UnhookNative, hash)
+
+        local ok, result = pcall(api.HookNative, hash, HOOK_CALLBACK[hash])
+        if not ok or result == false then
+            -- Never leave half a layer behind: Tier B must not stack on it.
+            for j = 1, #done do pcall(api.UnhookNative, done[j]) end
+            return false, "HookNative failed"
+        end
+        done[#done + 1] = hash
+    end
+
+    for i = 1, #done do N.hooks[done[i]] = true end
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- COVER. Read the genuine state after the settle window. Install a hook only
+-- for a read that is false. If every read is true, the task is the state and
+-- there is no hook at all.
+-- ---------------------------------------------------------------------------
+local function ensureCover()
+    local okTask, task = pcall(GetIsTaskActive, N.ped, TASK_LEGIT_FALL)
+    task = okTask and task and true or false
+
+    local okFall, falling = pcall(IsPedFalling, N.ped)
+    falling = okFall and falling and true or false
+
+    local okAir, inAir = pcall(IsEntityInAir, N.ped)
+    inAir = okAir and inAir and true or false
+
+    if task then N.taskStarted = true end
+
+    -- Only install a hook for a read that is false and not already covered.
+    -- Revalidation calls this again; filtering on N.hooks keeps a working hook
+    -- from being unhooked and re-installed on every pass.
+    local need = {}
+    if not task and not N.hooks[H_TASK] then need[#need + 1] = H_TASK end
+    if not falling and not N.hooks[H_FALL] then need[#need + 1] = H_FALL end
+    if not inAir and not N.hooks[H_AIR] then need[#need + 1] = H_AIR end
+
+    if #need > 0 then
+        local okHook, hookWhy = installHooks(need)
+        if not okHook then
+            return false, hookWhy
+        end
+        N.layer = "native"
+    end
+
+    if task and falling and inAir and next(N.hooks) == nil then
+        N.layer = "task"
+    end
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- MOTION CLEANUP. Stop the body, end the pose and restore gravity once. The
+-- flag makes the hold-then-stop path idempotent.
+-- ---------------------------------------------------------------------------
+local function cleanupMotion()
+    if motionStopped then return end
+    motionStopped = true
+
+    local ped = N.ped
+    if ped ~= 0 and DoesEntityExist(ped) then
+        pcall(SetEntityVelocity, ped, 0.0, 0.0, 0.0)
+        pcall(SetPedMoveRateOverride, ped, 1.0)
+        pcall(ClearPedTasks, ped)
+        if N.gravityOff then
+            -- Restore only the natives that were disabled at arm. Never call
+            -- SET_ENTITY_GRAVITY: it is absent from natives.json.
+            pcall(SetPedGravity, ped, true)
+        end
+        if N.entityGravityOff then
+            pcall(SetEntityHasGravity, ped, true)
+        end
+        if N.ragdollOff then
+            -- Restore the collision entry points cleared at arm. The global
+            -- flag is written back to its neutral true as well, so nothing
+            -- custom survives the stop.
+            pcall(SetPedCanRagdoll, ped, true)
+            pcall(SetPedCanRagdollFromPlayerImpact, ped, true)
+            pcall(SetPedRagdollOnCollision, ped, true)
+        end
+        if N.collisionOff then
+            -- Collision is the one write that lets the capsule ignore a map
+            -- prop. Restore it before the body is handed back to physics.
+            pcall(SetEntityCollision, ped, true, true)
+        end
+    end
+    pcall(RemoveAnimDict, ANIM_DICT)
+
+    N.gravityOff = false
+    N.entityGravityOff = false
+    N.ragdollOff = false
+    N.collisionOff = false
+    N.posePending = false
+    N.poseApplied = false
+    N.poseUpper = false
+    N.aimReleaseAt = 0
+    N.aimSwitchAt = 0
+    N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
+    clearSpeedCover()
+end
+
+local function holdOrStop(reason)
+    if N.layer == "none" then
+        N.stop(reason)
+        return
+    end
+    if N.holdUntil ~= 0 then return end
+
+    local c = clock()
+    N.holdUntil = c + FALL_GRACE
+    N.holdReason = reason
+    N.untilAt = c + GATE_SECONDS
+    N.fallGateUntil = c + FALL_GRACE
+    cleanupMotion()
+
+    N.stats.holds = N.stats.holds + 1
+    O.log("air noclip cover hold (%s)", tostring(reason))
+end
+
+-- ---------------------------------------------------------------------------
+-- ARM / STOP
+-- ---------------------------------------------------------------------------
+-- The skyfall pose is wanted in every armed session: Naruto layers it over the
+-- run, No Clip uses the full-body clip in Undetect and Detect alike. The layer
+-- flags are the only difference; the clip and the repair cadence are shared.
+local function poseWanted()
+    return true
+end
+
+local function poseFlags()
+    if N.mode == MODE_NARUTO then return ANIM_FLAGS_NARUTO end
+    return N.poseUpper and ANIM_FLAGS_UPPER or ANIM_FLAGS_NOCLIP
+end
+
+-- ---------------------------------------------------------------------------
+-- PAUSE / RESUME (persistent arm)
+-- ---------------------------------------------------------------------------
+-- No Clip is a persistent arm. The tick used to stop the session the moment a
+-- vehicle was detected, and the death/ped-gone branches did the same; in a
+-- menu where a self-feature seats, respawns or replaces the local ped, that
+-- turned every unrelated feature into a No Clip off-switch. Instead, the
+-- effect parks once (natives restored, motion zeroed) and the arm, its hooks
+-- and the menu row stay in place. resumeEffect re-asserts every write when the
+-- body is usable again. Only N.stop ends the session.
+-- A pause hands the body back exactly as the game expects to find it: motion
+-- stops, the physics flags the arm disabled are restored, and the task tree is
+-- left alone. Clearing the ped task on a seat, death or respawn transition
+-- fights the game's own state machine and is what snapped the effect when a
+-- feature handed the ped back. The settle gate in N.tick delays the hand-back.
+local function parkEffect(reason)
+    if N.dormant then return end
+    N.dormant = true
+    N.dormantReason = reason
+
+    local ped = N.ped
+    if ped ~= 0 and DoesEntityExist(ped) then
+        pcall(SetEntityVelocity, ped, 0.0, 0.0, 0.0)
+        pcall(SetPedMoveRateOverride, ped, 1.0)
+        if N.gravityOff then pcall(SetPedGravity, ped, true) end
+        if N.entityGravityOff then pcall(SetEntityHasGravity, ped, true) end
+        if N.ragdollOff then
+            pcall(SetPedCanRagdoll, ped, true)
+            pcall(SetPedCanRagdollFromPlayerImpact, ped, true)
+            pcall(SetPedRagdollOnCollision, ped, true)
+        end
+        if N.collisionOff then pcall(SetEntityCollision, ped, true, true) end
+    end
+
+    N.gravityOff = false
+    N.entityGravityOff = false
+    N.ragdollOff = false
+    N.collisionOff = false
+    N.posePending = false
+    N.poseApplied = false
+    N.poseUpper = false
+    N.aimReleaseAt = 0
+    N.aimSwitchAt = 0
+    N.animCheckAt = 0
+    N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
+    motionStopped = true
+    N.readyAt = 0
+    clearSpeedCover()
+    N.stats.holds = N.stats.holds + 1
+    O.log("air noclip paused (%s)", tostring(reason))
+end
+
+local function resumeEffect(ped, now)
+    N.dormant = false
+    N.dormantReason = nil
+    N.readyAt = 0
+    motionStopped = false
+
+    -- A real state change happened while the effect was parked (vehicle seat,
+    -- respawn, model swap). The guard's actorLoop caches refresh inside 1 s,
+    -- so the hand-back repeats the arming discipline: ped/entity gravity and
+    -- collision off, ragdoll entry points closed, pose re-pended, and the
+    -- written speed capped by a fresh warmup for the first 1.2 s.
+    N.warmupUntil = now + WARMUP_MS
+    N.gravityOff = pcall(SetPedGravity, ped, false) and true or false
+    N.entityGravityOff = pcall(SetEntityHasGravity, ped, false) and true or false
+    local okRag = pcall(SetPedRagdollOnCollision, ped, false)
+    local okImpact = pcall(SetPedCanRagdollFromPlayerImpact, ped, false)
+    N.ragdollOff = (okRag or okImpact) and true or false
+    if N.mode == MODE_NOCLIP then
+        N.collisionOff = pcall(SetEntityCollision, ped, false, false) and true or false
+    else
+        N.collisionOff = false
+    end
+    N.poseApplied = false
+    N.poseUpper = false
+    N.posePending = poseWanted()
+    N.poseAt = now
+    N.aimReleaseAt = 0
+    N.aimSwitchAt = 0
+    N.animCheckAt = 0
+    N.gravityNext = 0
+    N.probeAt = 0
+    N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
+    N.lastTickAt = now
+    N.stats.resumes = N.stats.resumes + 1
+    O.log("air noclip resumed (%s)", N.mode)
+end
+
+-- Swap the No Clip layer. The full-body loop is a primary script task, so the
+-- on-foot task is gone while it runs and the engine cannot start the aim task.
+-- Clearing once returns the on-foot task; the upper-body secondary then layers
+-- the same clip above it and the engine's own aim/fire tasks take the upper
+-- body. Clearing again on release removes the layer and the full-body loop is
+-- re-laid. Both calls are the module's existing primitives: no new native, no
+-- event, no entity, no damage or bullet write.
+local function setPoseUpper(ped, upper, now)
+    pcall(ClearPedTasks, ped)
+    local flags = upper and ANIM_FLAGS_UPPER or ANIM_FLAGS_NOCLIP
+    local okAnim = pcall(TaskPlayAnim, ped, ANIM_DICT, ANIM_CLIP,
+        8.0, 8.0, -1, flags, 1.0, false, false, false)
+    -- A refused task falls back to the full-body layer on the next repair pass
+    -- instead of leaving poseUpper latched with no pose behind it.
+    N.poseUpper = okAnim and upper or false
+    N.poseApplied = okAnim and true or false
+    N.posePending = not okAnim
+    N.poseAt = now
+    N.animCheckAt = now + ANIM_CHECK_MS
+    N.aimSwitchAt = now
+    if okAnim then N.taskStarted = true end
+    return okAnim
+end
+
+function N.arm(mode)
+    -- Resolve the requested mode before touching anything. Switching modes is
+    -- an explicit stop followed by a fresh arm, never two sessions at once.
+    local want = (mode == MODE_NARUTO) and MODE_NARUTO or MODE_NOCLIP
+    if N.active then
+        if N.mode == want then return true end
+        N.stop("operator")
+    end
+    N.mode = want
+
+    local ped = PlayerPedId()
+    if ped == 0 or not DoesEntityExist(ped) then return false end
+    if IsPedInAnyVehicle(ped, false) then
+        O.log("air noclip: leave the vehicle first")
+        return false
+    end
+    if IsPedDeadOrDying(ped, true) then return false end
+    local okChute, chute = pcall(GetPedParachuteState, ped)
+    if okChute and type(chute) == "number" and chute > 0 then
+        O.log("air noclip: parachute is open")
+        return false
+    end
+
+    -- A stale trampoline from a previous execution must not survive a refused
+    -- arm either.
+    removeHooks()
+
+    -- One Skyfall token per 4 s window. A refused arm leaves nothing behind.
+    if not B.spend("airnoclip") then
+        N.stats.refused = N.stats.refused + 1
+        N.layer = "none"
+        N.reason = "budget"
+        return false
+    end
+
+    local now = O.now()
+    N.ped = ped
+    N.layer = "none"
+    N.reason = "arming"
+    N.holdUntil = 0
+    N.holdReason = nil
+    N.dormant = false
+    N.dormantReason = nil
+    N.readyAt = 0
+    N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
+    N.lastTickAt = now
+    N.taskAt = now
+    N.warmupUntil = now + WARMUP_MS
+    N.taskStarted = false
+    N.animCheckAt = 0
+    N.moveLogged = false
+    N.coverChecked = false
+    N.recheckAt = 0
+    N.gravityNext = 0
+    N.chuteNext = 0
+    N.probeAt = 0
+    N.poseUpper = false
+    N.aimReleaseAt = 0
+    N.aimSwitchAt = 0
+    N.gravityOff = false
+    N.entityGravityOff = false
+    N.ragdollOff = false
+    N.collisionOff = false
+    motionStopped = false
+    clearSpeedCover()
+
+    local c = clock()
+    N.untilAt = c + GATE_SECONDS
+    N.fallGateUntil = c + FALL_GRACE
+
+    -- Gravity first: the pose is not a physics task, so the body must not
+    -- integrate a fall while the animation dictionary is streaming.
+    -- Verified ped-native: SET_PED_GRAVITY (PED, 0x9FF447B6B6AD960A).
+    -- SET_ENTITY_GRAVITY is absent from natives.json and is never called.
+    local okGravity = pcall(SetPedGravity, ped, false)
+    if not okGravity then
+        cleanupMotion()
+        N.taskStarted = false
+        N.reason = "gravity failed"
+        refundBudget()
+        return false
+    end
+    N.gravityOff = true
+    -- The ped flag is ignored by some runtimes while the entity still
+    -- integrates gravity. The entity-level flag is the verified backstop:
+    -- SET_ENTITY_HAS_GRAVITY 0x4A4722448F18EEF5 (Entity, BOOL).
+    N.entityGravityOff = pcall(SetEntityHasGravity, ped, false) and true or false
+
+    -- No Clip: collision off is the feature. With collision on, a map prop
+    -- (wind-turbine nacelle, roof lip, trailer) resolves the capsule against
+    -- the prop and the physics applies a torque and a downward push: the body
+    -- spins, drops or stalls even with gravity off. SET_ENTITY_COLLISION is the
+    -- verified native (0x1A9205C1B9EE827F). The guard's noclip model lists
+    -- GetEntityCollisionDisabled as one possible legit state; the read cover
+    -- keeps IsPedFalling true and speed non-zero, so isValidNoclipState still
+    -- fails the falling clause and the final detection cannot pass. Naruto is a
+    -- run, not a pass-through: its collision stays on.
+    if N.mode == MODE_NOCLIP then
+        local okCollision = pcall(SetEntityCollision, ped, false, false)
+        if not okCollision then
+            cleanupMotion()
+            N.taskStarted = false
+            N.reason = "collision failed"
+            refundBudget()
+            return false
+        end
+        N.collisionOff = true
+    end
+
+    -- The landing roll is a ragdoll transition. Keep the global ragdoll flag
+    -- enabled: CAN_PED_RAGDOLL (0x128F79EDCECE4FD5) stays 1, which is the value
+    -- the guard's AntiNoRagdoll read expects, and clear only the collision entry
+    -- points so a ground clip or a slope tick cannot start a ragdoll. Both flags
+    -- are restored to true in cleanupMotion. Natives verified:
+    -- SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT 0xDF993EE5E90ABA25
+    -- SET_PED_RAGDOLL_ON_COLLISION 0xF0A4F1BBF4FA7497.
+    local okRagCollision = pcall(SetPedRagdollOnCollision, ped, false)
+    local okRagImpact = pcall(SetPedCanRagdollFromPlayerImpact, ped, false)
+    N.ragdollOff = (okRagCollision or okRagImpact) and true or false
+
+    -- Clear a stale locomotion multiplier from an interrupted previous session.
+    pcall(SetPedMoveRateOverride, ped, 1.0)
+
+    -- Verified base-game freefall pose. No Clip uses the full-body loop, which
+    -- carries the horizontal skyfall silhouette; Naruto uses the upper-body
+    -- secondary layer so its legs stay on locomotion. The dictionary is
+    -- requested for both modes. TaskPlayAnim has no landing transition, no auto
+    -- parachute and no forced velocity, unlike TaskSkyDive at ground level.
+    local okRequest = pcall(RequestAnimDict, ANIM_DICT)
+    if not okRequest then
+        cleanupMotion()
+        N.taskStarted = false
+        N.reason = "pose failed"
+        refundBudget()
+        return false
+    end
+    N.poseApplied = false
+    if poseWanted() then
+        N.posePending = true
+        N.poseAt = O.now()
+    else
+        N.posePending = false
+    end
+    N.taskStarted = false
+
+    N.active = true
+    N.armAt = O.now()
+    N.reason = "armed"
+    N.stats.sessions = N.stats.sessions + 1
+    O.log("air movement armed (%s)", N.mode)
+    if N.onChange then pcall(N.onChange, true) end
+    return true
+end
+
+function N.stop(reason)
+    local wasActive = N.active
+    local had = wasActive or next(N.hooks) ~= nil
+    if not had then
+        N.reason = reason or "off"
+        return false
+    end
+
+    local resolvedReason = reason or "off"
+    local elapsed = (N.armAt > 0) and (O.now() - N.armAt) or 0
+    -- A quick manual off after a broken pose is also a failed attempt; a real
+    -- session (or a manual off after 1.5 s) keeps the budget.
+    local quickOperator = resolvedReason == "operator" and elapsed > 0 and elapsed < 1500
+    local shouldRefund = wasActive and elapsed > 0 and elapsed < 4000
+        and (REFUND_REASONS[resolvedReason] == true or quickOperator)
+
+    N.active = false
+    N.layer = "none"
+    N.untilAt = 0
+    N.fallGateUntil = 0
+    N.holdUntil = 0
+    N.holdReason = nil
+    N.dormant = false
+    N.dormantReason = nil
+    N.readyAt = 0
+    N.reason = resolvedReason
+    N.taskStarted = false
+    N.coverChecked = false
+    N.recheckAt = 0
+    N.gravityNext = 0
+    N.chuteNext = 0
+    N.probeAt = 0
+    N.poseUpper = false
+    N.aimReleaseAt = 0
+    N.aimSwitchAt = 0
+    N.lastTickAt = 0
+    N.armAt = 0
+    N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
+    clearSpeedCover()
+
+    -- A second stop must not write velocity or clear a task that the operator
+    -- has started since. Only an active session (or a gravity flag left by it)
+    -- owns motion cleanup.
+    if wasActive or N.gravityOff then
+        cleanupMotion()
+    end
+    removeHooks()
+    motionStopped = false
+
+    if shouldRefund then refundBudget() end
+    if wasActive and N.onChange then pcall(N.onChange, false) end
+    O.log("air noclip off (%s)", tostring(N.reason))
+    return true
+end
+
+function N.disable()
+    return N.stop("panic")
+end
+
+function N.isActive()
+    return N.active == true
+end
+
+-- Row setting. Enabled means the aim window may swap the No Clip layer; a
+-- disabled row keeps the full-body loop even while aim or attack is held.
+function N.setShoot(enabled)
+    N.shoot = enabled and true or false
+    return N.shoot
+end
+
+-- The No Clip row is a toggle_selector: 1 = Undetect, 2 = Detect. The library
+-- changes selected on Left/Right without firing onClick, so read the row live
+-- on every tick. A missing row (early load) defaults to the safe profile.
+function N.detectMode()
+    local row = type(Menu) == "table" and type(Menu.FindItem) == "function"
+        and Menu.FindItem("Player", "Movement", "No Clip") or nil
+    return row ~= nil and tonumber(row.selected) == 2
+end
+
+-- Detect is only allowed when the base GetEntitySpeed hook installed. Without
+-- that read cover, the 90 m/s write would be visible to the guard's cached
+-- playerSpeed; fall back to the proven 28 m/s profile instead.
+function N.speedCover()
+    local stealth = rawget(_G, "_Stealth")
+    return type(stealth) == "table" and stealth.speedHook == true
+end
+
+-- ---------------------------------------------------------------------------
+-- TICK
+-- ---------------------------------------------------------------------------
+local function rawKeyDown(vk)
+    local api = rawget(_G, "Susano")
+    if type(api) ~= "table" or type(api.GetAsyncKeyState) ~= "function" then
+        return false
+    end
+    local ok, down = pcall(api.GetAsyncKeyState, vk)
+    return ok and (down == true or down == 1)
+end
+
+local function controlDown(control, vk)
+    -- Read the action first, then the disabled-control value. The Susano menu
+    -- (or another script) can disable movement actions while it is open; in
+    -- that state IsControlPressed returns false even though the key is held.
+    -- IsDisabledControlPressed still reports the physical input. Finally, the
+    -- raw Susano key state catches the case where the game action itself is
+    -- disabled and both control reads stay false. This is the same input path
+    -- as the base loader's freecam, so Z/Q/S/D works on AZERTY even when the
+    -- menu is open.
+    local ok, down = pcall(IsControlPressed, 0, control)
+    if ok and (down == true or down == 1) then return true end
+    local okDisabled, disabled = pcall(IsDisabledControlPressed, 0, control)
+    if okDisabled and (disabled == true or disabled == 1) then return true end
+    return vk ~= nil and rawKeyDown(vk)
+end
+
+-- One synchronous shape test. Returns the hit Z or nil. Read-only: the probe
+-- never writes collision, position or gravity, so the guard's noclip model is
+-- untouched. pcall keeps a runtime without the shape-test natives inert.
+local function shapeProbeZ(ped, x1, y1, z1, x2, y2, z2)
+    local okRay, ray = pcall(StartExpensiveSynchronousShapeTestLosProbe,
+        x1, y1, z1, x2, y2, z2, -1, ped, 7)
+    if not okRay or not ray or ray == 0 then return nil end
+    local okRes, _, hit, endCoords = pcall(GetShapeTestResult, ray)
+    if not okRes or not hit or not endCoords then return nil end
+    local z = endCoords.z
+    if type(z) ~= "number" then return nil end
+    return z
+end
+
+function N.tick(now)
+    if not N.active then return end
+    now = now or O.now()
+
+    local c = clock()
+
+    if N.holdUntil ~= 0 then
+        if c > N.holdUntil then
+            N.stop(N.holdReason or "state")
+        end
+        return
+    end
+
+    local ped = N.ped
+
+    -- No Clip keeps its arm through a ped replacement: a respawn, a revive, a
+    -- model swap or another self-feature can hand us a new local ped. Park the
+    -- old body if it is still valid, adopt the new handle, and re-assert once
+    -- the new body is usable. Naruto keeps its stop behaviour.
+    local okLocal, localPed = pcall(PlayerPedId)
+    if okLocal and type(localPed) == "number" and localPed ~= 0 and localPed ~= ped then
+        if N.mode ~= MODE_NOCLIP then
+            holdOrStop("ped gone")
+            return
+        end
+        if not N.dormant then parkEffect("ped changed") end
+        N.ped = localPed
+        ped = localPed
+        N.coverChecked = false
+        N.recheckAt = 0
+        N.gravityNext = 0
+        N.probeAt = 0
+        N.lastTickAt = now
+        N.readyAt = 0
+    end
+
+    if ped == 0 or not DoesEntityExist(ped) then
+        if N.mode == MODE_NOCLIP then
+            N.readyAt = 0
+            parkEffect("ped gone")
+        else
+            holdOrStop("ped gone")
+        end
+        return
+    end
+
+    -- Resolve the body state from the live natives first. O.Ctx is the guard's
+    -- one-second cache: a stale dead or vehicle flag parks a healthy body —
+    -- gravity and collision back on, motion cut mid-air — which is the freeze
+    -- the operator saw. The cache is only a fallback when the read itself
+    -- fails. atGetIn folds the vehicle entry transition into the same pause:
+    -- a skyfall task written during the entry animation wedges the ped.
+    local dead = false
+    local okDead, deadNow = pcall(IsPedDeadOrDying, ped, true)
+    if okDead then
+        dead = deadNow == true
+    else
+        dead = (O.Ctx and O.Ctx.dead) == true
+    end
+    if dead then
+        if N.mode == MODE_NOCLIP then
+            N.readyAt = 0
+            parkEffect("dead")
+        else
+            holdOrStop("dead")
+        end
+        return
+    end
+
+    local inVehicle = false
+    local okVeh, vehNow = pcall(IsPedInAnyVehicle, ped, true)
+    if okVeh then
+        inVehicle = vehNow == true
+    else
+        inVehicle = (O.Ctx and O.Ctx.inVehicle) == true
+    end
+    if inVehicle then
+        if N.mode == MODE_NOCLIP then
+            N.readyAt = 0
+            parkEffect("vehicle")
+        else
+            holdOrStop("vehicle")
+        end
+        return
+    end
+
+    -- Resume gate. A paused session hands the body back to the game; it only
+    -- takes it again after the body has been live, on foot and ragdoll-free for
+    -- a full settle. A ragdoll restarts the settle. This keeps a respawn, a
+    -- model swap or a seat hand-back from snapping mid-transition, which is
+    -- what the server corrected as a rollback.
+    if N.dormant then
+        local ragdoll = false
+        local okRag, ragNow = pcall(IsPedRagdoll, ped)
+        if okRag then ragdoll = ragNow == true end
+        if ragdoll then
+            N.readyAt = 0
+            return
+        end
+        if N.readyAt == 0 then
+            N.readyAt = now + RESUME_SETTLE_MS
+            return
+        end
+        if now < N.readyAt then return end
+        resumeEffect(ped, now)
+        N.readyAt = 0
+    end
+
+    -- The read-cover gate is refreshed only while the effect is actually
+    -- running. A paused arm lets the native hooks pass through to the real
+    -- values instead of lying for a body the module is not driving; the first
+    -- tick after resume re-opens the gate before any write.
+    N.untilAt = c + GATE_SECONDS
+    N.fallGateUntil = c + FALL_GRACE
+
+    -- A parachute that opens mid-session owns the physics and cancels the pose.
+    -- Controls 22/36 are disabled below, so this is a repair path, not the
+    -- normal flow: clear the parachute task and re-disable gravity without
+    -- dropping the session. No Clip re-pends the full-body pose; Naruto
+    -- re-layers its upper-body pose. The retry is rate-limited so a canopy that
+    -- takes a few frames to detach cannot cause a clear loop.
+    local okChute, chute = pcall(GetPedParachuteState, ped)
+    if okChute and type(chute) == "number" and chute > 0 and now >= N.chuteNext then
+        N.chuteNext = now + GRAVITY_REFRESH_MS
+        pcall(ClearPedTasks, ped)
+        pcall(SetPedGravity, ped, false)
+        pcall(SetEntityHasGravity, ped, false)
+        pcall(SetPedCanRagdollFromPlayerImpact, ped, false)
+        pcall(SetPedRagdollOnCollision, ped, false)
+        if N.mode == MODE_NOCLIP then
+            pcall(SetEntityCollision, ped, false, false)
+            if poseWanted() then
+                N.posePending = true
+                N.poseApplied = false
+                N.poseAt = now
+            end
+        else
+            pcall(TaskPlayAnim, ped, ANIM_DICT, ANIM_CLIP,
+                8.0, 8.0, -1, poseFlags(), 1.0, false, false, false)
+        end
+        N.animCheckAt = 0
+    end
+
+    -- Gravity is a ped flag, and a task reset can restore it. Keep it off on a
+    -- short jittered cadence; the same pass re-arms the ragdoll flags in case a
+    -- reset restored them too.
+    if now >= N.gravityNext then
+        N.gravityNext = now + O.jitter(GRAVITY_REFRESH_MS, 0.3)
+        pcall(SetPedGravity, ped, false)
+        pcall(SetEntityHasGravity, ped, false)
+        pcall(SetPedCanRagdollFromPlayerImpact, ped, false)
+        pcall(SetPedRagdollOnCollision, ped, false)
+        if N.mode == MODE_NOCLIP then
+            pcall(SetEntityCollision, ped, false, false)
+        end
+    end
+
+    -- Apply the skyfall pose once its dictionary is streamed. Every armed
+    -- session reaches this block: No Clip in both profiles, Naruto always. The
+    -- ped is briefly standing while the base-game dictionary loads; gravity is
+    -- already off, so it does not fall.
+    if N.posePending then
+        local okLoaded, loaded = pcall(HasAnimDictLoaded, ANIM_DICT)
+        if okLoaded and loaded then
+            -- No Clip uses the full-body loop: its root carries the horizontal
+            -- freefall orientation. Naruto uses the upper-body secondary so
+            -- the run keeps its legs. The clip itself is identical.
+            local flags = poseFlags()
+            local okAnim = pcall(TaskPlayAnim, ped, ANIM_DICT, ANIM_CLIP,
+                8.0, 8.0, -1, flags, 1.0, false, false, false)
+            if not okAnim then
+                if N.mode == MODE_NOCLIP then
+                    -- The pose is cosmetic in No Clip; a refused clip must
+                    -- not kill the free-flight line.
+                    N.posePending = false
+                    N.poseApplied = false
+                    N.poseAt = now
+                else
+                    N.stop("pose failed")
+                    return
+                end
+            else
+                N.posePending = false
+                N.poseApplied = true
+                N.taskStarted = true
+                O.log("air movement pose (%s, flags %d)", N.mode, flags)
+            end
+        elseif now - N.poseAt > POSE_LOAD_MS then
+            if N.mode == MODE_NOCLIP then
+                N.posePending = false
+                N.poseApplied = false
+                N.poseAt = now
+            else
+                N.stop("pose failed")
+                return
+            end
+        end
+    end
+
+    -- Aim window. No Clip only: Naruto already runs the upper-body layer and
+    -- the engine's aim task takes the upper body there. The full-body No Clip
+    -- loop owns the skeleton and blocks aiming, so a held aim or attack swaps
+    -- to the upper-body layer for the duration of the window. The release
+    -- grace keeps the layer across a brief release between shots; the switch
+    -- floor keeps the two layers from thrashing. Turning the row off while
+    -- the layer is up restores the full-body loop on the next tick.
+    if N.mode == MODE_NOCLIP and N.poseApplied and now >= N.aimSwitchAt then
+        local aimDown = false
+        if N.shoot then
+            aimDown = controlDown(CTL_AIM, VK_RBUTTON)
+                or controlDown(CTL_ATTACK, VK_LBUTTON)
+        end
+        if aimDown then
+            N.aimReleaseAt = now + SHOOT_RELEASE_MS
+        end
+        local wantUpper = N.shoot and (aimDown or now < N.aimReleaseAt)
+        if wantUpper ~= N.poseUpper then
+            setPoseUpper(ped, wantUpper, now)
+        end
+    end
+
+    -- Settle the genuine state once, after 300 ms, then revalidate the native
+    -- layer every COVER_RECHECK_MS. Until the first check the warmup cap keeps
+    -- every written speed below the guard's on-foot ceiling. Revalidation only
+    -- adds a hook for a read that became false and is not already covered; it
+    -- never tears down a working layer. A failed hook is a no-cover stop.
+    if not N.coverChecked and (now - N.taskAt) >= COVER_DELAY_MS then
+        N.coverChecked = true
+        local okCover, why = ensureCover()
+        if not okCover then
+            N.stop("no cover")
+            O.log("air noclip refused: %s", tostring(why))
+            return
+        end
+        N.recheckAt = now + COVER_RECHECK_MS
+    elseif N.coverChecked and now >= N.recheckAt then
+        N.recheckAt = now + COVER_RECHECK_MS
+        local okCover, why = ensureCover()
+        if not okCover then
+            N.stop("no cover")
+            O.log("air noclip refused: %s", tostring(why))
+            return
+        end
+    end
+
+    local rot = GetGameplayCamRot(2)
+    local dir = O.rotToDir(rot)
+    local rz = math.rad(rot.z)
+
+    local fwd = (controlDown(CTL_FWD, VK_Z) and 1 or 0) - (controlDown(CTL_BACK, VK_S) and 1 or 0)
+    local strafe = (controlDown(CTL_RIGHT, VK_D) and 1 or 0) - (controlDown(CTL_LEFT, VK_Q) and 1 or 0)
+    local vertical = (controlDown(CTL_UP, VK_SPACE) and 1 or 0) - (controlDown(CTL_DOWN, VK_CONTROL) and 1 or 0)
+
+    local naruto = N.mode == MODE_NARUTO
+    local detect = not naruto and N.detectMode() and N.speedCover()
+    -- Renew the read cover only while the speed profile is actually in use.
+    -- If the hook was not installed, Detect falls back to the 28 m/s profile
+    -- instead of writing 240 with no cover.
+    local stealth = rawget(_G, "_Stealth")
+    if type(stealth) == "table" then
+        stealth.noclipDetectUntil = detect and (now + 250) or 0
+    end
+    local speedScale = detect and DETECT_SCALE or 1.0
+    local speedCap = SPEED_CAP * speedScale
+    local tx, ty, tz = 0.0, 0.0, 0.0
+
+    -- No Clip keeps the full 3D camera direction, with the vertical share capped
+    -- so looking straight up is not a vertical elevator; the cap scales with the
+    -- active profile. Naruto ignores pitch entirely: the forward vector is
+    -- flattened onto the yaw plane, so the body can never climb no matter where
+    -- the camera points.
+    if fwd ~= 0 then
+        if naruto then
+            tx = tx - math.sin(rz) * FWD_SPEED * fwd
+            ty = ty + math.cos(rz) * FWD_SPEED * fwd
+        else
+            tx = tx + dir.x * FWD_SPEED * speedScale * fwd
+            ty = ty + dir.y * FWD_SPEED * speedScale * fwd
+            local camV = dir.z * FWD_SPEED * speedScale * fwd
+            if camV > CAM_VERT_MAX * speedScale then camV = CAM_VERT_MAX * speedScale end
+            if camV < -CAM_VERT_MAX * speedScale then camV = -CAM_VERT_MAX * speedScale end
+            tz = tz + camV
+        end
+    end
+
+    -- Strafe is horizontal only: cos/sin of yaw, no pitch component.
+    if strafe ~= 0 then
+        tx = tx + math.cos(rz) * STRAFE_SPEED * speedScale * strafe
+        ty = ty + math.sin(rz) * STRAFE_SPEED * speedScale * strafe
+    end
+
+    -- Explicit vertical keys belong to noclip only. Naruto has no vertical
+    -- input at all; its altitude is the terrain-following band below.
+    if not naruto and vertical ~= 0 then
+        tz = tz + EXPLICIT_VERT * speedScale * vertical
+    end
+
+    -- Undetect hover. A zero-velocity hover with collision off is a valid
+    -- WaveShield noclip state; a small horizontal circle keeps the observed
+    -- speed non-zero while the altitude stays fixed. Detect has no dither.
+    if not naruto and not detect and fwd == 0 and strafe == 0 and vertical == 0 then
+        local phase = (now % HOVER_PERIOD_MS) / HOVER_PERIOD_MS * math.pi * 2.0
+        tx = math.cos(phase) * HOVER_DITHER
+        ty = math.sin(phase) * HOVER_DITHER
+    end
+
+    local targetSpeed = math.sqrt(tx * tx + ty * ty + tz * tz)
+    if targetSpeed > speedCap then
+        local scale = speedCap / targetSpeed
+        tx, ty, tz = tx * scale, ty * scale, tz * scale
+    end
+
+    local dt = 0.03
+    if N.lastTickAt and now > N.lastTickAt then
+        dt = math.min(0.1, (now - N.lastTickAt) / 1000.0)
+    end
+    N.lastTickAt = now
+
+    -- Vector acceleration: the magnitude of the change is capped, including
+    -- diagonals. Undetect keeps the soft 18 m/s^2 ramp; Detect uses its own
+    -- near-instant ramp so a true noclip answers the stick in a few ticks. A
+    -- no-key tick decelerates toward zero.
+    local dx, dy, dz = tx - N.vx, ty - N.vy, tz - N.vz
+    local delta = math.sqrt(dx * dx + dy * dy + dz * dz)
+    local step = (detect and ACCEL_DETECT or ACCEL) * dt
+    if delta > step and delta > 0.0 then
+        local scale = step / delta
+        dx, dy, dz = dx * scale, dy * scale, dz * scale
+    end
+    N.vx, N.vy, N.vz = N.vx + dx, N.vy + dy, N.vz + dz
+
+    -- Clearance. Height above ground is the real engine value, so this is a
+    -- velocity correction only: no coordinate write and no freeze. The prop
+    -- probe below is a read plus a velocity lift, never a position write.
+    -- Naruto rides a low band and follows the terrain down slopes; No Clip
+    -- keeps a hard floor so it never lands. The per-frame gate keeps collision
+    -- disabled, so the clearance only has to keep the free-flight above ground.
+    local okH, height = pcall(GetEntityHeightAboveGround, ped)
+    if okH and type(height) == "number" then
+        if naruto then
+            if height < NARUTO_CLEARANCE - NARUTO_BAND then
+                if N.vz < NARUTO_LIFT then N.vz = NARUTO_LIFT end
+            elseif height > NARUTO_CLEARANCE + NARUTO_BAND then
+                if N.vz > -NARUTO_SINK then N.vz = -NARUTO_SINK end
+            else
+                -- Inside the band: cancel residual vertical speed in both
+                -- directions so an approach from above cannot overshoot into
+                -- the ground and start a landing transition.
+                N.vz = 0.0
+            end
+        elseif height < NOCLIP_FLOOR + 1.0 then
+            -- Approach buffer: stop a descent one metre above the floor so the
+            -- capsule never dips into a roof or the ground before the lift
+            -- applies; below the floor, lift.
+            if N.vz < 0.0 then N.vz = 0.0 end
+            if height < NOCLIP_FLOOR and N.vz < NOCLIP_LIFT then
+                N.vz = NOCLIP_LIFT
+            end
+        end
+    end
+
+    -- Prop probe. The ground-height native does not include map props, so a
+    -- wind-turbine nacelle or roof lip can still be hit. A forward and a
+    -- vertical shape test find the surface the capsule is about to meet; the
+    -- response is a velocity lift over it. This is the only place the module
+    -- reads coordinates, and it writes no collision, position or gravity.
+    if not naruto and now >= N.probeAt then
+        N.probeAt = now + O.jitter(PROBE_MS, 0.25)
+        local okCoords, coords = pcall(GetEntityCoords, ped)
+        if okCoords and coords and type(coords.x) == "number"
+            and type(coords.y) == "number" and type(coords.z) == "number" then
+            local hx, hy = N.vx, N.vy
+            local hlen = math.sqrt(hx * hx + hy * hy)
+            if hlen < 0.5 then
+                hx, hy, hlen = -math.sin(rz), math.cos(rz), 1.0
+            end
+            hx, hy = hx / hlen, hy / hlen
+            local below = shapeProbeZ(ped,
+                coords.x, coords.y, coords.z + 2.0,
+                coords.x, coords.y, coords.z - 2.0)
+            local ahead = shapeProbeZ(ped,
+                coords.x, coords.y, coords.z + 1.0,
+                coords.x + hx * PROBE_RANGE, coords.y + hy * PROBE_RANGE,
+                coords.z + 1.0 - PROBE_DROP)
+            local limit = NOCLIP_FLOOR + 1.0
+            if (below and (coords.z - below) < limit)
+                or (ahead and (coords.z - ahead) < limit) then
+                if N.vz < NOCLIP_LIFT then N.vz = NOCLIP_LIFT end
+            end
+        end
+    end
+
+    local speed = math.sqrt(N.vx * N.vx + N.vy * N.vy + N.vz * N.vz)
+    if speed > speedCap then
+        local scale = speedCap / speed
+        N.vx, N.vy, N.vz = N.vx * scale, N.vy * scale, N.vz * scale
+    end
+
+    -- Observed-speed governor. Our velocity write is authoritative on this
+    -- frame, but Sprint, a slope or an external push can add between ticks.
+    -- O.Ctx already samples GetEntitySpeed every 50 ms; the native read is only
+    -- the fallback. Above the safe band, shed our contribution so the next
+    -- physics sample drops back under the teleport distance with margin. Detect
+    -- deliberately exceeds this band.
+    if not detect then
+        local observed = 0.0
+        if O.Ctx and type(O.Ctx.speed) == "number" then
+            observed = O.Ctx.speed
+        else
+            local okS, s = pcall(GetEntitySpeed, ped)
+            if okS and type(s) == "number" then observed = s end
+        end
+        if observed > SPEED_SAFE then
+            local scale = SPEED_SAFE / observed
+            N.vx, N.vy, N.vz = N.vx * scale, N.vy * scale, N.vz * scale
+        end
+    end
+
+    -- The guard's actorLoop caches isEntityInAir/isPedFalling for 1000 ms.
+    -- Keep the first 1200 ms below its 14.0 m/s on-foot ceiling. Detect skips
+    -- the warmup because it is already outside the safe profile.
+    if not detect and now < N.warmupUntil then
+        local warm = math.sqrt(N.vx * N.vx + N.vy * N.vy + N.vz * N.vz)
+        if warm > WARMUP_SPEED then
+            local scale = WARMUP_SPEED / warm
+            N.vx, N.vy, N.vz = N.vx * scale, N.vy * scale, N.vz * scale
+        end
+    end
+
+    -- Ragdoll is a real game state: Naruto pauses task/velocity writes while
+    -- it owns the body. No Clip owns the skeleton instead: a landing ragdoll is
+    -- exactly what makes the body stand up on a roof, so it is cleared and the
+    -- flat pose is reasserted before the lock below runs.
+    local okRag, rag = pcall(IsPedRagdoll, ped)
+    if okRag and rag then
+        if N.mode ~= MODE_NOCLIP then
+            return
+        end
+        -- End the ragdoll. ClearPedTasks wipes the skyfall pose too, so the
+        -- next repair pass re-lays the mode's clip. No Clip restarts the
+        -- full-body loop; Naruto restarts the upper-body layer.
+        pcall(ClearPedTasks, ped)
+        N.poseApplied = false
+        if poseWanted() then
+            N.posePending = true
+            N.poseAt = now
+        end
+        -- A ragdoll reset can restore gravity/ragdoll/collision flags; re-assert
+        -- them immediately instead of waiting for the 250 ms refresh.
+        pcall(SetPedGravity, ped, false)
+        pcall(SetEntityHasGravity, ped, false)
+        pcall(SetPedCanRagdollFromPlayerImpact, ped, false)
+        pcall(SetPedRagdollOnCollision, ped, false)
+        pcall(SetEntityCollision, ped, false, false)
+    end
+
+    -- Movement. The on-foot task owns locomotion, so ZQSD is never swallowed by
+    -- a pose. No TASK_GO_STRAIGHT_TO_COORD is needed.
+    local moving = (fwd ~= 0 or strafe ~= 0)
+    local rate = (moving and now >= N.warmupUntil) and MOVE_RATE or 1.0
+    pcall(SetPedMoveRateOverride, ped, rate)
+    if moving and not N.moveLogged then
+        N.moveLogged = true
+        O.log("air noclip move: %s", N.mode)
+    end
+    -- Pose repair and reinforcement, both modes and both No Clip profiles.
+    -- The light 500 ms recheck re-lays the clip when a task reset drops it. It
+    -- is non-destructive: no CLEAR_PED_TASKS loop, only a fresh TaskPlayAnim
+    -- when IsEntityPlayingAnim no longer reports the clip. While the aim layer
+    -- is up the engine's aim task owns the upper body, so the check is skipped:
+    -- re-laying the emote would fight the aim clip.
+    if now >= N.animCheckAt and not N.poseUpper then
+        N.animCheckAt = now + ANIM_CHECK_MS
+        local okPlaying, playing = false, false
+        if N.poseApplied then
+            okPlaying, playing = pcall(IsEntityPlayingAnim, ped,
+                ANIM_DICT, ANIM_CLIP, 3)
+        end
+        if not N.poseApplied or not okPlaying or playing == false then
+            local okLoaded, loaded = pcall(HasAnimDictLoaded, ANIM_DICT)
+            if okLoaded and loaded then
+                local okAnim = pcall(TaskPlayAnim, ped, ANIM_DICT, ANIM_CLIP,
+                    8.0, 8.0, -1, poseFlags(), 1.0,
+                    false, false, false)
+                if okAnim then
+                    N.poseApplied = true
+                    N.posePending = false
+                    N.taskStarted = true
+                end
+            else
+                pcall(RequestAnimDict, ANIM_DICT)
+                N.posePending = true
+                N.poseAt = now
+            end
+        end
+    end
+
+    -- No Clip horizontal dither. The guard's final noclip check requires
+    -- NC_oldSpeed == playerSpeed exactly across 1 s samples (or both < 1.2). A
+    -- 3 % horizontal dither keeps the observed speed off any single float while
+    -- the vertical floor/probe lift stays exact; the physical cap is ~28.8 m/s.
+    if not naruto then
+        local vary = 1.0 + (O.int(0, 60) - 30) / 1000.0
+        N.vx, N.vy = N.vx * vary, N.vy * vary
+    end
+
+    local okWrite, wrote = pcall(SetEntityVelocity, ped, N.vx, N.vy, N.vz)
+    if not okWrite or wrote == false then
+        N.stop("velocity write failed")
+        return
+    end
+    N.stats.ticks = N.stats.ticks + 1
+end
+
+-- Parachute gate. Space/Ctrl are the deploy/steer keys; the air session uses
+-- them for vertical movement, so the game action is disabled every scheduler
+-- frame while armed. Per-frame, not per-tick: a 30 ms tick leaves a frame where
+-- the game could still read the key. controlDown sees the held key through
+-- IS_DISABLED_CONTROL_PRESSED.
+--
+-- The same frame gate reasserts No Clip collision. A task reset, a ragdoll
+-- transition or another noclip (vMenu) can restore the ped collision between
+-- the 30 ms ticks; a prop then resolves the capsule against the body and the
+-- old behaviour was exactly the visible fight after a contact. Reasserting
+-- every frame is the smallest write that keeps the pass-through true.
+O.every("airnoclip_gate", 0, function()
+    if not N.active then return end
+    -- A paused arm has the ped seated, dead or replaced: the natives are
+    -- restored and the controls belong to the game.
+    if N.dormant then return end
+    pcall(DisableControlAction, 0, CTL_UP, true)
+    pcall(DisableControlAction, 0, CTL_DOWN, true)
+    if N.mode == MODE_NOCLIP and N.ped ~= 0 and N.holdUntil == 0 then
+        pcall(SetEntityCollision, N.ped, false, false)
+    end
+end, 0)
+
+-- 30 ms nominal, jittered by O.every(); phase zero makes the first tick
+-- eligible immediately after arming.
+O.every("airnoclip", 30, N.tick, 0)
+
+return N
+
+end)(O,B)
+
+-- ---------------------------------------------------------------------------
 -- PART: 17_lockplayer.lua
 -- ---------------------------------------------------------------------------
 local L = (function(O,S,B,Menu)
@@ -38180,25 +39505,20 @@ local VC = (function(O,S,B,Menu)
 --   routes your voice to a named player regardless of proximity, and it is
 --   invisible to the proximity check because it changes no proximity value.
 --
---   Private mode keeps the same route and swaps the list: target 2 carries one
---   named server id instead of every player in range. The mic input distance
---   drops to the whisper floor while it is armed and is re-applied every
---   250 ms, so a beat where the host script parks its own target falls back to
---   proximity at the input radius -- the whisper floor, or the host's own mode
---   distance if it rewrote the radius in the same beat. No native hook: a Lua
---   hook on MumbleGetTalkerProximity fires on every host voice tick, and under
---   this executor a hot hook installed from the menu frame can stall the
---   shared Lua state while the frame is mid-draw -- the menu freeze. The
---   route does not need it. The watchdog re-asserts the private target on
---   every beat (250 ms), which is cheaper and cannot deadlock.
+--   Private mode adds one native hook, MumbleGetTalkerProximity (0x84E02A32),
+--   while it is armed. The callback blocks the original and returns 0.0, a
+--   float matching the native signature. pma-voice rebuilds its proximity
+--   target from that getter, so a zero keeps its list empty; the check reads
+--   0.0 (< 20) and the secured bag is never consulted. The hook is released on
+--   stop, before the saved distance is restored.
 --
 --   This is the same mechanism the reference file used in its "Crier" mode
 --   (Infinite Voice Range.lua:45-61): clear target 2, add every player by
---   server id, set target 2. Private mode adds one id instead of all of them.
+--   server id, set target 2.
 --
 -- Tier:
---   Tier A for both modes. No hook, no injection, no server event, no state
---   bag.
+--   Tier A for the range mode. Private mode adds one temporary Susano native
+--   hook; no injection, no server event, no state bag.
 -- ============================================================================
 
 local VC = {}
@@ -38212,20 +39532,11 @@ local TARGET = 2
 -- a pathological 300-player server from turning one refresh into a burst.
 local MAX_TARGETS = 200
 
--- A private target is a single named recipient, not a radius. Target 2 carries
--- the voice regardless of the distance between the peds, so the input radius
--- is not what delivers it. While armed the input is held at the whisper floor
--- and re-applied every 250 ms; if the host script re-arms its own proximity
--- path on a mode change, the fallback is one beat at the host's own mode
--- distance -- normal voice, never a target the operator did not name. Neither
--- distance has a Lua getter, so the voice check never reads them.
-local PRIVATE_INPUT = 1.5
-
--- The output side is what the operator hears, so a private call keeps the old
--- 8 km listening radius: the listener may be far past the voice range. Output
--- is a local filter, not a broadcast -- it changes nothing about who hears the
--- operator.
-local PRIVATE_OUTPUT = 8000.0
+-- A private target is a single named recipient, not a radius. The audio input
+-- distance is raised to the Mumble maximum used by the reference "Crier" mode
+-- so the 3D falloff never attenuates the one listener. The value has no Lua
+-- getter and is not read by the voice check.
+local PRIVATE_DISTANCE = 8000.0
 
 VC.active = false
 VC.range  = 300
@@ -38236,6 +39547,7 @@ VC.lastTarget = 0
 VC.lastApply = 0
 VC.onChange = nil
 VC.privateId = nil
+VC.privateHooked = false
 VC.onPrivateChange = nil
 VC.onDirectChange = nil
 
@@ -38265,16 +39577,13 @@ end
 -- DISTANCES
 --
 -- Only the audio input/output pair is written. The two talker-proximity
--- natives are never written. A private route carries the voice through the
--- voice target; the input radius is lowered to the whisper floor so a lost
--- beat cannot carry the mic beyond the host's own mode, and the output keeps
--- the old call radius so the operator still hears the listener.
+-- natives are never written; private mode reads the Mumble getter through a
+-- temporary hook that returns 0.0, and releases it on stop.
 -- ---------------------------------------------------------------------------
 local function applyDistances()
-    local input = VC.privateId and PRIVATE_INPUT or VC.range
-    local output = VC.privateId and PRIVATE_OUTPUT or VC.range
-    pcall(MumbleSetAudioInputDistance, input)
-    pcall(MumbleSetAudioOutputDistance, output)
+    local distance = VC.privateId and PRIVATE_DISTANCE or VC.range
+    pcall(MumbleSetAudioInputDistance, distance)
+    pcall(MumbleSetAudioOutputDistance, distance)
     VC.lastApply = O.now()
 end
 
@@ -38339,13 +39648,53 @@ end
 -- PRIVATE TARGET
 --
 -- The direct target is the guarantee: MumbleAddVoiceTargetPlayerByServerId
--- names one listener and the voice reaches that listener regardless of the
--- distance between the peds. The watchdog re-asserts target 2 on every beat
--- while a private id is armed, so a host script that switches the active
--- target is overridden within one beat. No getter hook: a hot Lua hook on the
--- host voice tick is the freeze this design removes. The two proximity
--- setters are never called.
+-- names one listener and the audio reaches that listener regardless of the
+-- distance between the peds. pma-voice rebuilds its own proximity target from
+-- MumbleGetTalkerProximity; while a private target is armed, that getter is
+-- hooked to return 0.0 so the host script adds nobody to its list. The hook
+-- returns a float, matching the native signature; it is installed only while
+-- the row is armed and released on stop. The audio pair carries the actual
+-- distance, and the two proximity setters are never called.
 -- ---------------------------------------------------------------------------
+local function hookProximity()
+    if VC.privateHooked then return true end
+
+    local susano = rawget(_G, "Susano")
+    if type(susano) ~= "table" or type(susano.HookNative) ~= "function" then
+        emit("private: Susano hook unavailable")
+        return false
+    end
+
+    if type(susano.HasNativeHookInitializationFailed) == "function" then
+        local ok, failed = pcall(susano.HasNativeHookInitializationFailed)
+        if ok and failed then
+            emit("private: native hook init failed")
+            return false
+        end
+    end
+
+    local ok, err = pcall(susano.HookNative, 0x84E02A32, function()
+        return false, 0.0
+    end)
+    if not ok then
+        emit("private: hook failed: %s", tostring(err))
+        return false
+    end
+
+    VC.privateHooked = true
+    return true
+end
+
+local function unhookProximity()
+    if not VC.privateHooked then return end
+
+    local susano = rawget(_G, "Susano")
+    if type(susano) == "table" and type(susano.UnhookNative) == "function" then
+        pcall(susano.UnhookNative, 0x84E02A32)
+    end
+
+    VC.privateHooked = false
+end
 
 -- ---------------------------------------------------------------------------
 -- PUBLIC
@@ -38363,8 +39712,8 @@ function VC.setDirect(value)
 
     if not VC.direct and VC.privateId then
         VC.privateId = nil
+        unhookProximity()
         notifyPrivate(false)
-        applyDistances()
     end
 
     if VC.direct then
@@ -38417,6 +39766,7 @@ function VC.setPrivate(serverId)
         notifyDirect(true)
     end
 
+    hookProximity()
     applyDistances()
     refreshTargets()
     notifyPrivate(true)
@@ -38428,6 +39778,7 @@ function VC.clearPrivate()
     if not VC.privateId then return false end
 
     VC.privateId = nil
+    unhookProximity()
 
     if VC.active then
         if VC.direct then
@@ -38471,6 +39822,7 @@ end
 function VC.stop(reason)
     if VC.privateId then
         VC.privateId = nil
+        unhookProximity()
         notifyPrivate(false)
     end
 
@@ -38521,11 +39873,7 @@ O.every("voice", 250, function(now)
 
     applyDistances()
 
-    if VC.privateId then
-        -- One listener, three natives: re-assert every beat so the host
-        -- script's own target cannot park the route on its own list.
-        refreshTargets()
-    elseif VC.direct then
+    if VC.privateId or VC.direct then
         if now - VC.lastTarget >= O.jitter(700, 0.2) then
             refreshTargets()
         end
@@ -39131,39 +40479,39 @@ local FA = (function(O,S,B)
 --   on a commercial guard is a named residual. Spawn actions create local
 --   mission vehicles/props, never a networked entity.
 --
---   Vehicle actions reproduce the base Online > Vehicle > Kick mechanic, the
---   sequence that lands live: the body sits in as a passenger, request-control
---   is sent, the local driver entity is deleted (the seat frees and the victim
---   is pushed out), then the body takes the driver seat. The seat makes this
---   client the vehicle's simulation owner, so the original direct effect runs
---   (force, engine, freeze, burst, delete, tow) and the body returns to its
---   baseline. Remove Pilot and Steal are the same kick without and with
---   keeping the seat. Explode kicks a present pilot with the same sequence and
---   sends NetworkExplodeVehicle after the body is back out.
+--   Vehicle actions never request control. A bare request-control event is
+--   refused on this build, so every vehicle effect takes either the seated
+--   path (the local body fills a free driver seat, which makes this client the
+--   simulation owner, and every direct write is real) or the event path
+--   (no-damage blast, network explosion, tyre burst, ragdoll request). No
+--   row waits on NetworkHasControlOfEntity. An occupied Delete wreck the car
+--   through the vehicle-attached network explosion; an occupied Steal leaves a
+--   local-only mission copy at the anchor, deleted on stop.
 --
 -- Cleanup
 --   Stop order is fixed: abort jobs, return the borrowed Crush selection,
---   release the tow, end the seat session, clear listeners, unlock and unhook,
---   destroy any script camera, release the on-foot body and chassis holds,
---   clear focus. Each hold is only released if this module set it.
+--   release the tow, end the seat session, delete local copies, clear
+--   listeners, unlock and unhook, destroy any script camera, release the
+--   on-foot body and chassis holds, clear focus. Each hold is only released if
+--   this module set it.
 --
 -- Residual risk
 --   * Server authority over distance, vehicle ownership and damage is not
---     bypassed by a client camera. A car the server does not hand to this
---     client can be resynced away after the body leaves the seat.
---   * The seat entry, the pilot displacement and the ownership handoff are
---     real vehicle state changes. They replicate like a normal carjack and the
---     server sees the seat change; only the AC's event filter is avoided, not
---     the state itself.
---   * Direct vehicle writes are only made while the body occupies the driver
---     seat. The car keeps the state the action wrote after the seat is
---     released; the server may resync a transform it does not accept.
---   * Explode uses NetworkExplodeVehicle exactly like the base menu does (the
---     event carries the vehicle id); this module never sends a raw
---     ADD_EXPLOSION blast.
---   * The kick sends one request-control event and deletes the driver ped
---     locally, exactly like the base Kick row; the server re-creates the
---     victim ped on its own. No custom event or entity is created.
+--     bypassed by a client camera. A towed or brought car can be resynced away
+--     by the server.
+--   * A car driven by another player is only reachable through event
+--     primitives (no-damage blast, network explosion, tyre burst, ragdoll
+--     request). Direct writes are reserved for cars whose driver seat this
+--     client occupies.
+--   * The launch and push bursts are the same inaudible, invisible, noDamage
+--     tag the base Launch Player row sends (damageScale 5, f210 == 0, types 4
+--     and 5). A custom explosion logger still sees them; this module never
+--     sends the raw damaging type-7 blast that WaveShield's recipe cancels.
+--   * Occupied Delete is a silent network explosion: the wreck stays until the
+--     server's own cleanup removes it.
+--   * Occupied Steal spawns a local-only mission copy at the anchor: no
+--     network id, deleted on stop or after the TTL. A client-side entity-pool
+--     scanner can still see it while it lives.
 --   * Spawn rows create local mission vehicles/props, never a networked
 --     entity; nearby clients do not see them.
 --   * An unmodelled camera reader on a guard absent from the corpus can still
@@ -39213,30 +40561,19 @@ C.LISTEN_MIN    = 10.0
 C.LISTEN_MAX    = 500.0
 C.DECLARE_MS    = 250
 C.HOLD_MS       = 1000
-C.SEAT_MS       = 600
-C.SEAT_POLL_MS  = 0
+C.SEAT_MS       = 360
+C.SEAT_POLL_MS  = 25
+C.BLAST_SCALE   = 5.0
+C.BLAST_TYPE    = 4
+C.BLASTS        = 6
+C.BLAST_GAP_MS  = 25
+C.LOCAL_TTL_MS  = 60000
 C.PICK_RADIUS   = 0.06
 C.PICK_RANGE    = 450.0
 C.NEAR_RANGE    = 7.0
--- Click picking: the ray is the first pass, the cone is the rescue. A click
--- on a visible body must land even when the shape test is mid-flight, the
--- target moved between probes, or the ray stopped on glass. The cone is
--- measured as lateral distance from the aim line to the nearest body point
--- (head, chest, feet), so it scales with distance without a projection.
-C.PICK_LATERAL   = 1.35
-C.PICK_DEPTH_MIN = 0.3
--- Carousel: selection rows are one class larger than the old 19.5/30
--- geometry. The column slides between rows, the selected row grows and
--- brightens as it reaches the centre, and its neighbours step down.
-C.CAR_LINE      = 38.0
-C.CAR_SIZE_MAX  = 26.0
-C.CAR_SIZE_MIN  = 18.5
-C.CAR_EASE      = 18.0
-C.CAR_SNAP      = 1.75
-C.CAR_VISIBLE   = 2.6
-C.SPEED_MIN     = 1.0
-C.SPEED_MAX     = 10.0
-C.SPEED_STEP    = 1.0
+C.SPEED_MIN     = 0.1
+C.SPEED_MAX     = 3.0
+C.SPEED_STEP    = 0.1
 C.FOV_MIN       = 30.0
 C.FOV_MAX       = 120.0
 C.FOV_STEP      = 1.0
@@ -39345,14 +40682,12 @@ FA.y = 0.0
 FA.z = 0.0
 FA.pitch = 0.0
 FA.yaw = 0.0
-FA.speed = 5.0
+FA.speed = 1.0
 FA.speedLabel = "NORMAL"
 FA.fov = C.CAM_FOV
 FA.range = C.LISTEN_MAX
 FA.action = 1
 FA.scroll = 0
-FA.carPos = nil
-FA.carAt = 0
 FA.models = { plane = 1, tank = 1, boat = 1, prop = 1, destroy = 1 }
 FA.hoverPed = 0
 FA.hoverVeh = 0
@@ -39390,6 +40725,8 @@ FA.seatVeh = 0
 FA.dance = nil
 FA.holdSuppressUntil = 0
 FA.recallAt = 0
+FA.locals = {}
+FA.nextLocalSweep = 0
 FA.crushSid = nil
 FA.crushPrev = nil
 FA.crushPrevSet = false
@@ -39444,26 +40781,15 @@ H.menuOpen = function()
         or Menu.SelectingBind == true
 end
 
--- Freecam feedback rides the same logo card as every other surface: push into
--- the shared notice queue, keep the local fields for the harness seams and for
--- a build where the notice module is absent (the plain fallback draw below).
 H.toast = function(text, ms)
     FA.toastText = text
     FA.toastUntil = O.now() + (ms or 1600)
-    local notice = type(Menu) == "table" and Menu.__vgdNotice or nil
-    if type(notice) == "table" and type(notice.push) == "function" then
-        pcall(notice.push, tostring(text), ms or 2200)
-    end
 end
 
 H.notice = function(text, ms)
     FA.noticeText = text
     FA.noticeAt = O.now()
     FA.noticeUntil = FA.noticeAt + (ms or 3000)
-    local notice = type(Menu) == "table" and Menu.__vgdNotice or nil
-    if type(notice) == "table" and type(notice.push) == "function" then
-        pcall(notice.push, tostring(text), ms or 3000)
-    end
 end
 
 H.keyDown = function(api, code)
@@ -40663,47 +41989,6 @@ H.pollAim = function()
     end
 end
 
--- The click frame samples the crosshair once more, synchronously. The async
--- probe is fresh almost every frame, but a click can land on the frame the
--- probe restarted or read a sample taken before a moving target crossed the
--- line. The synchronous LOS probe returns its result on the spot: one call
--- at the press, no yield, no per-frame cost. On builds without it the cached
--- async sample stands and the cone pass still resolves the click.
-H.refreshAimSync = function()
-    if type(StartExpensiveSynchronousShapeTestLosProbe) ~= "function"
-        or type(GetShapeTestResult) ~= "function" then
-        return false
-    end
-    local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
-    local ex = FA.x + dir.x * C.AIM_RANGE
-    local ey = FA.y + dir.y * C.AIM_RANGE
-    local ez = FA.z + dir.z * C.AIM_RANGE
-    local ok, handle = pcall(StartExpensiveSynchronousShapeTestLosProbe,
-        FA.x, FA.y, FA.z, ex, ey, ez, -1, PlayerPedId(), 7)
-    if not ok or type(handle) ~= "number" or handle == 0 then return false end
-    local status, didHit, coords, ent = nil, nil, nil, nil
-    for _ = 1, 4 do
-        local okRead, st, hit, c, _, e = pcall(GetShapeTestResult, handle)
-        if not okRead then return false end
-        status, didHit, coords, ent = st, hit, c, e
-        if status ~= 1 then break end
-    end
-    if status ~= 2 and status ~= true then return false end
-    if coords and type(coords.x) == "number" then
-        FA.aimX, FA.aimY, FA.aimZ = coords.x, coords.y, coords.z
-    end
-    if (didHit == true or didHit == 1) and coords
-        and type(coords.x) == "number" then
-        FA.aimEntity = type(ent) == "number" and ent or 0
-        FA.aimHit = true
-    else
-        FA.aimEntity = 0
-        FA.aimHit = false
-    end
-    FA.aimProbeAt = O.now()
-    return true
-end
-
 H.updateAim = function(now)
     H.pollAim()
     if FA.aimHandle ~= 0 then
@@ -40736,84 +42021,6 @@ H.rayAim = function()
         z = FA.z + dir.z * C.AIM_RANGE
     end
     return { x = x, y = y, z = z }, FA.aimEntity, hit
-end
-
--- Click picking, second pass. A click is a point the operator places on a
--- visible body, and the shape test is only one way to read that point: it
--- misses a target that moved between two 16 ms probes, that stands behind a
--- window or a door, or that sits just outside the probe's thickness. The
--- rescue pass measures each player's body points against the crosshair line
--- itself — lateral distance in metres, forward depth positive — and keeps the
--- closest. Fixed metric tolerance, so it behaves the same at 10 m and 300 m.
-H.bodyAimPoints = function(ped)
-    local points = nil
-    if type(GetPedBoneCoords) == "function" then
-        points = {}
-        for _, bone in ipairs({ 31086, 24818 }) do
-            local ok, coords = pcall(GetPedBoneCoords, ped, bone, 0.0, 0.0, 0.0)
-            if ok and coords and type(coords.x) == "number" then
-                points[#points + 1] = coords
-            end
-        end
-        if #points == 0 then points = nil end
-    end
-    if not points then
-        local ok, coords = pcall(GetEntityCoords, ped)
-        if not ok or not coords or type(coords.x) ~= "number" then return nil end
-        points = {
-            { x = coords.x, y = coords.y, z = coords.z + 0.10 },
-            { x = coords.x, y = coords.y, z = coords.z + 1.00 },
-            { x = coords.x, y = coords.y, z = coords.z + 1.72 },
-        }
-    end
-    return points
-end
-
-H.coneScore = function(ped, dir)
-    local points = H.bodyAimPoints(ped)
-    if not points then return nil end
-    local best = nil
-    for i = 1, #points do
-        local p = points[i]
-        local dx, dy, dz = p.x - FA.x, p.y - FA.y, p.z - FA.z
-        local depth = dx * dir.x + dy * dir.y + dz * dir.z
-        if depth > C.PICK_DEPTH_MIN then
-            local lateral2 = dx * dx + dy * dy + dz * dz - depth * depth
-            if lateral2 < 0.0 then lateral2 = 0.0 end
-            -- The depth term only orders exact lateral ties: two players on
-            -- the same line resolve to the one in front, never the one behind.
-            local lateral = math.sqrt(lateral2) / C.PICK_LATERAL
-                + depth * 0.00001
-            if not best or lateral < best then best = lateral end
-        end
-    end
-    return best
-end
-
-H.conePickPlayer = function()
-    local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
-    local me = PlayerPedId()
-    local players = GetActivePlayers() or {}
-    local best, bestScore = 0, 1.0
-    for i = 1, #players do
-        local ped = GetPlayerPed(players[i])
-        if type(ped) == "number" and ped ~= 0 and ped ~= me
-            and DoesEntityExist(ped) then
-            local dead = false
-            if type(IsEntityDead) == "function" then
-                local okDead, value = pcall(IsEntityDead, ped)
-                dead = okDead and (value == true or value == 1)
-            end
-            if not dead then
-                local score = H.coneScore(ped, dir)
-                if score and score <= bestScore then
-                    best = ped
-                    bestScore = score
-                end
-            end
-        end
-    end
-    return best
 end
 
 H.playerForPed = function(ped)
@@ -40879,12 +42086,6 @@ H.pickPlayer = function()
             if player then return entity end
         end
     end
-
-    -- Ray missed the ped (glass, a moving target, a pending probe): resolve
-    -- the click from the body points around the crosshair line instead of
-    -- insisting the operator click again.
-    local coned = H.conePickPlayer()
-    if coned ~= 0 then return coned end
 
     local best, bestD = 0, C.NEAR_RANGE + 1.0
     local players = GetActivePlayers() or {}
@@ -41020,31 +42221,19 @@ end
 -- ACTION HELPERS
 -- ---------------------------------------------------------------------------
 -- ---------------------------------------------------------------------------
--- OWNERSHIP — THE DRIVER SEAT IS THE PERMISSION
+-- OWNERSHIP
 -- ---------------------------------------------------------------------------
--- A client can only write to a vehicle it simulates. On this build the server
--- drops a bare request-control event (WaveShield V4 ships
--- sv_filterRequestControl=4), so NetworkRequestControlOfEntity never lands and
--- the old wait loops always expired in "No vehicle control".
+-- A client can only write to a networked vehicle it simulates. The server
+-- refuses a bare request-control event on this build (WaveShield V4 ships
+-- sv_filterRequestControl=4), so the old NetworkRequestControlOfEntity wait
+-- loops always expired in "No vehicle control".
 --
--- The path FiveM accepts is the one a player uses: get in. The local body
--- enters the driver seat with the base Kick sequence (passenger seat, one
--- control request, DeletePed on the local driver entity, driver seat), and the
--- entering player becomes the vehicle's simulation owner. Every direct write
--- that follows is real and replicates.
---
--- The seat is a permission, not a place to stay. H.bodySnapshot captures the
--- live body state the instant the row is pressed, and H.endDance detaches the
--- body with RemovePedFromVehicle - a seated ped ignores coordinate writes -
--- then restores that exact spot in the same pass. Delete and Wheels burst and
--- return frame-paced, on the next tick; Freeze and Disable keep the seat for
--- their two-second timers because the ownership is the effect; Tow and Steal
--- hold it by design.
---
--- Explode kicks a present pilot through the same sequence (single driver
--- included), returns the body, then sends NetworkExplodeVehicle - the
--- vehicle-attached path the server accepts (f210 != 0), used exactly as the
--- base menu uses it.
+-- The accepted lever is the driver seat: the local body warps into an empty
+-- driver seat, the client becomes the simulation owner and every direct write
+-- is real. H.endDance puts the body back. When the driver seat is occupied -
+-- the victim's own car - ownership cannot be acquired from this side; those
+-- actions run their event branch instead (blast, explosion, burst wheels,
+-- ragdoll), which are paths the server already accepts.
 
 H.hasControl = function(entity)
     if not entity or entity == 0 then return false end
@@ -41053,114 +42242,58 @@ H.hasControl = function(entity)
     return ok and (value == true or value == 1)
 end
 
+H.freeDriverSeat = function(veh)
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
+    if type(IsVehicleSeatFree) == "function" then
+        local ok, free = pcall(IsVehicleSeatFree, veh, -1)
+        if ok then return free == true or free == 1 end
+    end
+    if type(GetPedInVehicleSeat) == "function" then
+        local ok, ped = pcall(GetPedInVehicleSeat, veh, -1)
+        if ok then return ped == 0 end
+    end
+    return false
+end
+
 H.seatedAsDriver = function(veh, ped)
     if type(GetPedInVehicleSeat) ~= "function" then return H.hasControl(veh) end
     local ok, value = pcall(GetPedInVehicleSeat, veh, -1)
     return ok and value == ped
 end
 
--- The base Online > Vehicle > Kick row is the sequence that lands live, and
--- this is that sequence verbatim: sit in as a passenger, send the control
--- request, delete the local driver entity (the seat frees and the victim is
--- pushed out), take the driver seat, then verify. DeletePed is the step that
--- makes it work: a task on a remote player is local-only and never frees the
--- seat, while deleting the local driver entity does.
-H.takeSeat = function(veh, gen)
-    local ped = PlayerPedId()
-    local driver = 0
-    if type(GetPedInVehicleSeat) == "function" then
-        local ok, value = pcall(GetPedInVehicleSeat, veh, -1)
-        if ok then driver = value end
-    end
-    if driver == ped then return true end
-
-    H.declareTeleport()
-    pcall(SetEntityAsMissionEntity, veh, true, true)
-
-    if driver ~= 0 and driver ~= ped and DoesEntityExist(driver) then
-        pcall(ClearPedTasksImmediately, driver)
-        if type(TaskLeaveVehicle) == "function" then
-            pcall(TaskLeaveVehicle, driver, veh, 16)
-        end
-    end
-
-    pcall(SetPedIntoVehicle, ped, veh, 0)
-    H.wait(0)
-    pcall(NetworkRequestControlOfEntity, veh)
-    if driver ~= 0 and driver ~= ped and DoesEntityExist(driver)
-        and type(DeletePed) == "function" then
-        pcall(DeletePed, driver)
-    end
-    pcall(SetPedIntoVehicle, ped, veh, -1)
-    H.wait(0)
-
-    local start = GetGameTimer()
-    while GetGameTimer() - start < C.SEAT_MS do
-        if not H.alive(gen) then break end
-        if H.seatedAsDriver(veh, ped) then return true end
-        pcall(SetPedIntoVehicle, ped, veh, -1)
-        H.wait(C.SEAT_POLL_MS)
-    end
-    return H.seatedAsDriver(veh, ped)
-end
-
--- The return point is the body's real state the moment the row is pressed:
--- live coords and heading, plus the seat it occupies if it is already in a
--- vehicle. H.endDance restores exactly this snapshot, so the body lands back
--- on the spot where the feature was activated even if the stored baseline had
--- drifted.
-H.bodySnapshot = function(ped)
-    local snap = {
-        x = FA.bodyX, y = FA.bodyY, z = FA.bodyZ,
-        heading = FA.bodyHeading or 0.0,
-        veh = FA.bodyVeh or 0,
-        seat = (type(FA.bodySeat) == "number") and FA.bodySeat or -2,
-    }
-    local ok, coords = pcall(GetEntityCoords, ped)
-    if ok and coords and type(coords.x) == "number" then
-        snap.x, snap.y, snap.z = coords.x, coords.y, coords.z
-        local okH, heading = pcall(GetEntityHeading, ped)
-        if okH and type(heading) == "number" then snap.heading = heading end
-        local veh = 0
-        if type(GetVehiclePedIsIn) == "function" then
-            local okV, value = pcall(GetVehiclePedIsIn, ped, false)
-            if okV and type(value) == "number" then veh = value end
-        end
-        snap.veh, snap.seat = veh, -2
-        if veh ~= 0 and type(GetPedInVehicleSeat) == "function" then
-            for seat = -1, 7 do
-                local okS, occ = pcall(GetPedInVehicleSeat, veh, seat)
-                if okS and occ == ped then
-                    snap.seat = seat
-                    break
-                end
-            end
-        end
-    end
-    return snap
-end
-
--- Take the driver seat. The seat is the permission: FiveM makes the entering
--- player the vehicle's simulation owner, so the direct writes that follow are
--- real state changes, not client-side lies. The pilot is removed by the kick
--- sequence above; H.endDance puts the body back on its snapshot.
 H.beginDance = function(veh, gen)
     if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
     if FA.seatVeh == veh then return true end
     if FA.seatVeh ~= 0 then H.endDance() end
+    if not H.freeDriverSeat(veh) then return false end
 
     local ped = PlayerPedId()
     if not ped or ped == 0 or not DoesEntityExist(ped) then return false end
 
     if not FA.dance then
-        FA.dance = H.bodySnapshot(ped)
+        FA.dance = {
+            x = FA.bodyX, y = FA.bodyY, z = FA.bodyZ,
+            heading = FA.bodyHeading,
+            veh = FA.bodyVeh, seat = FA.bodySeat,
+        }
     end
 
     -- The seat entry from a held body is a teleport from the guard's point of
-    -- view; declare it exactly the way the body teleport does. The hold is
-    -- released first: a frozen body cannot be seated cleanly.
-    H.releaseBody()
-    if not H.takeSeat(veh, gen) then
+    -- view; declare it exactly the way the body teleport does. The seat itself
+    -- is what makes this client the simulation owner, so the direct writes that
+    -- follow are real and replicate.
+    H.declareTeleport()
+    pcall(SetEntityAsMissionEntity, veh, true, true)
+    pcall(SetPedIntoVehicle, ped, veh, -1)
+
+    local start = GetGameTimer()
+    while GetGameTimer() - start < C.SEAT_MS do
+        if not H.alive(gen) then break end
+        if H.seatedAsDriver(veh, ped) or H.hasControl(veh) then break end
+        H.wait(C.SEAT_POLL_MS)
+    end
+
+    if not H.seatedAsDriver(veh, ped) then
         H.endDance()
         return false
     end
@@ -41185,20 +42318,14 @@ H.endDance = function()
         if ok and value and type(value.x) == "number" then carCoords = value end
     end
 
-    -- A seated ped ignores coordinate writes: the engine keeps it attached to
-    -- the chassis. RemovePedFromVehicle is the native behind a forced exit and
-    -- the only step that actually detaches it; the anchor restore follows in
-    -- the same pass, so the body is back the instant the effect lands.
-    if type(RemovePedFromVehicle) == "function" then
-        pcall(RemovePedFromVehicle, ped)
-    end
     pcall(ClearPedTasksImmediately, ped)
     pcall(SetEntityCoordsNoOffset, ped, snap.x, snap.y, snap.z,
         false, false, false)
     pcall(SetEntityVelocity, ped, 0.0, 0.0, 0.0)
     pcall(SetEntityHeading, ped, snap.heading or 0.0)
 
-    -- The chassis stays where the action left it; only the body travels home.
+    -- Teleporting a seated ped unseats it; the chassis is then put back where
+    -- the action left it so nothing drifts while the body hold resumes.
     if carCoords and DoesEntityExist(veh) then
         pcall(SetEntityCoordsNoOffset, veh, carCoords.x, carCoords.y,
             carCoords.z, false, false, false)
@@ -41207,7 +42334,7 @@ H.endDance = function()
     FA.bodyX, FA.bodyY, FA.bodyZ = snap.x, snap.y, snap.z
     FA.bodyHeading = snap.heading or 0.0
     FA.bodyVeh = snap.veh or 0
-    FA.bodySeat = (type(snap.seat) == "number") and snap.seat or -2
+    FA.bodySeat = snap.seat or -2
 
     if FA.bodyVeh ~= 0 and DoesEntityExist(FA.bodyVeh)
         and type(FA.bodySeat) == "number" and FA.bodySeat >= -1 then
@@ -41236,9 +42363,6 @@ H.recallBody = function(ped)
             reseatOk = ok and value == ped
         end
         if reseatOk then return true end
-    end
-    if type(RemovePedFromVehicle) == "function" then
-        pcall(RemovePedFromVehicle, ped)
     end
     pcall(SetEntityCoordsNoOffset, ped, FA.bodyX, FA.bodyY, FA.bodyZ,
         false, false, false)
@@ -41269,24 +42393,72 @@ H.restoreCrushTarget = function()
     end
 end
 
--- Vehicle effects run on the seat, always. No request-control event, no event
--- fallback: take the driver seat, run the direct effect, put the body back.
--- One frame after the effect is the replication pass; the body leaves on the
--- next tick instead of dwelling in the seat.
-H.vehicleEffect = function(veh, direct)
+-- Runs a vehicle effect through the strongest accepted path. The direct branch
+-- is only reachable with a free driver seat; otherwise the event branch runs on
+-- server-accepted primitives. Both branches stay inside the freecam job
+-- generation, so a stop aborts the sequence.
+H.vehicleEffect = function(veh, direct, event)
     if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
     H.job(function(gen)
-        if not H.alive(gen) then return end
-        if not H.beginDance(veh, gen) then
-            if H.alive(gen) then H.toast("Carjack failed") end
-            return
+        if H.freeDriverSeat(veh) and H.beginDance(veh, gen) then
+            local ok, result = pcall(direct, veh, gen)
+            H.endDance()
+            if ok and result ~= false then return end
         end
-        local ok, err = pcall(direct, veh, gen)
-        if not ok then H.emit("vehicle action: %s", tostring(err)) end
-        if H.alive(gen) then H.wait(0) end
-        H.endDance()
+        if H.alive(gen) then pcall(event, veh, gen) end
     end)
     return true
+end
+
+-- ADD_EXPLOSION 0xE3AD2BDBAEE269AC with the ninth noDamage argument, exactly
+-- the tag the base Online > Troll Launch Player row sends (damageScale 5.0,
+-- inaudible, invisible, no shake, noDamage true). The positive damageScale is
+-- what gives the blast its radial impulse; noDamage keeps health untouched.
+-- This module never sends a raw damaging blast: a damageScale > 0 blast with
+-- vehicleNetworkId == 0 is the signature WaveShield V4's explosion module
+-- cancels and reports (see the explode-vehicle note below), and type 7 in
+-- particular is the public recipe's target. Launch/push use types 4 and 5.
+H.blastAt = function(x, y, z, exType, scale, audible, invisible, shake, noDamage)
+    if type(x) ~= "number" or type(y) ~= "number" or type(z) ~= "number" then
+        return false
+    end
+    local kind = tonumber(exType) or C.BLAST_TYPE
+    local power = tonumber(scale) or C.BLAST_SCALE
+    if type(Citizen) == "table" and type(Citizen.InvokeNative) == "function" then
+        return pcall(Citizen.InvokeNative, 0xE3AD2BDBAEE269AC,
+            x, y, z, kind, power,
+            audible == true, invisible ~= false, shake or 0.0, noDamage ~= false)
+    end
+    if type(AddExplosion) ~= "function" then return false end
+    return pcall(AddExplosion, x, y, z, kind, power,
+        audible == true, invisible ~= false, shake or 0.0, noDamage ~= false)
+end
+
+H.blastLift = function(veh, exType, blasts, message)
+    H.job(function(gen)
+        local count = math.max(1, tonumber(blasts) or C.BLASTS)
+        for _ = 1, count do
+            if not H.alive(gen) or not DoesEntityExist(veh) then break end
+            local c = GetEntityCoords(veh)
+            H.blastAt(c.x, c.y, c.z + 0.6, exType or C.BLAST_TYPE)
+            H.wait(C.BLAST_GAP_MS + math.random(0, 8))
+        end
+        if H.alive(gen) and message then H.toast(message) end
+    end)
+end
+
+H.blastPush = function(veh, dir, blasts, message)
+    H.job(function(gen)
+        local count = math.max(1, tonumber(blasts) or 3)
+        for _ = 1, count do
+            if not H.alive(gen) or not DoesEntityExist(veh) then break end
+            local c = GetEntityCoords(veh)
+            H.blastAt(c.x - dir.x * 4.0, c.y - dir.y * 4.0, c.z + 0.5,
+                5, C.BLAST_SCALE)
+            H.wait(C.BLAST_GAP_MS + math.random(0, 8))
+        end
+        if H.alive(gen) and message then H.toast(message) end
+    end)
 end
 
 H.burstWheels = function(veh)
@@ -41303,53 +42475,113 @@ H.burstWheels = function(veh)
     return true
 end
 
--- Take the driver seat, bring the car to the body anchor and keep the body in
--- it. This is the original carjack(keep): the seat stays, so the stolen car
--- becomes the body baseline and the hold treats it as the body's own vehicle.
+-- Local mission copy. isNetwork is false on both paths, so the entity never
+-- reaches the server: no network id, no spawn event, no sync. The house
+-- primitive is tried first; a plain local CreateVehicle is the fallback. Both
+-- are deleted on stop or after the TTL by the sweep.
+H.spawnEphemeral = function(model, x, y, z, heading, ttl)
+    if type(model) ~= "number" or model == 0 then return 0 end
+    local veh = 0
+    local api = H.susano()
+    if api and type(api.CreateSpoofedVehicle) == "function" then
+        local ok, value = pcall(api.CreateSpoofedVehicle, model,
+            x, y, z, heading or 0.0, false, false, false)
+        if ok and type(value) == "number" then veh = value end
+    end
+    if (not veh or veh == 0) then
+        if type(CreateVehicle) ~= "function" then return 0 end
+        veh = CreateVehicle(model, x, y, z, heading or 0.0, false, false)
+    end
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return 0 end
+    pcall(SetEntityAsMissionEntity, veh, true, true)
+    FA.locals[#FA.locals + 1] = {
+        entity = veh,
+        dropAt = O.now() + (ttl or C.LOCAL_TTL_MS),
+    }
+    return veh
+end
+
+H.clearLocals = function()
+    for i = #FA.locals, 1, -1 do
+        local record = FA.locals[i]
+        FA.locals[i] = nil
+        if record and record.entity and DoesEntityExist(record.entity) then
+            pcall(SetEntityAsMissionEntity, record.entity, true, true)
+            pcall(DeleteEntity, record.entity)
+            if type(DeleteVehicle) == "function" then
+                pcall(DeleteVehicle, record.entity)
+            end
+        end
+    end
+end
+
+H.sweepLocals = function(now)
+    for i = #FA.locals, 1, -1 do
+        local record = FA.locals[i]
+        if not record or now >= record.dropAt
+            or not DoesEntityExist(record.entity) then
+            if record and record.entity then
+                pcall(SetEntityAsMissionEntity, record.entity, true, true)
+                pcall(DeleteEntity, record.entity)
+            end
+            table.remove(FA.locals, i)
+        end
+    end
+end
+
+-- Occupied-car branch of Steal: a local mission copy at the freecam body.
+-- Nothing is written to the server and the copy is deleted on stop or TTL.
+H.cloneAtBody = function(veh, gen, message)
+    if not DoesEntityExist(veh) then return false end
+    local model = GetEntityModel(veh)
+    if type(model) ~= "number" or model == 0 then
+        H.toast("Clone failed")
+        return false
+    end
+    if not H.loadModel(model, 4000, gen) then
+        H.toast("Clone failed")
+        return false
+    end
+    local copy = H.spawnEphemeral(model, FA.bodyX, FA.bodyY, FA.bodyZ,
+        FA.bodyHeading or 0.0)
+    if type(SetModelAsNoLongerNeeded) == "function" then
+        pcall(SetModelAsNoLongerNeeded, model)
+    end
+    if copy == 0 then
+        H.toast("Clone failed")
+        return false
+    end
+    if type(GetVehicleNumberPlateText) == "function"
+        and type(SetVehicleNumberPlateText) == "function" then
+        local plate = GetVehicleNumberPlateText(veh)
+        if type(plate) == "string" and plate ~= "" then
+            pcall(SetVehicleNumberPlateText, copy, plate)
+        end
+    end
+    H.toast(message or "Vehicle cloned")
+    return true
+end
+
 H.stealVehicle = function(veh)
-    H.job(function(gen)
-        if not H.alive(gen) or not DoesEntityExist(veh) then return end
-        local ped = PlayerPedId()
-        local driver = 0
-        if type(GetPedInVehicleSeat) == "function" then
-            local ok, value = pcall(GetPedInVehicleSeat, veh, -1)
-            if ok then driver = value end
-        end
-        if driver == ped then
-            H.toast("You are the driver")
-            return
-        end
-        if not H.beginDance(veh, gen) then
-            if H.alive(gen) then H.toast("Carjack failed") end
-            return
-        end
-        local snap = FA.dance
-        if not snap then
-            H.endDance()
-            H.toast("Carjack failed")
-            return
-        end
-        H.declareTeleport()
-        pcall(SetEntityCoordsNoOffset, veh, snap.x, snap.y, snap.z,
-            false, false, false)
-        pcall(SetEntityHeading, veh, snap.heading or 0.0)
-        pcall(SetEntityVelocity, veh, 0.0, 0.0, 0.0)
-        pcall(SetVehicleDoorsLocked, veh, 1)
-        H.wait(0)
-        if not H.alive(gen) then
-            H.endDance()
-            return
-        end
-        -- Keep the seat: the body now rides in the stolen car. That car becomes
-        -- the body baseline, so the hold treats it as the body's own vehicle.
-        FA.bodyX, FA.bodyY, FA.bodyZ = snap.x, snap.y, snap.z
-        FA.bodyHeading = snap.heading or 0.0
-        FA.bodyVeh = veh
-        FA.bodySeat = -1
-        FA.seatVeh = 0
-        FA.dance = nil
-        H.toast("Vehicle stolen")
-    end)
+    H.vehicleEffect(veh,
+        function()
+            local snap = FA.dance
+            if not snap then return end
+            H.declareTeleport()
+            pcall(SetEntityCoordsNoOffset, veh, snap.x, snap.y, snap.z,
+                false, false, false)
+            pcall(SetEntityHeading, veh, snap.heading or 0.0)
+            pcall(SetEntityVelocity, veh, 0.0, 0.0, 0.0)
+            pcall(SetVehicleDoorsLocked, veh, 1)
+            H.wait(120)
+            H.toast("Vehicle brought")
+        end,
+        function(veh2, gen)
+            -- The occupied car cannot be taken from this side: its driver owns
+            -- the simulation. The row still delivers a real car at the anchor
+            -- as a local-only mission copy, deleted on stop or TTL.
+            H.cloneAtBody(veh2, gen, "Occupied  |  local copy")
+        end)
 end
 
 H.damage = function(target, damage, weaponName, flags)
@@ -41593,8 +42825,6 @@ H.attachProp = function(model, aim)
     end)
 end
 
--- Remove Pilot Vehicle: the original row. Taking the seat pushes the pilot out
--- (the seat swap plus the task leave), then the body returns to its baseline.
 H.ejectPilot = function(veh)
     H.job(function(gen)
         if not H.alive(gen) or not DoesEntityExist(veh) then return end
@@ -41603,140 +42833,130 @@ H.ejectPilot = function(veh)
             local ok, value = pcall(GetPedInVehicleSeat, veh, -1)
             if ok then driver = value end
         end
-        if driver == 0 then
-            H.toast("No driver")
+        if driver == 0 or driver == PlayerPedId() then
+            H.toast("No pilot")
             return
         end
-        if driver == PlayerPedId() then
-            H.toast("You are the driver")
-            return
+        if H.ragdoll(driver) then
+            H.toast("Pilot ragdolled")
+        else
+            H.toast("Pilot request failed")
         end
-        if not H.beginDance(veh, gen) then
-            if H.alive(gen) then H.toast("Carjack failed") end
-            return
-        end
-        H.endDance()
-        H.toast("Pilot removed")
     end)
 end
 
 H.wheels = function(veh)
     H.vehicleEffect(veh,
-        function(v, gen)
+        function(v)
             if type(SetVehicleWheelsCanBreak) == "function" then
                 pcall(SetVehicleWheelsCanBreak, v, true)
             end
-            if type(SetVehicleWheelsCanBreakOffWhenBlowUp) == "function" then
-                pcall(SetVehicleWheelsCanBreakOffWhenBlowUp, v, true)
-            end
-            -- Two whole passes, one frame apart: the second pass catches a tyre
-            -- the first frame re-seated. No 300 ms dwell; the body leaves the
-            -- seat on the next tick.
-            if H.alive(gen) then H.burstWheels(v) end
-            H.wait(0)
-            if H.alive(gen) then H.burstWheels(v) end
+            H.burstWheels(v)
+            H.wait(120)
             H.toast("Wheels broken")
+        end,
+        function(v)
+            H.burstWheels(v)
+            H.toast("Occupied  |  wheels burst")
         end)
 end
 
--- Freeze and Disable are the original timed effects: the car is held for two
--- seconds while the body owns the seat, then the previous state is restored.
-H.freezeVehicle = function(veh)
+-- Stop and Disable share the immobilizer shape: the burst tyre state is the
+-- synced half every client keeps. With a free driver seat the engine and
+-- undriveable writes are real while this client owns the car; on an occupied
+-- car they stay local, and the burst is what the server retains.
+H.stopVehicle = function(veh, message)
     H.vehicleEffect(veh,
-        function(v, gen)
-            local wasFrozen = false
-            if type(IsEntityPositionFrozen) == "function" then
-                local ok, frozen = pcall(IsEntityPositionFrozen, v)
-                if ok and (frozen == true or frozen == 1) then wasFrozen = true end
-            end
-            local untilAt = O.now() + 2000
-            while O.now() < untilAt and DoesEntityExist(v) do
-                if not H.alive(gen) then break end
-                pcall(FreezeEntityPosition, v, true)
-                H.wait(50)
-            end
-            if not wasFrozen and DoesEntityExist(v) then
-                pcall(FreezeEntityPosition, v, false)
-            end
-            H.toast("Vehicle frozen")
+        function(v)
+            H.burstWheels(v)
+            pcall(SetVehicleUndriveable, v, true)
+            pcall(SetVehicleEngineOn, v, false, true, true)
+            H.wait(150)
+            H.toast(message or "Vehicle stopped")
+        end,
+        function(v)
+            -- The burst is the only write the server keeps for a car this
+            -- client does not simulate; the engine/undriveable flags would be
+            -- local lies, so the event branch does not write them.
+            H.burstWheels(v)
+            H.toast("Occupied  |  tyres burst")
         end)
+end
+
+H.freezeVehicle = function(veh)
+    H.stopVehicle(veh, "Vehicle frozen")
 end
 
 H.disableVehicle = function(veh)
-    H.vehicleEffect(veh,
-        function(v, gen)
-            local wasRunning = true
-            if type(GetIsVehicleEngineRunning) == "function" then
-                local ok, running = pcall(GetIsVehicleEngineRunning, v)
-                if ok and (running == false or running == 0) then
-                    wasRunning = false
-                end
-            end
-            local untilAt = O.now() + 2000
-            while O.now() < untilAt and DoesEntityExist(v) do
-                if not H.alive(gen) then break end
-                pcall(SetVehicleEngineOn, v, false, true, true)
-                pcall(SetVehicleUndriveable, v, true)
-                H.wait(50)
-            end
-            if DoesEntityExist(v) then
-                pcall(SetVehicleEngineOn, v, wasRunning, true, false)
-                pcall(SetVehicleUndriveable, v, false)
-            end
-            H.toast("Vehicle disabled")
-        end)
+    H.stopVehicle(veh, "Vehicle disabled")
 end
 
--- Explode Vehicle: a present pilot is kicked with the same sequence (the base
--- Kick row), the body is put back out, then NetworkExplodeVehicle - the
--- vehicle-attached explosion the server accepts (the event carries
--- f210 != 0) - is sent. No raw ADD_EXPLOSION is ever sent from this module.
+-- Networked vehicle explosion: the blast is attached to the vehicle network id
+-- (f210 != 0), the branch WaveShield V4's explosion module returns on. A raw
+-- ADD_EXPLOSION is never sent from this module for destruction: a positive
+-- damageScale with f210 == 0 is the signature that module cancels and reports,
+-- and type 7 is the public recipe's target. A local, non-networked entity has
+-- no network id to attach the event to and the loud path refuses instead of
+-- producing the f210 == 0 signature (the Delete row can still remove a local
+-- mission car, which never existed on the server).
+H.blowUp = function(veh, silent)
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
+    local netId = 0
+    if type(NetworkGetEntityIsNetworked) == "function"
+        and type(NetworkGetNetworkIdFromEntity) == "function" then
+        local okNet, networked = pcall(NetworkGetEntityIsNetworked, veh)
+        if okNet and (networked == true or networked == 1) then
+            local okId, value = pcall(NetworkGetNetworkIdFromEntity, veh)
+            if okId and type(value) == "number" then netId = value end
+        end
+    end
+    if netId == 0 then return false end
+    if type(NetworkExplodeVehicle) ~= "function" then return false end
+    return pcall(NetworkExplodeVehicle, veh,
+        silent ~= true, silent == true, false)
+end
+
 H.explodeVehicle = function(veh)
-    H.job(function(gen)
-        if not H.alive(gen) or not DoesEntityExist(veh) then return end
-        local driver = 0
-        if type(GetPedInVehicleSeat) == "function" then
-            local ok, value = pcall(GetPedInVehicleSeat, veh, -1)
-            if ok then driver = value end
-        end
-        if driver ~= 0 and driver ~= PlayerPedId() then
-            if H.beginDance(veh, gen) then
-                H.endDance()
-                if H.alive(gen) then H.wait(60) end
-            end
-        end
-        if not H.alive(gen) or not DoesEntityExist(veh) then return end
-        local ok = pcall(NetworkExplodeVehicle, veh, true, false, false)
-        if not ok and type(ExplodeVehicleInCutscene) == "function" then
-            pcall(ExplodeVehicleInCutscene, veh, true)
-        end
+    if H.blowUp(veh, false) then
         H.toast("Vehicle exploded")
-    end)
+    else
+        H.toast("Explosion unavailable")
+    end
 end
 
 H.deleteVehicle = function(veh)
     H.vehicleEffect(veh,
-        function(v, gen)
+        function(v)
             pcall(SetEntityAsMissionEntity, v, true, true)
-            if type(DeleteVehicle) == "function" then pcall(DeleteVehicle, v) end
             pcall(DeleteEntity, v)
-            -- Frame-paced retry: the entity normally vanishes on the first
-            -- pass. The cap is a hard ceiling, never a dwell.
-            for _ = 1, 40 do
-                if not DoesEntityExist(v) or not H.alive(gen) then break end
-                pcall(DeleteEntity, v)
-                H.wait(0)
+            if type(DeleteVehicle) == "function" then pcall(DeleteVehicle, v) end
+            H.wait(120)
+            local gone = not DoesEntityExist(v)
+            H.toast(gone and "Vehicle deleted" or "Delete failed")
+            return gone
+        end,
+        function(veh2)
+            -- An occupied car cannot be deleted from this side; the wreck is
+            -- the accepted effect and the server keeps the car entity.
+            if H.blowUp(veh2, true) then
+                H.toast("Occupied  |  vehicle wrecked")
+            else
+                H.toast("Occupied  |  wreck failed")
             end
-            H.toast(DoesEntityExist(v) and "Delete refused" or "Vehicle deleted")
         end)
 end
 
 H.launchVehicle = function(veh)
     H.vehicleEffect(veh,
         function(v)
-            pcall(ApplyForceToEntity, v, 3, 0.0, 0.0, 40.0,
+            pcall(SetEntityVelocity, v, 0.0, 0.0, 32.0)
+            pcall(ApplyForceToEntity, v, 1, 0.0, 0.0, 35.0,
                 0.0, 0.0, 0.0, 0, false, true, true, false, true)
+            H.wait(120)
             H.toast("Vehicle launched")
+        end,
+        function(veh2)
+            H.blastLift(veh2, C.BLAST_TYPE, C.BLASTS, "Vehicle launched")
         end)
 end
 
@@ -41753,21 +42973,30 @@ H.shootExistingVehicle = function(veh)
             pcall(ApplyForceToEntity, v, 1,
                 dir.x * 190.0, dir.y * 190.0, dir.z * 190.0 + 10.0,
                 0.0, 0.0, 0.0, 0, false, true, true, false, true)
+            H.wait(160)
             H.toast("Vehicle fired")
+        end,
+        function(veh2)
+            H.blastPush(veh2, dir, 3, "Vehicle fired")
         end)
 end
 
 -- Tow keeps the body in the driver seat for the whole link: that seat is the
 -- ownership. The car follows the camera from H.tickTow; E throws it and the
--- body is put back.
+-- body is put back. An occupied car cannot be towed from this side, so the
+-- action falls back to the launch blast instead of a dead toast.
 H.startTow = function(veh)
     if not veh or veh == 0 or not DoesEntityExist(veh) then return end
     if FA.tow == veh then return end
     H.clearTow()
+    if not H.freeDriverSeat(veh) then
+        H.blastLift(veh, C.BLAST_TYPE, 4, "Tow blocked  |  vehicle launched")
+        return
+    end
     H.job(function(gen)
         if not H.alive(gen) then return end
         if not H.beginDance(veh, gen) then
-            if H.alive(gen) then H.toast("Tow failed") end
+            if H.alive(gen) then H.toast("Tow unavailable") end
             return
         end
         if not H.alive(gen) then
@@ -41800,6 +43029,7 @@ H.tickTow = function(now, ePressed)
         pcall(ApplyForceToEntity, veh, 3,
             dir.x * 150.0, dir.y * 150.0, dir.z * 150.0 + 30.0,
             0.0, 0.0, 0.0, 0, false, true, true, false, true)
+        pcall(SetEntityVelocity, veh, dir.x * 30.0, dir.y * 30.0, 25.0)
         H.clearTow()
         H.toast("Vehicle launched")
     end
@@ -42287,8 +43517,6 @@ end
 H.useAction = function()
     local action = D.actions[FA.action]
     if not action then return end
-    -- Every click re-samples the crosshair before the action reads a target.
-    H.refreshAimSync()
     local fn = D.run[action.id]
     if type(fn) ~= "function" then
         H.toast("Action unavailable")
@@ -42384,6 +43612,8 @@ FA.arm = function()
     FA.guardNames = policy.waveNames
     FA.toastText = nil
     FA.toastUntil = 0
+    H.clearLocals()
+    FA.locals = {}
     FA.seatVeh = 0
     FA.dance = nil
     FA.holdSuppressUntil = 0
@@ -42391,13 +43621,12 @@ FA.arm = function()
     FA.crushSid = nil
     FA.crushPrev = nil
     FA.crushPrevSet = false
+    FA.nextLocalSweep = 0
     FA.tow = 0
     FA.towReq = 0
     if #D.actions > 0 then
         FA.action = math.max(1, math.min(#D.actions, FA.action or 1))
     end
-    FA.carPos = FA.action
-    FA.carAt = 0
 
     H.saveBody(ped)
     H.setIntent(true)
@@ -42450,6 +43679,7 @@ FA.stop = function(reason)
     H.restoreCrushTarget()
     H.clearTow()
     H.endDance()
+    H.clearLocals()
     H.clearListeners()
 
     if FA.mode == "native" then
@@ -42482,8 +43712,6 @@ FA.stop = function(reason)
     FA.toastText = nil
     FA.toastUntil = 0
     FA.lastScroll = 0
-    FA.carPos = nil
-    FA.carAt = 0
     FA.bodyVeh = 0
     FA.bodySeat = -2
     FA.seatVeh = 0
@@ -42515,35 +43743,9 @@ FA.isActive = function()
     return FA.active
 end
 
--- Two surfaces own a Freecam Speed row (Exploit and Lumia > Freecam). Without
--- a mirror the stale row wins at arm time, because H.syncMenu applies every
--- row with that name in category order. One write keeps both rows on the value
--- the camera is actually using.
-H.syncSpeedRows = function(value)
-    if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then return end
-    for i = 1, #Menu.Categories do
-        local category = Menu.Categories[i]
-        if type(category) == "table" and type(category.tabs) == "table" then
-            for j = 1, #category.tabs do
-                local tab = category.tabs[j]
-                if type(tab) == "table" and type(tab.items) == "table" then
-                    for k = 1, #tab.items do
-                        local item = tab.items[k]
-                        if type(item) == "table" and item.name == "Freecam Speed"
-                            and item.type == "slider" then
-                            item.value = value
-                        end
-                    end
-                end
-            end
-        end
-    end
-end
-
 FA.setSpeed = function(value)
     if type(value) ~= "number" then return FA.speed end
     FA.speed = math.max(C.SPEED_MIN, math.min(C.SPEED_MAX, value))
-    H.syncSpeedRows(FA.speed)
     return FA.speed
 end
 
@@ -42642,24 +43844,23 @@ H.render = function(now)
 
     local w, h = H.screenSize()
     local s = math.max(0.8, math.min(1.6, h / 1080.0))
-    local size = C.CAR_SIZE_MAX * s
-    local line = C.CAR_LINE * s
+    local size = 19.5 * s
+    local line = 30.0 * s
 
     local function centered(text, y, textSize, alpha, weight)
         local width = H.measure(text, textSize)
         local x = (w - width) * 0.5
         H.outlinedText(x, y, text, textSize, 1.0, 1.0, 1.0, alpha)
         if weight then
-            local off = math.min(0.8, math.max(0.45, 0.5 * s))
-            local side = alpha * weight
-            H.outlinedText(x - off, y, text, textSize, 1.0, 1.0, 1.0, side)
-            H.outlinedText(x + off, y, text, textSize, 1.0, 1.0, 1.0, side)
+            local off = math.min(0.75, math.max(0.4, 0.45 * s))
+            H.outlinedText(x - off, y, text, textSize, 1.0, 1.0, 1.0, alpha)
+            H.outlinedText(x + off, y, text, textSize, 1.0, 1.0, 1.0, alpha)
         end
     end
 
     if FA.pending then
         local y = h - 104.0 * s
-        centered("LINKING CAMERA", y, 19.5 * s, 0.95, true)
+        centered("LINKING CAMERA", y, size, 0.95, true)
         centered("WAITING FOR THE DECLARATION", y + 28.0 * s, 13.5 * s, 0.42)
         return
     end
@@ -42668,71 +43869,33 @@ H.render = function(now)
         H.crosshair(w, h)
     end
 
+    if not D.actions[FA.action] then return end
+
     local count = #D.actions
-    if count == 0 or not D.actions[FA.action] then return end
+    local window = math.min(5, count)
+    local start = FA.action - math.floor(window * 0.5)
+    if start < 1 then start = 1 end
+    if start + window - 1 > count then start = count - window + 1 end
+    if start < 1 then start = 1 end
+    FA.scroll = start
 
-    -- The carousel glides between selections. FA.carPos is a continuous
-    -- position in action-index space: the selected index is the target and
-    -- the column eases toward it every render pass. A wheel step is always
-    -- one index (wrap included), so it always animates. A programmatic jump
-    -- (setAction, a rearm, a harness) is farther than one step and snaps
-    -- instead of sliding through rows the operator never scrolled past.
-    if FA.carPos == nil then FA.carPos = FA.action end
-    local delta = (FA.action - FA.carPos) % count
-    if delta > count * 0.5 then delta = delta - count end
-    if math.abs(delta) > C.CAR_SNAP then
-        FA.carPos = FA.action
-        FA.carAt = now
-    elseif math.abs(delta) > 0.0008 then
-        local dt = (now - (FA.carAt or now)) / 1000.0
-        FA.carAt = now
-        if dt > 0.1 then dt = 1.0 / 60.0 end
-        if dt > 0.0 then
-            FA.carPos = FA.carPos + delta * (1.0 - math.exp(-C.CAR_EASE * dt))
-            local remain = (FA.action - FA.carPos) % count
-            if remain > count * 0.5 then remain = remain - count end
-            if math.abs(remain) < 0.0008 then FA.carPos = FA.action end
-        end
-    else
-        FA.carPos = FA.action
-        FA.carAt = now
+    local baseY = h - 48.0 * s - (window - 1) * line
+    for i = start, start + window - 1 do
+        local selected = (i == FA.action)
+        local distance = math.abs(i - FA.action)
+        local alpha = 0.44
+        if distance == 1 then alpha = 0.62 end
+        if selected then alpha = 1.0 end
+        centered(D.actions[i].label, baseY + (i - start) * line, size,
+            alpha, selected)
     end
 
-    local pos = FA.carPos
-    local centerY = h - 48.0 * s - 2.0 * line
-    FA.scroll = math.floor(pos + 0.5)
-    for i = 1, count do
-        local d = (i - pos) % count
-        if d > count * 0.5 then d = d - count end
-        local ad = math.abs(d)
-        if ad <= C.CAR_VISIBLE then
-            local fade = math.max(0.0, 1.0 - ad / 2.9)
-            local alpha = 0.30 + 0.70 * (fade ^ 1.4)
-            local grow = math.max(0.0, 1.0 - ad / 2.0) ^ 1.3
-            local bold = math.max(0.0, 1.0 - ad / 1.2) ^ 2
-            local textSize = C.CAR_SIZE_MIN
-                + (C.CAR_SIZE_MAX - C.CAR_SIZE_MIN) * grow
-            centered(D.actions[i].label, centerY + d * line, textSize * s,
-                alpha, bold > 0.04 and bold or nil)
-        end
-    end
-
-    local noticeStyle = type(Menu) == "table" and Menu.__vgdNotice or nil
-    local carded = type(noticeStyle) == "table"
-        and type(noticeStyle.push) == "function"
-    if not carded and FA.toastText and now < FA.toastUntil then
-        centered(FA.toastText, centerY - line * 3.02, 15.0 * s, 0.92)
+    if FA.toastText and now < FA.toastUntil then
+        centered(FA.toastText, baseY - line * 1.02, 15.0 * s, 0.92)
     end
 end
 
 H.renderNotice = function(now)
-    local noticeStyle = type(Menu) == "table" and Menu.__vgdNotice or nil
-    if type(noticeStyle) == "table"
-        and type(noticeStyle.renderQueue) == "function" then
-        pcall(noticeStyle.renderQueue, now)
-        return
-    end
-
     local w, h = H.screenSize()
     local s = math.max(0.8, math.min(1.6, h / 1080.0))
 
@@ -42899,6 +44062,11 @@ H.tick = function(now, dt)
     if now >= FA.nextListen then
         FA.nextListen = now + O.jitter(C.LISTEN_MS, 0.2)
         H.updateListeners()
+    end
+
+    if now >= FA.nextLocalSweep then
+        FA.nextLocalSweep = now + 5000
+        H.sweepLocals(now)
     end
 
     if FA.tow ~= 0 then
@@ -43515,13 +44683,6 @@ end
 -- leaves the table empty; vector glyphs still draw, and the car stays blank
 -- rather than falling back to a hand-built silhouette.
 pcall(loadIconTextures)
-
--- The risk marker patch on the library reads this field at draw time and
--- paints the operator-supplied warning triangle instead of the old "  [RISK]"
--- text. Only the reference is shared: the tag keeps its white tint, the staff
--- badge keeps its staff red. A failed upload leaves the field nil and the
--- patched tag draws the red text exactly as before.
-Menu.__vgdRiskTagIcon = ICON_TEXTURES.staff
 
 -- ---------------------------------------------------------------------------
 -- ICONS
@@ -46600,10 +47761,6 @@ if type(FA) == "table" then
     local function freecamToast(text)
         FA.toastText = tostring(text)
         FA.toastUntil = O.now() + 2500
-        local notice = type(Menu) == "table" and Menu.__vgdNotice or nil
-        if type(notice) == "table" and type(notice.push) == "function" then
-            pcall(notice.push, tostring(text), 2500)
-        end
     end
 
     FA.fightParty = function()
@@ -46674,8 +47831,8 @@ end)(O,S,B,Menu)
 -- sampled every tick, so the walk follows the view without a script camera, a
 -- relative-heading hold, or any other camera write. Control 31 is positive for
 -- backward on the live build, so it is flipped once before the world vector is
--- built. A/D strafe, Z/W forward and S backward. Space/Ctrl is the vertical
--- line (12 m/s, 18 m/s^2 ramp, 28 m/s total cap); ped gravity
+-- built. A/D strafe, Z/W forward and S backward. Space/Ctrl is the No Clip
+-- Undetect vertical line (12 m/s, 18 m/s^2 ramp, 28 m/s total cap); ped gravity
 -- is disabled only after the first vertical input and integrated manually, so
 -- arming the row leaves the launch frame on normal physics. Collision stays on:
 -- flight, not pass-through.
@@ -46697,8 +47854,9 @@ end)(O,S,B,Menu)
 -- angular, antiaim or desync check.
 --
 -- Suspension matrix: vehicle, dead, ragdoll, falling, in air, parachute,
--- cover, swimming, climbing, jumping, diving, first-person/cinematic view.
--- Speed is deliberately not a suspension input: running must keep spinning.
+-- cover, swimming, climbing, jumping, diving, first-person/cinematic view,
+-- and No Clip/Naruto active. Speed is deliberately not a suspension input:
+-- running must keep spinning.
 --
 -- Aim and attack are not suspension inputs: the row stays armed and never
 -- tears down on the trigger. They take the fire-safe branch inside the
@@ -46774,7 +47932,7 @@ end)(O,S,B,Menu)
 -- Vehicle, ragdoll and height are read from O.Ctx, which the core samples
 -- every 50 ms; the module does not duplicate those natives.
 -- ============================================================================
-local SP = (function(O)
+local SP = (function(O, N)
     local SPEEDS = { 720.0, 900.0, 1080.0 }
     local MAX_DT = 0.05
     local RESUME_MS = 120
@@ -46937,7 +48095,7 @@ local SP = (function(O)
         end
     end
 
-    -- Vertical controls: explicit
+    -- Vertical controls borrow the No Clip Undetect profile: explicit
     -- vertical 12 m/s, 18 m/s^2 acceleration, 28 m/s total cap. The key
     -- difference from the previous version is that ped gravity is disabled
     -- while Spinbot is armed and gravity is integrated here. A velocity write
@@ -46955,8 +48113,8 @@ local SP = (function(O)
     -- Read the action first, then the disabled-control value, then the raw
     -- Susano key state. Space/Ctrl are disabled while Spinbot is armed so a
     -- held fly key cannot open a parachute or start a jump task; the disabled
-    -- read is what keeps the same key available to the fly controller. The same
-    -- disabled read feeds the vertical controller.
+    -- read is what keeps the same key available to the fly controller. This is
+    -- the input path the No Clip module already uses.
     local function controlDown(control, vk)
         local ok, value = pcall(IsControlPressed, 0, control)
         if ok and (value == true or value == 1) then return true end
@@ -47130,6 +48288,7 @@ local SP = (function(O)
     -- is head-locked/scripted and on-foot movement is heading-relative there;
     -- third-person is the mode where the camera frame is authoritative.
     local function suspendedNow(ped)
+        if N and type(N.isActive) == "function" and N.isActive() then return "noclip" end
         if O.Ctx and O.Ctx.inVehicle then return "vehicle" end
         local okView, view = pcall(GetFollowPedCamViewMode)
         if okView and type(view) == "number" and view >= 3 then return "view" end
@@ -47283,8 +48442,8 @@ local SP = (function(O)
     end
 
 
-    -- On-foot walk speed 28.0 m/s. Sprint is not a second, faster mode: the
-    -- synthetic walk always runs at the module's own budget.
+    -- Same movement budget as Naruto Run (FWD_SPEED = 28.0). Sprint is not a
+    -- second, faster mode: the operator asked for parity with Naruto.
     local WALK_SPEED = 28.0
     local SPRINT_SPEED = 28.0
 
@@ -47310,7 +48469,7 @@ local SP = (function(O)
         return math.max(value - maxDelta, target)
     end
 
-    -- Fly target is the explicit vertical (12 m/s), ramped
+    -- Fly target is the No Clip Undetect explicit vertical (12 m/s), ramped
     -- at the same 18 m/s^2. Once fly has been used, the module latches hover:
     -- releasing Space/Ctrl keeps the current altitude instead of re-entering
     -- gravity. Ctrl descends, Space climbs, and releasing again holds the new
@@ -47677,6 +48836,13 @@ local SP = (function(O)
             return false
         end
         captureCameraYaw(SP.target)
+        -- One movement mode at a time. Naruto/No Clip own the same on-foot
+        -- locomotion and task slots; arming Spinbot disarms either mode before
+        -- the first heading or velocity write.
+        if N and type(N.isActive) == "function" and N.isActive()
+            and type(N.stop) == "function" then
+            pcall(N.stop, "spinbot")
+        end
         -- Launch stays on the normal physics frame. Gravity and the fly
         -- controls are engaged only when the first Space/Ctrl input arrives,
         -- so arming the row cannot float or drop the ped for the first second.
@@ -47946,7 +49112,8 @@ local SP = (function(O)
     if type(O.every) == "function" then
         local build = O.build
         -- The game can re-enable Space/Ctrl between ticks. Re-disable every
-        -- scheduler frame while the disabled read keeps the fly keys usable.
+        -- scheduler frame, exactly like the No Clip gate, while the disabled
+        -- read keeps the fly keys usable.
         O.every("spin_air_controls", 0, function()
             if not SP.active or not SP.airControlsOff then return end
             if build ~= nil and O.build ~= build then return end
@@ -47989,7 +49156,7 @@ local SP = (function(O)
     end
 
     return SP
-end)(O)
+end)(O, N)
 
 -- ---------------------------------------------------------------------------
 -- PART: 08_cyberac.lua
@@ -49252,7 +50419,7 @@ end)(O,S,Menu)
 -- ---------------------------------------------------------------------------
 -- PART: 07_menu.lua
 -- ---------------------------------------------------------------------------
-local U = (function(O,S,E,D,F,V,M,SN,C,G,FL,A,ST,SB,VS,K,L,VC,CU,UC,FA,TP,FP,SP,Menu)
+local U = (function(O,S,E,D,F,V,M,SN,C,G,FL,A,ST,SB,VS,K,N,L,VC,CU,UC,FA,TP,FP,SP,Menu)
 -- ============================================================================
 -- VANGUARD / 07 MENU
 -- ----------------------------------------------------------------------------
@@ -49276,16 +50443,12 @@ local U = (function(O,S,E,D,F,V,M,SN,C,G,FL,A,ST,SB,VS,K,L,VC,CU,UC,FA,TP,FP,SP,
 --   * ghost, local-hidden, proof hardening, firewall, deep shim
 --   * the old Sandbox/Divergence/Sentinel/Debug tabs and all status text
 --   * the yellow on-screen status strip
---   * Player > Movement > Naruto Run / No Clip (2026-12-13): the Seed server
---     validator rolls client-authority flight back, so the rows and the
---     air-noclip module were retired. The server-authorized noclip stays under
---     Visual > Servers (Seed VM).
 --
--- One scoped exception: the Skyfall module (15_skyfall.lua) installs scoped
--- native hooks for the fall-read repairs (task 423, IsPedFalling,
--- IsEntityInAir) only while it is armed, and removes them on disable or panic.
--- At rest the hook table is empty. No broad hook profile is compiled, and no
--- feature is exposed unless this file puts it in the menu.
+-- One scoped exception: Player > Movement > Skyfall installs scoped native
+-- hooks for the fake-air reads (task 423, IsPedFalling, IsEntityInAir) only
+-- for reads the skydive task does not already make true, and removes them on
+-- disable or panic. At rest the hook table is empty. No broad hook profile is
+-- compiled, and no feature is exposed unless this file puts it in the menu.
 -- ============================================================================
 
 local UI = {}
@@ -49295,6 +50458,7 @@ local UI = {}
 -- use the executor's normal unload/restart path.
 -- ---------------------------------------------------------------------------
 function UI.panic()
+    N.disable()
     SP.disable()
     L.disable()
     VC.disable()
@@ -50329,21 +51493,28 @@ local function installSeed()
 end
 
 -- ---------------------------------------------------------------------------
--- PLAYER > MOVEMENT > SPINBOT
+-- PLAYER > MOVEMENT > NARUTO RUN / NO CLIP
 --
--- One row left in the Movement page. Naruto Run and No Clip were retired on
--- 2026-12-13 (r163): the Seed server validator rolls a client-authority flight
--- back on every position sample, and the client re-assertion is the visible
--- rollback loop from the operator report. docs/RELEASE.md section 6 calls
--- it: a feature the server rewrites is dead client-side. The server-authorized
--- noclip lives under Visual > Servers (Seed VM admin module), never here.
---
--- The page is rebuilt on every load, so a stale copy of the retired rows
--- cannot survive a reload.
+-- Two rows over one module (src/16_air_noclip.lua). Both keep the
+-- 423/falling/in-air read cover. Naruto keeps the upper-body freefall pose and
+-- the 1.2 s warmup; No Clip plays the same clip as a full-body layer in both
+-- profiles and repairs it:
+--   Naruto Run  horizontal only, no pitch and no Space/Ctrl lift, rides a low
+--               clearance band so it never lands and never rolls.
+--   No Clip     full 3D steering with a hard airborne floor and a live
+--               Undetect/Detect selector: Undetect keeps the 28 m/s profile
+--               with a tiny hover dither; Detect is the true free-flight line
+--               at 240 m/s (about 2.7x the old 90 m/s). Both profiles run the
+--               full-body skydive clip and reassert collision every frame.
+-- The rows are rebuilt on every load, so a stale copy cannot survive a reload.
 -- ---------------------------------------------------------------------------
 local function installMovement()
     local category = findCategory("Player")
     if not category then return false end
+
+    local previousNoClip = findItem("Player", "Movement", "No Clip")
+    local noclipSelected = previousNoClip and tonumber(previousNoClip.selected) or 1
+    if noclipSelected < 1 or noclipSelected > 2 then noclipSelected = 1 end
 
     -- The spin profile always starts on Fast (1080 deg/s). The operator can
     -- move it to Slow/Med live with Left/Right; the module reads the row on
@@ -50357,7 +51528,85 @@ local function installMovement()
         end
     end
 
-    local spin
+    local naruto, noclip, includeSolo, shoot, spin
+    local function refresh()
+        local active = N.isActive()
+        naruto.value = active and N.mode == "naruto"
+        noclip.value = active and N.mode == "noclip"
+    end
+
+    naruto = {
+        name = "Naruto Run",
+        type = "toggle",
+        value = false,
+        onClick = function(value)
+            if value then
+                if SP.isActive() then SP.stop("naruto") end
+                local active = N.arm("naruto")
+                refresh()
+                return active
+            end
+            if N.isActive() and N.mode == "naruto" then
+                N.stop("operator")
+            end
+            refresh()
+            return false
+        end,
+    }
+
+    includeSolo = {
+        name = "Include Solo Session",
+        type = "toggle",
+        value = true,
+        onClick = function(value)
+            includeSolo.value = value and true or false
+            -- The modifier is live: toggling it while No Clip is already armed
+            -- starts or drops the session immediately. A session the operator
+            -- started from the standalone row is not touched on either edge.
+            if N.isActive() and N.mode == "noclip" then
+                SoloSession.noclip(includeSolo.value)
+            end
+            return includeSolo.value
+        end,
+    }
+
+    noclip = {
+        name = "No Clip",
+        type = "toggle_selector",
+        value = false,
+        options = { "Undetect", "Detect" },
+        selected = noclipSelected,
+        onClick = function(value)
+            if value then
+                if SP.isActive() then SP.stop("noclip") end
+                local active = N.arm("noclip")
+                if active and includeSolo.value then
+                    SoloSession.noclip(true)
+                end
+                refresh()
+                return active
+            end
+            if N.isActive() and N.mode == "noclip" then
+                N.stop("operator")
+            end
+            SoloSession.noclip(false)
+            refresh()
+            return false
+        end,
+    }
+
+    -- The row only gates the layer swap. The fire itself is the engine's own
+    -- aim/fire task; the module adds no bullet or damage call.
+    shoot = {
+        name = "Shoot in No Clip",
+        type = "toggle",
+        value = N.shoot ~= false,
+        onClick = function(value)
+            shoot.value = N.setShoot(value)
+            return shoot.value
+        end,
+    }
+
     -- The row is a toggle_selector so the operator can change the speed with
     -- Left/Right without disarming; the module reads the selected profile live.
     -- Fast is the default on every load.
@@ -50370,6 +51619,7 @@ local function installMovement()
         onClick = function(value)
             local active
             if value then
+                if N.isActive() then N.stop("spinbot") end
                 active = SP.arm()
             else
                 SP.stop("operator")
@@ -50380,6 +51630,20 @@ local function installMovement()
         end,
     }
 
+    -- N's auto-stop paths (death, vehicle, parachute, budget, panic) clear the
+    -- Naruto/No Clip rows and drop a No Clip-owned solo session. Arming one N
+    -- mode stops the other first; Spinbot has its own lifecycle. No Clip is a
+    -- persistent arm: a vehicle seat, a respawn, a ped replacement or another
+    -- self-feature pauses the effect instead of flipping the row off, and the
+    -- effect re-asserts itself once the body is usable again.
+    N.onChange = function(active)
+        if active and SP.isActive() then SP.stop("air movement") end
+        if not active then
+            SoloSession.noclip(false)
+        end
+        refresh()
+    end
+
     SP.onChange = function(active)
         if spin then spin.value = active end
     end
@@ -50389,6 +51653,10 @@ local function installMovement()
         items = {
             { name = "", isSeparator = true, separatorText = "Exploit Movement" },
             spin,
+            naruto,
+            noclip,
+            shoot,
+            includeSolo,
         },
     }
     return true
@@ -50542,9 +51810,9 @@ local function installVoice()
         name = "Freecam Speed",
         type = "slider",
         value = FA.getSpeed(),
-        min = 1.0,
-        max = 10.0,
-        step = 1.0,
+        min = 0.1,
+        max = 3.0,
+        step = 0.1,
         onClick = function(value)
             freecamSpeed.value = FA.setSpeed(value)
             return freecamSpeed.value
@@ -54011,18 +55279,13 @@ local function installLumiaFeatures()
             O.log("lumia: %s", text)
             return
         end
-        local notice = type(Menu) == "table" and Menu.__vgdNotice or nil
-        if type(notice) == "table" and type(notice.push) == "function" then
-            pcall(notice.push, text, 6000, colour)
-        else
-            local c = colour or LF_COLORS.white
-            LF.toasts[#LF.toasts + 1] = {
-                text = text,
-                at = GetGameTimer(),
-                colour = c,
-            }
-            if #LF.toasts > 5 then table.remove(LF.toasts, 1) end
-        end
+        local c = colour or LF_COLORS.white
+        LF.toasts[#LF.toasts + 1] = {
+            text = text,
+            at = GetGameTimer(),
+            colour = c,
+        }
+        if #LF.toasts > 5 then table.remove(LF.toasts, 1) end
         O.log("lumia: %s", text)
     end
 
@@ -54703,10 +55966,7 @@ local function installLumiaFeatures()
 
     local function LFDrawToasts()
         local style = Menu.__vgdNotice
-        if type(style) ~= "table" then return end
-        if type(style.renderQueue) == "function" then
-            style.renderQueue(GetGameTimer())
-        elseif type(style.render) == "function" then
+        if style and type(style.render) == "function" then
             style.render(LF.toasts, GetGameTimer())
         end
     end
@@ -61182,7 +62442,7 @@ local function installLumiaFeatures()
                 end))
         Add(freecamTab, Slider("Freecam Speed",
             type(FA) == "table" and type(FA.getSpeed) == "function"
-                and FA.getSpeed() or 5.0, 1.0, 10.0, 1.0, function(value)
+                and FA.getSpeed() or 1.0, 0.1, 3.0, 0.1, function(value)
             if type(FA) == "table" and type(FA.setSpeed) == "function" then
                 FA.setSpeed(value)
             end
@@ -61790,7 +63050,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-13-r165"
+local MENU_REV = "2026-12-06-r158"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -62795,78 +64055,185 @@ Menu.__vgdInstallBan = function()
 end
 
 -- ---------------------------------------------------------------------------
--- ONLINE > TROLL WARNING MARKERS
+-- BUILD
 -- ---------------------------------------------------------------------------
--- Only the rows whose primary effect is to harm, kill, restrain, remove or
--- sabotage the selected player, their vehicle or the server carry the warning
--- marker: shoot, taze, flash, explode and their loops, kill, launch, bug,
--- ragdoll, cage, lag, hitmen, ban and the vehicle-destruction rows. The joke
--- rows, emotes, attach toys, visual/audio spam, movement helpers, utility
--- reads and the config selectors stay clean on purpose. The list is explicit,
--- so a row is marked only when it is named here; the patched library renders
--- the red warning triangle for item.risk. Runs once per build, after the base
--- rows, the Flash rows and the Lumia merge are all in place.
-Menu.__vgdTagTrollRisk = function()
-    if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then return false end
-    local online = nil
-    for _, category in ipairs(Menu.Categories) do
-        if type(category) == "table" and category.name == "Online" then
-            online = category
-            break
-        end
+local function build()
+    if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then
+        return false
     end
-    local troll = nil
-    for _, tab in ipairs((online and online.tabs) or {}) do
-        if type(tab) == "table" and tab.name == "Troll" then
-            troll = tab
-            break
-        end
-    end
-    if not troll or type(troll.items) ~= "table" then return false end
 
-    local harmful = {
-        ["Flash Method"] = true,
-        ["Flash Loop"] = true,
-        ["Ban Player"] = true,
-        ["Shoot Selected"] = true,
-        ["Taze Selected"] = true,
-        ["Taze Loop"] = true,
-        ["Explode Selected"] = true,
-        ["Explosion Loop"] = true,
-        ["Ragdoll Selected"] = true,
-        ["Cage Selected"] = true,
-        ["Launch Selected"] = true,
-        ["Bug Selected"] = true,
-        ["Hitman Loop"] = true,
-        ["Lag Selected"] = true,
-        ["Mass Cage"] = true,
-        ["Send Hit"] = true,
-        ["Black Hole On Player"] = true,
-        ["Force Fall"] = true,
-        ["Spawn Ped Attack"] = true,
-        ["Stuck Player"] = true,
-        ["Glitch Player"] = true,
-        ["Burn Player"] = true,
-        ["Vehicle Rain"] = true,
-        ["Ram Player"] = true,
-        ["Crush Player"] = true,
-        ["Asteroid Attack"] = true,
-        ["Explode Heli On Player"] = true,
-        ["Kill Player"] = true,
-        ["Kick Player [AtlanticRP]"] = true,
-        ["Send Vehicle to Ocean"] = true,
-        ["Kick Player From Vehicle"] = true,
-        ["Delete Player Vehicle"] = true,
-        ["Break Wheels"] = true,
-        ["Burst All Tires"] = true,
-        ["Launch Player Vehicle"] = true,
-        ["Explode Player Vehicle"] = true,
-        ["Babayaga"] = true,
-    }
+    removeLegacyEntries()
+    installBypassProfiles()
+    installBlockedEvents()
+    installSeed()
+    installMovement()
+    installVoice()
+    installLockPlayer()
+    installUncuff()
+    installCombatUnlock()
+    installSettingsDefaults()
+    installProtection()
+    installCrasher()
+    installServerActions()
+    Menu.__vgdInstallBan()
+    installSink()
+    installFlash()
+    installExplodeVehicle()
+    installFightParty()
+    installVehicleSpoof()
+    installRampFix()
+    installLumiaFeatures()
+    Menu.__vgdInstallSearch()
+    reorderMainCategories()
+    reorderPlayerTabs()
+    reorderExploitTabs()
+    Menu.__vgdStartTargetWatch()
 
-    for i = 1, #troll.items do
-        local item = troll.items[i]
-        if type(item) == "table" then
-            item.risk = harmful[item.name] or nil
+    -- Re-check after the new categories are installed. This catches a stale
+    -- category that was appended while the old menu table was still alive.
+    purgeLegacyCategories()
+
+    -- Enforce the operator-facing Lumia surface after every installer and the
+    -- legacy purge: one "Lumia" page, no Visual tab, Online rows mirrored.
+    if type(Menu.__vgdEnforceLumiaSurface) == "function" then
+        Menu.__vgdEnforceLumiaSurface()
+    end
+
+    -- If an old script calls AddCategory after us, keep the legacy tab out.
+    if type(Menu.AddCategory) == "function" and not Menu.__vgd_category_guard then
+        local rawAddCategory = Menu.AddCategory
+        Menu.__vgd_category_guard = true
+        Menu.AddCategory = function(category, extra)
+            if isLegacyCategory(category) then return nil end
+            return rawAddCategory(category, extra)
         end
     end
+
+    -- Install after every other surface wrapper so the snow pass is the last
+    -- thing painted over the menu for this frame.
+    installSnowfall()
+    installSelfTargetRowFilter()
+
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- BOOT
+-- ---------------------------------------------------------------------------
+function UI.boot()
+    O.log("build %s", MENU_REV)
+    O.thread()
+
+    -- Delete/Backspace fallback poll. 40 ms is faster than a frame at 30 FPS
+    -- and cheap enough for two GetAsyncKeyState calls. The frame-accurate
+    -- caller is the hook loader.lua injects into Menu.HandleInput; this one
+    -- keeps both close keys working if the remote library ever loses that
+    -- marker. Register it before A.boot() so a protection arm error cannot
+    -- leave the menu without its close keys.
+    O.every("menuHide", 40, Menu.__vgdDeleteTick, 0)
+
+    -- Scan before arming the firewall and installing the Bypass rows so only
+    -- real resources appear and the firewall does not trigger a second scan.
+    S.scan()
+    A.boot()
+    if type(CU) == "table" and type(CU.arm) == "function"
+        and not CU.isActive() then
+        pcall(CU.arm)
+    end
+    build()
+
+    -- CyberAC keeps its own config tables; arm the gate before the first
+    -- detector pass and re-assert it from the scheduler. The supervisor is
+    -- also the retry path when the resource starts after this loader.
+    S.cyberac.autoArm()
+    O.every("cyberac", 10000, S.cyberac.tick, 2500)
+
+    S.xeroshield.autoArm()
+    O.every("xeroshield", 500, S.xeroshield.tick, 100)
+
+    -- Delayed second pass: a stale menu instance or a late AddCategory call
+    -- cannot keep the old Vanguard category alive.
+    pcall(function()
+        Citizen.CreateThread(function()
+            Citizen.Wait(1200)
+            purgeLegacyCategories()
+        end)
+    end)
+
+    -- The menu is a Susano overlay: while it is visible, WaveShield's anti-exec
+    -- probe sees the cursor leave the centre and the gameplay camera stay
+    -- still. Arm the guard's own overlay exports as soon as the menu becomes
+    -- visible and refresh them every second. This uses the same legitimate
+    -- export path as the manual Bypass row, never a native hook, and closes the
+    -- 5 s export window so the probe cannot accumulate three strikes between
+    -- two scheduler ticks.
+    local lastShieldRefresh = 0
+    O.every("shield", 100, function()
+        -- The declarations are session state, not menu state: a feature can be
+        -- active with the overlay closed. Arm as soon as a guard is known and
+        -- refresh the 5 s windows for the whole session.
+        if not S.suppressOn
+            and (S.suppressible() > 0 or S.strictTargets() > 0) then
+            S.setSuppress(true)
+        end
+        if not S.disableOverlayProbe
+            and (S.suppressible() > 0 or S.strictTargets() > 0) then
+            S.setOverlayProbe(true)
+        end
+        if not S.suppressOn then return end
+        local now = O.now()
+        if now - lastShieldRefresh >= 1000 then
+            lastShieldRefresh = now
+            S.refresh()
+            -- Deferred declarations from native-hook callbacks flush here, on
+            -- the scheduler, never inside the hook. This keeps giveWeapon
+            -- covered even when the strict scan lands a tick after the give.
+            local bridge = Menu.__vgdDeclBridge
+            if type(Menu.__vgdDeclareFlush) == "function"
+                and type(bridge) == "table" and next(bridge.pending or {}) ~= nil then
+                Menu.__vgdDeclareFlush()
+            end
+            -- Every teleport/noclip branch reads the secured timer with a
+            -- 10 s grace. Feed the guard's own local decoder once a second;
+            -- the value is never replicated and the bag name is never
+            -- written, so the server's reserved-bag detector sees nothing.
+            if S.strictTargets() > 0
+                and type(Menu.__vgd_wsSecuredTimer) == "function" then
+                Menu.__vgd_wsSecuredTimer()
+            end
+        end
+    end, 0)
+
+    O.every("scan", 30000, function()
+        if #S.acs == 0 then S.scan() end
+    end, 4000)
+
+    -- GlobalState and the convar can arrive after the loader starts. Refresh
+    -- the exact ban-event name outside the outbound hook; log only on change.
+    O.every("wsBanToken", 30000, function()
+        if type(Menu.__vgd_wsComputeBanNames) ~= "function" then return end
+        local before = Menu.__vgd_wsBanCount or 0
+        local after = Menu.__vgd_wsComputeBanNames()
+        if after ~= before then
+            if after > 0 then
+                wsSay("choke-1 armed  mode=ban-event  names=" .. after .. "  hooks=1")
+            else
+                wsSay("choke-1 waiting  reason=ban-token-unavailable")
+            end
+        end
+    end, 7000)
+
+    O.log("build %s loaded", MENU_REV)
+end
+
+UI.boot()
+
+return UI
+
+
+end)(O,S,E,D,F,V,M,SN,C,G,FL,A,ST,SB,VS,K,N,L,VC,CU,UC,FA,TP,FP,SP,Menu)
+
+
+end)()
+-- <<< VANGUARD MODULE END
+
