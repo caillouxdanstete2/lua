@@ -37195,13 +37195,10 @@ local N = (function(O,B)
 -- continuous and every physics sample is a velocity the engine itself
 -- integrated.
 --
--- Authority guard [r168]. The session is a bet that the server accepts the
--- velocity line. The guard samples the capsule every 150 ms, read-only: a step
--- the engine cannot have integrated, or motion against the held velocity, is
--- the server rewriting the capsule, and one such sample ends the session. A
--- sustained stall under a commanded velocity ends it on the second window.
--- Nothing is re-asserted after a refusal, so a correction can never become the
--- rubber-band tick of a client position loop.
+-- No authority guard. The module never stops a session on a server sample and
+-- never raises a "server refused" notice: a correction leaves the capsule
+-- where the server put it, and the next tick keeps writing the commanded
+-- velocity. The stop belongs to the operator. No coordinate is ever written.
 --
 -- Design reference: doctrine/10_AIR_NOCLIP.md.
 --
@@ -37370,16 +37367,6 @@ local POSE_LOAD_MS = 1200
 -- cannot turn gravity back on, re-enable a prop collision or drop the body.
 local GRAVITY_REFRESH_MS = 250
 
--- Server-resync guard. Read-only sampling: a step larger than the commanded
--- velocity can integrate, or motion against it, is the server owning the body.
--- One conclusive sample ends the session; a stall under a command ends it on
--- the second window. GUARD_SLACK and GUARD_RATIO absorb engine noise and
--- momentary task interference.
-local GUARD_MS = 150
-local GUARD_SLACK = 3.0
-local GUARD_RATIO = 0.25
-local GUARD_FAILS = 2
-
 -- Prop probe. GET_ENTITY_HEIGHT_ABOVE_GROUND sees the ground elevation, not map
 -- props: a wind-turbine nacelle is map collision the height native ignores. No
 -- Clip disables the ped collision, so the capsule passes through; the probe is
@@ -37499,7 +37486,7 @@ N.layer = "none"
 N.reason = "off"
 N.onChange = nil
 N.shoot = true
-N.stats = { sessions = 0, ticks = 0, refused = 0, holds = 0, refunds = 0, resumes = 0, guardStops = 0 }
+N.stats = { sessions = 0, ticks = 0, refused = 0, holds = 0, refunds = 0, resumes = 0 }
 
 N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
 N.armAt = 0
@@ -37534,12 +37521,10 @@ N.aimReleaseAt = 0
 N.aimSwitchAt = 0
 local motionStopped = false
 
--- Guard and profile-row state. The row is resolved through the chunk-local
--- FindItem helper (the loader has no Menu-scoped item lookup), cached by
--- identity here so the 30 ms tick does not walk the category table.
+-- Profile-row state. The row is resolved through the chunk-local FindItem
+-- helper (the loader has no Menu-scoped item lookup), cached by identity here
+-- so the 30 ms tick does not walk the category table.
 N.profileRow = nil
-N.guardT, N.guardX, N.guardY = 0, 0.0, 0.0
-N.guardFails = 0
 
 -- The GetEntitySpeed cover is installed once by the base stealth block. No
 -- Clip Detect only renews the deadline while it is active; if this chunk dies,
@@ -37836,7 +37821,6 @@ local function parkEffect(reason)
     N.aimSwitchAt = 0
     N.animCheckAt = 0
     N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
-    N.guardT, N.guardFails = 0, 0
     motionStopped = true
     N.readyAt = 0
     clearSpeedCover()
@@ -37877,7 +37861,6 @@ local function resumeEffect(ped, now)
     N.probeAt = 0
     N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
     N.lastTickAt = now
-    N.guardT, N.guardFails = 0, 0
     N.stats.resumes = N.stats.resumes + 1
     O.log("air noclip resumed (%s)", N.mode)
 end
@@ -37953,7 +37936,6 @@ function N.arm(mode)
     N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
     N.lastTickAt = now
     N.taskAt = now
-    N.guardT, N.guardFails = 0, 0
     N.warmupUntil = now + WARMUP_MS
     N.taskStarted = false
     N.animCheckAt = 0
@@ -38102,7 +38084,6 @@ function N.stop(reason)
     N.armAt = 0
     N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
     clearSpeedCover()
-    N.guardT, N.guardFails = 0, 0
     N.profileRow = nil
 
     -- A second stop must not write velocity or clear a task that the operator
@@ -38196,63 +38177,6 @@ local function shapeProbeZ(ped, x1, y1, z1, x2, y2, z2)
     local z = endCoords.z
     if type(z) ~= "number" then return nil end
     return z
-end
-
--- Read-only authority guard. The first 400 ms after an arm only re-baselines.
--- A jump beyond what the commanded velocity can integrate, or motion against
--- it, is conclusive: the session yields at once. A sustained stall under a
--- command is the validator holding the body and yields on the second window.
--- The guard never writes, never coordinates and never re-asserts.
-local function guardSample(now, ped)
-    if now - N.armAt < 400 then
-        local okBaseline, base = pcall(GetEntityCoords, ped)
-        if okBaseline and base and type(base.x) == "number" and type(base.y) == "number" then
-            N.guardT, N.guardX, N.guardY = now, base.x, base.y
-        end
-        return false
-    end
-    if N.guardT == 0 or now - N.guardT < GUARD_MS then return false end
-
-    local okC, coords = pcall(GetEntityCoords, ped)
-    if not okC or not coords or type(coords.x) ~= "number" or type(coords.y) ~= "number" then
-        return false
-    end
-    local dtS = (now - N.guardT) / 1000.0
-    if dtS <= 0.0 then return false end
-    local commanded = math.sqrt(N.vx * N.vx + N.vy * N.vy)
-    local gave = commanded * dtS
-    local ax, ay = coords.x - N.guardX, coords.y - N.guardY
-    local went = math.sqrt(ax * ax + ay * ay)
-    local dot = 0.0
-    if commanded > 0.5 and went > 0.01 then
-        dot = (ax * (N.vx / commanded) + ay * (N.vy / commanded)) / went
-    end
-    local jumped = went > gave + GUARD_SLACK + gave * 0.5
-    local backward = commanded > 4.0 and went > 0.4 and dot < -0.25
-    local stalled = commanded > 4.0 and went < gave * GUARD_RATIO
-    N.guardT, N.guardX, N.guardY = now, coords.x, coords.y
-    if jumped or backward then
-        N.stats.guardStops = N.stats.guardStops + 1
-        O.log("air noclip: server resync detected; session off")
-        if type(Menu) == "table" and type(Menu.VgdNotify) == "function" then
-            pcall(Menu.VgdNotify, "No Clip: server refused the movement")
-        end
-        N.stop("server refused")
-        return true
-    end
-    if not stalled then
-        N.guardFails = 0
-        return false
-    end
-    N.guardFails = N.guardFails + 1
-    if N.guardFails < GUARD_FAILS then return false end
-    N.stats.guardStops = N.stats.guardStops + 1
-    O.log("air noclip: server refused movement; session off")
-    if type(Menu) == "table" and type(Menu.VgdNotify) == "function" then
-        pcall(Menu.VgdNotify, "No Clip: server refused the movement")
-    end
-    N.stop("server refused")
-    return true
 end
 
 function N.tick(now)
@@ -38760,8 +38684,6 @@ function N.tick(now)
         local vary = 1.0 + (O.int(0, 60) - 30) / 1000.0
         N.vx, N.vy = N.vx * vary, N.vy * vary
     end
-
-    if guardSample(now, ped) then return end
 
     local okWrite, wrote = pcall(SetEntityVelocity, ped, N.vx, N.vy, N.vz)
     if not okWrite or wrote == false then
@@ -63742,7 +63664,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-13-r173"
+local MENU_REV = "2026-12-13-r174"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
