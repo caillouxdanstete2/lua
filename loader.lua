@@ -17946,12 +17946,12 @@ Menu.TPLocation = "Ocean"
 -- named instead of toasted as success.
 local TP_TO_REV = "r159-tp-to-passenger-instant-return"
 
-function Menu.ActionTPTo()
-    if not Menu.SelectedPlayer then return end
+function Menu.ActionTPTo(targetServerId, tpLocation)
+    local sid = tonumber(targetServerId) or tonumber(Menu.SelectedPlayer)
+    if not sid or sid <= 0 then return end
     if type(Susano) ~= "table" or type(Susano.InjectResource) ~= "function" then return end
 
-    local targetServerId = tonumber(Menu.SelectedPlayer)
-    if not targetServerId or targetServerId <= 0 then return end
+    local location = tostring(tpLocation or Menu.TPLocation or "Ocean")
 
     local now = GetGameTimer()
     if Menu.__vgdTPToBusy and now - Menu.__vgdTPToBusy < 3000 then return end
@@ -18107,7 +18107,7 @@ end
     end
 
     Menu.__vgdTPToBusy = now
-    local ok, message = pcall(Menu.__vgdTPToBody, targetServerId, Menu.TPLocation or "Ocean")
+    local ok, message = pcall(Menu.__vgdTPToBody, sid, location)
     Menu.__vgdTPToBusy = nil
     if not ok then
         Menu.VgdNotify("Action failed")
@@ -40961,6 +40961,7 @@ FA.fov = C.CAM_FOV
 FA.range = C.LISTEN_MAX
 FA.action = 1
 FA.targetMode = "manual"
+FA.choices = {}
 FA.scroll = 0
 FA.carPos = nil
 FA.carAt = 0
@@ -42417,16 +42418,11 @@ H.setCam = function(api)
 end
 
 H.handleScroll = function(now)
-    local wheelUp, wheelDown = false, false
-    if type(IsDisabledControlJustPressed) == "function" then
-        local okUp, up = pcall(IsDisabledControlJustPressed, 0, 174)
-        local okDown, down = pcall(IsDisabledControlJustPressed, 0, 175)
-        wheelUp = okUp and (up == true or up == 1)
-        wheelDown = okDown and (down == true or down == 1)
-    end
+    -- Carousel = mouse wheel only. Controls 174/175 are the arrow keys: the
+    -- inline mode selector owns Left/Right, so they must never move the list.
     local delta = H.controlAxis(0, 14) - H.controlAxis(0, 15)
-    local up = wheelUp or delta > 0.35
-    local down = wheelDown or delta < -0.35
+    local up = delta > 0.35
+    local down = delta < -0.35
     if not up and not down then return end
     if now - FA.lastScroll < 90 then return end
     FA.lastScroll = now
@@ -42482,6 +42478,34 @@ H.setTargetMode = function(mode)
     H.toast(FA.targetMode == "automatic" and "Mode: Automatic (all players)"
         or "Mode: Manual (aimed target)")
     return FA.targetMode
+end
+
+-- Choice rows (currently TP to) use Left/Right as an inline selector. The
+-- state is stored per action id, so leaving the row keeps the destination.
+H.selectedChoice = function(action)
+    if type(action) ~= "table" or type(action.choices) ~= "table" then return nil end
+    local count = #action.choices
+    if count == 0 then return nil end
+    local index = tonumber(FA.choices[action.id]) or 1
+    index = math.floor(index)
+    if index < 1 then index = 1 end
+    if index > count then index = count end
+    return action.choices[index], index
+end
+
+H.isChoiceAction = function()
+    return H.selectedChoice(H.selectedAction()) ~= nil
+end
+
+H.cycleChoice = function(delta)
+    local action = H.selectedAction()
+    if type(action) ~= "table" or type(action.choices) ~= "table" then return end
+    local count = #action.choices
+    if count == 0 then return end
+    local _, index = H.selectedChoice(action)
+    index = ((index - 1 + delta) % count) + 1
+    FA.choices[action.id] = index
+    H.toast(action.label .. ": " .. action.choices[index])
 end
 
 -- ---------------------------------------------------------------------------
@@ -43833,6 +43857,7 @@ end
 -- not as the final row.
 D.actions = {
     { id = "teleport",      label = "Teleport",                 group = "movement",  target = "aim" },
+    { id = "tp_to",         label = "TP to",                    group = "movement",  target = "player", choices = { "Ocean", "Maze Bank", "Sandy Shores" } },
     { id = "punch",         label = "Punch",                    group = "player",    target = "player", mode = true },
     { id = "tazer",         label = "Tazer",                    group = "player",    target = "player", mode = true },
     { id = "fall",          label = "Fall",                     group = "player",    target = "player", mode = true },
@@ -43909,6 +43934,41 @@ D.run = {}
 
 D.run.teleport = function()
     H.teleportBody()
+end
+
+-- TP to: the exact Online > Vehicle > TP to action, aimed. The freecam hands
+-- the shared body the aimed player's server id and the carousel destination
+-- (Left/Right, printed inline); the seat entry, ownership wait, restore and
+-- busy guard stay in one implementation. The teleport intent window is the
+-- same one the freecam's body teleport opens.
+D.run.tp_to = function(action)
+    local choice = H.selectedChoice(action)
+    if not choice then
+        H.toast("TP to: no destination")
+        return
+    end
+    if type(Menu) ~= "table" or type(Menu.ActionTPTo) ~= "function" then
+        H.toast("TP to unavailable")
+        return
+    end
+    local ped = H.requirePlayer()
+    if not ped then return end
+    local player = H.playerForPed(ped)
+    if not player then
+        H.toast("TP to: unresolved")
+        return
+    end
+    local sid = GetPlayerServerId(player)
+    if type(sid) ~= "number" or sid <= 0 then
+        H.toast("TP to: unresolved")
+        return
+    end
+    H.declareTeleport()
+    local ok, err = pcall(Menu.ActionTPTo, sid, choice)
+    if not ok then
+        H.emit("tp_to: %s", tostring(err))
+        H.toast("TP to failed")
+    end
 end
 
 D.run.fall = function()
@@ -44787,7 +44847,10 @@ H.render = function(now)
             local textSize = C.CAR_SIZE_MIN
                 + (C.CAR_SIZE_MAX - C.CAR_SIZE_MIN) * grow
             local label = D.actions[i].label
-            if D.actions[i].mode then
+            local choice = H.selectedChoice(D.actions[i])
+            if choice ~= nil then
+                label = label .. " <" .. choice .. ">"
+            elseif D.actions[i].mode then
                 label = label .. ((FA.targetMode == "automatic")
                     and " <Automatic>" or " <Manual>")
             end
@@ -45007,7 +45070,10 @@ H.tick = function(now, dt)
             if mousePressed then H.useAction() end
             if upPressed then H.cycleModel(1) end
             if downPressed then H.cycleModel(-1) end
-            if H.isModeAction() then
+            if H.isChoiceAction() then
+                if leftPressed then H.cycleChoice(-1) end
+                if rightPressed then H.cycleChoice(1) end
+            elseif H.isModeAction() then
                 if leftPressed then H.setTargetMode("manual") end
                 if rightPressed then H.setTargetMode("automatic") end
             end
@@ -64187,7 +64253,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-13-r183"
+local MENU_REV = "2026-12-13-r185"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
