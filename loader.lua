@@ -13863,109 +13863,123 @@ function StealVehicleFromFreecam()
         
         local _, hit, endCoords, surfaceNormal, entityHit = GetShapeTestResult(raycast)
         
-        if hit and entityHit and DoesEntityExist(entityHit) and GetEntityType(entityHit) == 2 then
-            local targetVehicle = entityHit
-            local playerPed = ped
-            
-            local function RequestControl(entity, timeoutMs)
-                if not entity or not DoesEntityExist(entity) then return false end
-                local start = GetGameTimer()
-                NetworkRequestControlOfEntity(entity)
-                while not NetworkHasControlOfEntity(entity) do
-                    Wait(0)
-                    if GetGameTimer() - start > (timeoutMs or 500) then
-                        return false
-                    end
-                    NetworkRequestControlOfEntity(entity)
-                end
-                return true
-            end
-            
-            RequestControl(targetVehicle, 800)
-            SetVehicleDoorsLocked(targetVehicle, 1)
-            SetVehicleDoorsLockedForAllPlayers(targetVehicle, false)
-            
-            local function tryEnterSeat(seatIndex)
-                SetPedIntoVehicle(playerPed, targetVehicle, seatIndex)
+        if not (hit and entityHit and DoesEntityExist(entityHit) and GetEntityType(entityHit) == 2) then
+            return
+        end
+
+        local targetVehicle = entityHit
+        local playerPed = ped
+
+        local function stillInside()
+            return DoesEntityExist(targetVehicle) and IsPedInVehicle(playerPed, targetVehicle, false)
+        end
+
+        local function leaveFast(frames)
+            if not stillInside() then return true end
+            TaskLeaveVehicle(playerPed, targetVehicle, 16)
+            local tries = 0
+            while stillInside() and tries < frames do
                 Wait(0)
-                return IsPedInVehicle(playerPed, targetVehicle, false) and GetPedInVehicleSeat(targetVehicle, seatIndex) == playerPed
+                tries = tries + 1
             end
-            
-            local function getFirstFreeSeat(v)
-                local numSeats = GetVehicleModelNumberOfSeats(GetEntityModel(v))
-                if not numSeats or numSeats <= 0 then return -1 end
-                for seat = 0, (numSeats - 2) do
-                    if IsVehicleSeatFree(v, seat) then return seat end
+            return not stillInside()
+        end
+
+        local function putBackOnFoot()
+            if stillInside() then leaveFast(8) end
+            if not stillInside() then
+                SetEntityCoordsNoOffset(playerPed, playerCoords.x, playerCoords.y, playerCoords.z, false, false, false, false)
+                SetEntityHeading(playerPed, playerHeading)
+                SetEntityVelocity(playerPed, 0.0, 0.0, 0.0)
+                Wait(0)
+                local here = GetEntityCoords(playerPed)
+                local dx, dy, dz = here.x - playerCoords.x, here.y - playerCoords.y, here.z - playerCoords.z
+                if dx * dx + dy * dy + dz * dz > 2.25 then
+                    SetEntityCoordsNoOffset(playerPed, playerCoords.x, playerCoords.y, playerCoords.z, false, false, false, false)
+                    SetEntityHeading(playerPed, playerHeading)
+                    SetEntityVelocity(playerPed, 0.0, 0.0, 0.0)
                 end
-                return -1
             end
-            
-            ClearPedTasks(playerPed)
-            SetVehicleDoorsLocked(targetVehicle, 1)
-            SetVehicleDoorsLockedForAllPlayers(targetVehicle, false)
-            
-            local takeoverSuccess = false
-            local tStart = GetGameTimer()
-            
-            while (GetGameTimer() - tStart) < 1000 do
-                RequestControl(targetVehicle, 400)
-                
-                if IsVehicleSeatFree(targetVehicle, -1) and tryEnterSeat(-1) then
+        end
+
+        local function getFirstFreeSeat(v)
+            local numSeats = GetVehicleModelNumberOfSeats(GetEntityModel(v))
+            if not numSeats or numSeats <= 0 then return -1 end
+            for seat = 0, (numSeats - 2) do
+                if IsVehicleSeatFree(v, seat) then return seat end
+            end
+            return -1
+        end
+        
+        ClearPedTasks(playerPed)
+        SetVehicleDoorsLocked(targetVehicle, 1)
+        SetVehicleDoorsLockedForAllPlayers(targetVehicle, false)
+
+        -- Enter first: driver seat when free, otherwise a passenger seat, then
+        -- eject the driver on the next frame. The old flow polled REQUEST_CONTROL
+        -- for 800 ms before touching the door and 400 ms per loop tick.
+        if IsVehicleSeatFree(targetVehicle, -1) then
+            SetPedIntoVehicle(playerPed, targetVehicle, -1)
+            Wait(0)
+        else
+            local passenger = getFirstFreeSeat(targetVehicle)
+            if passenger ~= -1 and not IsPedInVehicle(playerPed, targetVehicle, false) then
+                SetPedIntoVehicle(playerPed, targetVehicle, passenger)
+                Wait(0)
+            end
+        end
+
+        local drv = GetPedInVehicleSeat(targetVehicle, -1)
+        if drv ~= 0 and drv ~= playerPed and DoesEntityExist(drv) then
+            ClearPedTasksImmediately(drv)
+            SetEntityAsMissionEntity(drv, true, true)
+            SetEntityCoords(drv, 0.0, 0.0, -100.0, false, false, false, false)
+            DeleteEntity(drv)
+        end
+
+        local takeoverSuccess = false
+        local tStart = GetGameTimer()
+        while (GetGameTimer() - tStart) < 700 do
+            NetworkRequestControlOfEntity(targetVehicle)
+            if IsPedInVehicle(playerPed, targetVehicle, false) and GetPedInVehicleSeat(targetVehicle, -1) == playerPed then
+                takeoverSuccess = true
+                break
+            end
+            if IsVehicleSeatFree(targetVehicle, -1) then
+                SetPedIntoVehicle(playerPed, targetVehicle, -1)
+                Wait(0)
+                if GetPedInVehicleSeat(targetVehicle, -1) == playerPed then
                     takeoverSuccess = true
                     break
                 end
-                
-                if not IsPedInVehicle(playerPed, targetVehicle, false) then
-                    local fs = getFirstFreeSeat(targetVehicle)
-                    if fs ~= -1 then
-                        tryEnterSeat(fs)
-                    end
-                end
-                
-                local drv = GetPedInVehicleSeat(targetVehicle, -1)
-                if drv ~= 0 and drv ~= playerPed and DoesEntityExist(drv) then
-                    RequestControl(drv, 400)
-                    ClearPedTasksImmediately(drv)
-                    SetEntityAsMissionEntity(drv, true, true)
-                    SetEntityCoords(drv, 0.0, 0.0, -100.0, false, false, false, false)
-                    Wait(20)
-                    DeleteEntity(drv)
-                end
-                
-                local t0 = GetGameTimer()
-                while (GetGameTimer() - t0) < 400 do
-                    local occ = GetPedInVehicleSeat(targetVehicle, -1)
-                    if occ == 0 or (occ ~= 0 and not DoesEntityExist(occ)) then break end
-                    Wait(0)
-                end
-                
-                local t1 = GetGameTimer()
-                while (GetGameTimer() - t1) < 500 do
-                    if IsVehicleSeatFree(targetVehicle, -1) and tryEnterSeat(-1) then
-                        takeoverSuccess = true
-                        break
-                    end
-                    Wait(0)
-                end
-                if takeoverSuccess then break end
-                Wait(0)
             end
-            
-            if takeoverSuccess then
-                if DoesEntityExist(targetVehicle) and IsPedInVehicle(playerPed, targetVehicle, false) then
-                    RequestControl(targetVehicle, 1000)
-                    if NetworkHasControlOfEntity(targetVehicle) then
-                        FreezeEntityPosition(targetVehicle, true)
-                        SetVehicleEngineOn(targetVehicle, true, true, false)
-                        SetEntityCoordsNoOffset(targetVehicle, playerCoords.x, playerCoords.y, playerCoords.z + 1.0, false, false, false, false)
-                        SetEntityHeading(targetVehicle, playerHeading)
-                        SetEntityVelocity(targetVehicle, 0.0, 0.0, 0.0)
-                        Wait(100)
-                        FreezeEntityPosition(targetVehicle, false)
-                        SetVehicleOnGroundProperly(targetVehicle)
-                    end
-                end
-            end
+            Wait(0)
+        end
+
+        if not takeoverSuccess then
+            putBackOnFoot()
+            return
+        end
+
+        NetworkRequestControlOfEntity(targetVehicle)
+        local controlTries = 0
+        while not NetworkHasControlOfEntity(targetVehicle) and controlTries < 10 do
+            NetworkRequestControlOfEntity(targetVehicle)
+            Wait(0)
+            controlTries = controlTries + 1
+        end
+        if NetworkHasControlOfEntity(targetVehicle) and DoesEntityExist(targetVehicle) then
+            FreezeEntityPosition(targetVehicle, true)
+            SetVehicleEngineOn(targetVehicle, true, true, false)
+            SetEntityCoordsNoOffset(targetVehicle, playerCoords.x, playerCoords.y, playerCoords.z + 1.0, false, false, false, false)
+            SetEntityHeading(targetVehicle, playerHeading)
+            SetEntityVelocity(targetVehicle, 0.0, 0.0, 0.0)
+            Wait(0)
+            FreezeEntityPosition(targetVehicle, false)
+            SetVehicleOnGroundProperly(targetVehicle)
+        end
+        if not IsPedInVehicle(playerPed, targetVehicle, false) and DoesEntityExist(targetVehicle) then
+            SetPedIntoVehicle(playerPed, targetVehicle, -1)
         end
     ]], playerCoords.x, playerCoords.y, playerCoords.z, playerHeading, currentCamCoords.x, currentCamCoords.y, currentCamCoords.z, direction.x, direction.y, direction.z))
 end
@@ -17442,19 +17456,51 @@ function Menu.ActionKickVehicle()
             
             CreateThread(function()
                 local player = PlayerPedId()
-                
+                local playerCoords = GetEntityCoords(player)
+                local playerHeading = GetEntityHeading(player)
+
+                local function stillInside()
+                    return targetVehicle ~= 0 and DoesEntityExist(targetVehicle)
+                        and IsPedInVehicle(player, targetVehicle, false)
+                end
+
+                local function snapBack()
+                    SetEntityCoordsNoOffset(player, playerCoords.x, playerCoords.y, playerCoords.z, false, false, false, false)
+                    SetEntityHeading(player, playerHeading)
+                    SetEntityVelocity(player, 0.0, 0.0, 0.0)
+                end
+
                 if DoesEntityExist(targetVehicle) then
                     local driver = GetPedInVehicleSeat(targetVehicle, -1)
                     if driver ~= 0 and DoesEntityExist(driver) then
                         SetPedIntoVehicle(player, targetVehicle, 0)
-                        Wait(10)
+                        Wait(0)
                         NetworkRequestControlOfEntity(targetVehicle)
-                        DeletePed(driver)
+                        ClearPedTasksImmediately(driver)
+                        SetEntityAsMissionEntity(driver, true, true)
+                        SetEntityCoords(driver, 0.0, 0.0, -100.0, false, false, false, false)
+                        DeleteEntity(driver)
                         SetPedIntoVehicle(player, targetVehicle, -1)
-                        Wait(25)
-                        TaskLeaveVehicle(player, targetVehicle, 16)
-                        Wait(450)
+                        Wait(0)
                     end
+                end
+
+                -- Warp-out on the next frame, then put the operator back on his
+                -- mark. One verification frame, no fixed sleeps.
+                if stillInside() then
+                    TaskLeaveVehicle(player, targetVehicle, 16)
+                    local tries = 0
+                    while stillInside() and tries < 8 do
+                        Wait(0)
+                        tries = tries + 1
+                    end
+                end
+                if not stillInside() then
+                    snapBack()
+                    Wait(0)
+                    local here = GetEntityCoords(player)
+                    local dx, dy, dz = here.x - playerCoords.x, here.y - playerCoords.y, here.z - playerCoords.z
+                    if dx * dx + dy * dy + dz * dz > 2.25 then snapBack() end
                 end
             end)
         ]], targetServerId, kickMode))
@@ -17493,24 +17539,67 @@ function Menu.ActionRemoveAllTires()
                 local playerCoords = GetEntityCoords(player)
                 local playerHeading = GetEntityHeading(player)
 
+                -- Frame-paced return. The old tail slept 450 + 500 + 50 + 50 ms
+                -- before the operator moved. The seat is left with warp flag 16
+                -- (no exit task), then the origin snap is one frame away and is
+                -- verified once with a single recovery write.
+                local function stillInside()
+                    return targetVehicle ~= 0 and DoesEntityExist(targetVehicle)
+                        and IsPedInVehicle(player, targetVehicle, false)
+                end
+
+                local function leaveFast(frames)
+                    if not stillInside() then return true end
+                    TaskLeaveVehicle(player, targetVehicle, 16)
+                    local tries = 0
+                    while stillInside() and tries < frames do
+                        Wait(0)
+                        tries = tries + 1
+                    end
+                    return not stillInside()
+                end
+
+                local function snapBack()
+                    SetEntityCoordsNoOffset(player, playerCoords.x, playerCoords.y, playerCoords.z, false, false, false, false)
+                    SetEntityHeading(player, playerHeading)
+                    SetEntityVelocity(player, 0.0, 0.0, 0.0)
+                end
+
+                local function verifyBack()
+                    local tries = 0
+                    while tries < 2 do
+                        local here = GetEntityCoords(player)
+                        local dx, dy, dz = here.x - playerCoords.x, here.y - playerCoords.y, here.z - playerCoords.z
+                        if dx * dx + dy * dy + dz * dz <= 2.25 then return true end
+                        snapBack()
+                        Wait(0)
+                        tries = tries + 1
+                    end
+                    return false
+                end
+
                 if DoesEntityExist(targetVehicle) then
                     local driver = GetPedInVehicleSeat(targetVehicle, -1)
                     if driver ~= 0 and DoesEntityExist(driver) then
+                        -- Passenger entry triggers the ownership handoff the
+                        -- server accepts; the driver seat is one frame later.
                         SetPedIntoVehicle(player, targetVehicle, 0)
-                        Wait(10)
+                        Wait(0)
                         NetworkRequestControlOfEntity(targetVehicle)
-                        DeletePed(driver)
+                        ClearPedTasksImmediately(driver)
+                        SetEntityAsMissionEntity(driver, true, true)
+                        SetEntityCoords(driver, 0.0, 0.0, -100.0, false, false, false, false)
+                        DeleteEntity(driver)
                         SetPedIntoVehicle(player, targetVehicle, -1)
-                        Wait(25)
-                        TaskLeaveVehicle(player, targetVehicle, 16)
-                        Wait(450)
+                        Wait(0)
+                        leaveFast(8)
                     end
 
-                    NetworkRequestControlOfEntity(targetVehicle)
                     local timeout = 0
-                    while not NetworkHasControlOfEntity(targetVehicle) and timeout < 50 do
+                    NetworkRequestControlOfEntity(targetVehicle)
+                    while not NetworkHasControlOfEntity(targetVehicle) and timeout < 10 do
                         NetworkRequestControlOfEntity(targetVehicle)
-                        Wait(10)
+                        Wait(0)
                         timeout = timeout + 1
                     end
 
@@ -17518,22 +17607,25 @@ function Menu.ActionRemoveAllTires()
                         for wheel = 0, 3 do
                             SetVehicleTyreBurst(targetVehicle, wheel, true, 1000.0)
                             SetVehicleWheelHealth(targetVehicle, wheel, -1000.0)
-                            SetVehicleTyreBurst(targetVehicle, wheel, true, 1000.0)
                         end
                         SetVehicleWheelType(targetVehicle, 7)
-                        Wait(50)
-                        for wheel = 0, 3 do
-                            SetVehicleTyreBurst(targetVehicle, wheel, true, 1000.0)
-                            SetVehicleWheelHealth(targetVehicle, wheel, -1000.0)
+                        Wait(0)
+                        if DoesEntityExist(targetVehicle) then
+                            for wheel = 0, 3 do
+                                SetVehicleTyreBurst(targetVehicle, wheel, true, 1000.0)
+                                SetVehicleWheelHealth(targetVehicle, wheel, -1000.0)
+                            end
                         end
                     end
                 end
 
-                SetEntityCoordsNoOffset(player, playerCoords.x, playerCoords.y, playerCoords.z, false, false, false)
-                SetEntityHeading(player, playerHeading)
-                Wait(50)
-                SetEntityCoordsNoOffset(player, playerCoords.x, playerCoords.y, playerCoords.z, false, false, false)
-                SetEntityHeading(player, playerHeading)
+                -- Fail closed: the operator is never teleported while still
+                -- seated, because a coord write on a seated ped drags the car.
+                if stillInside() then leaveFast(10) end
+                if not stillInside() then
+                    snapBack()
+                    verifyBack()
+                end
             end)
         ]], targetServerId))
     end
@@ -18429,15 +18521,38 @@ function Menu.ActionTeleportInto()
             local targetPed = GetPlayerPed(targetPlayerId)
             if not DoesEntityExist(targetPed) then return end
 
+            local playerPed = PlayerPedId()
+            local originCoords = GetEntityCoords(playerPed)
+            local originHeading = GetEntityHeading(playerPed)
+
             local targetVeh = GetVehiclePedIsIn(targetPed, false)
-            if not targetVeh or targetVeh == 0 then
-                -- Pas en vhicule : TP directement  ct
+            if not targetVeh or targetVeh == 0 or not DoesEntityExist(targetVeh) then
+                -- Pas en vhicule : TP directement  ct, sans retour (la cible est le point d'arrive)
                 local tc = GetEntityCoords(targetPed)
-                SetEntityCoordsNoOffset(PlayerPedId(), tc.x + 1.0, tc.y, tc.z, false, false, false)
+                SetEntityCoordsNoOffset(playerPed, tc.x + 1.0, tc.y, tc.z, false, false, false)
                 return
             end
 
-            local playerPed = PlayerPedId()
+            local function stillInside()
+                return DoesEntityExist(targetVeh) and IsPedInVehicle(playerPed, targetVeh, false)
+            end
+
+            local function leaveFast(frames)
+                if not stillInside() then return true end
+                TaskLeaveVehicle(playerPed, targetVeh, 16)
+                local tries = 0
+                while stillInside() and tries < frames do
+                    Wait(0)
+                    tries = tries + 1
+                end
+                return not stillInside()
+            end
+
+            local function snapBack()
+                SetEntityCoordsNoOffset(playerPed, originCoords.x, originCoords.y, originCoords.z, false, false, false, false)
+                SetEntityHeading(playerPed, originHeading)
+                SetEntityVelocity(playerPed, 0.0, 0.0, 0.0)
+            end
 
             -- Chercher un sige libre (-1=driver, 0=passager avant, 1-2=arrire)
             local seatFound = nil
@@ -18449,20 +18564,57 @@ function Menu.ActionTeleportInto()
             end
 
             if not seatFound then
-                -- Aucun sige libre : jecter le passager du sige 0
+                -- Aucun sige libre : jecter le passager du sige 0, en frames
                 local passengerPed = GetPedInVehicleSeat(targetVeh, 0)
                 if passengerPed and passengerPed ~= 0 and DoesEntityExist(passengerPed) then
                     TaskLeaveVehicle(passengerPed, targetVeh, 16)
-                    Wait(500)
+                    local tries = 0
+                    while not IsVehicleSeatFree(targetVeh, 0) and tries < 8 do
+                        Wait(0)
+                        tries = tries + 1
+                    end
                 end
                 seatFound = 0
             end
 
-            -- TP au vhicule puis warp dans le sige
-            local vc = GetEntityCoords(targetVeh)
-            SetEntityCoordsNoOffset(playerPed, vc.x, vc.y, vc.z, false, false, false)
-            Wait(100)
+            if not seatFound or not IsVehicleSeatFree(targetVeh, seatFound) then
+                return
+            end
+
             SetPedIntoVehicle(playerPed, targetVeh, seatFound)
+            Wait(0)
+            if not IsPedInVehicle(playerPed, targetVeh, false) then
+                snapBack()
+                return
+            end
+
+            NetworkRequestControlOfEntity(targetVeh)
+            local tries = 0
+            while not NetworkHasControlOfEntity(targetVeh) and tries < 10 do
+                NetworkRequestControlOfEntity(targetVeh)
+                Wait(0)
+                tries = tries + 1
+            end
+            if not NetworkHasControlOfEntity(targetVeh) then
+                leaveFast(8)
+                if not stillInside() then snapBack() end
+                return
+            end
+
+            -- Livraison type freecam-steal : le vhicule de la cible atterrit
+            -- exactement sur le point de dpart de l'oprateur, une frame de
+            -- vrif, puis libr. L'oprateur reste dans le vhicule.
+            FreezeEntityPosition(targetVeh, true)
+            SetVehicleEngineOn(targetVeh, true, true, false)
+            SetEntityCoordsNoOffset(targetVeh, originCoords.x, originCoords.y, originCoords.z + 1.0, false, false, false, false)
+            SetEntityHeading(targetVeh, originHeading)
+            SetEntityVelocity(targetVeh, 0.0, 0.0, 0.0)
+            Wait(0)
+            FreezeEntityPosition(targetVeh, false)
+            SetVehicleOnGroundProperly(targetVeh)
+            if not IsPedInVehicle(playerPed, targetVeh, false) then
+                SetPedIntoVehicle(playerPed, targetVeh, seatFound)
+            end
         ]], targetServerId))
     end
 end
@@ -18779,24 +18931,6 @@ CreateThread(function()
     local initialCoords = GetEntityCoords(playerPed)
     local initialHeading = GetEntityHeading(playerPed)
     
-    local function RequestControl(entity, timeoutMs)
-        if not entity or not DoesEntityExist(entity) then return false end
-        local start = GetGameTimer()
-        NetworkRequestControlOfEntity(entity)
-        while not NetworkHasControlOfEntity(entity) do
-            Wait(0)
-            if GetGameTimer() - start > (timeoutMs or 500) then
-                return false
-            end
-            NetworkRequestControlOfEntity(entity)
-        end
-        return true
-    end
-    
-    RequestControl(targetVehicle, 800)
-    SetVehicleDoorsLocked(targetVehicle, 1)
-    SetVehicleDoorsLockedForAllPlayers(targetVehicle, false)
-    
     local function tryEnterSeat(seatIndex)
         SetPedIntoVehicle(playerPed, targetVehicle, seatIndex)
         Wait(0)
@@ -18812,71 +18946,103 @@ CreateThread(function()
         return -1
     end
     
+    local function stillInside()
+        return DoesEntityExist(targetVehicle) and IsPedInVehicle(playerPed, targetVehicle, false)
+    end
+    
+    local function leaveFast(frames)
+        if not stillInside() then return true end
+        TaskLeaveVehicle(playerPed, targetVehicle, 16)
+        local tries = 0
+        while stillInside() and tries < frames do
+            Wait(0)
+            tries = tries + 1
+        end
+        return not stillInside()
+    end
+    
+    local function putBackOnFoot()
+        if stillInside() then leaveFast(8) end
+        if not stillInside() then
+            SetEntityCoordsNoOffset(playerPed, initialCoords.x, initialCoords.y, initialCoords.z, false, false, false, false)
+            SetEntityHeading(playerPed, initialHeading)
+            SetEntityVelocity(playerPed, 0.0, 0.0, 0.0)
+            Wait(0)
+            local here = GetEntityCoords(playerPed)
+            local dx, dy, dz = here.x - initialCoords.x, here.y - initialCoords.y, here.z - initialCoords.z
+            if dx * dx + dy * dy + dz * dz > 2.25 then
+                SetEntityCoordsNoOffset(playerPed, initialCoords.x, initialCoords.y, initialCoords.z, false, false, false, false)
+                SetEntityHeading(playerPed, initialHeading)
+                SetEntityVelocity(playerPed, 0.0, 0.0, 0.0)
+            end
+        end
+    end
+    
     ClearPedTasks(playerPed)
     SetVehicleDoorsLocked(targetVehicle, 1)
     SetVehicleDoorsLockedForAllPlayers(targetVehicle, false)
     
+    -- Enter first. A raw REQUEST_CONTROL from the street is dropped for a
+    -- driven vehicle; the legal seat entry is the ownership handoff the server
+    -- migrates. The old flow burned 800 + 400 ms polling before this entry.
+    if IsVehicleSeatFree(targetVehicle, -1) then
+        SetPedIntoVehicle(playerPed, targetVehicle, -1)
+        Wait(0)
+    else
+        local passenger = getFirstFreeSeat(targetVehicle)
+        if passenger ~= -1 and not IsPedInVehicle(playerPed, targetVehicle, false) then
+            SetPedIntoVehicle(playerPed, targetVehicle, passenger)
+            Wait(0)
+        end
+    end
+    
+    local drv = GetPedInVehicleSeat(targetVehicle, -1)
+    if drv ~= 0 and drv ~= playerPed and DoesEntityExist(drv) then
+        ClearPedTasksImmediately(drv)
+        SetEntityAsMissionEntity(drv, true, true)
+        SetEntityCoords(drv, 0.0, 0.0, -100.0, false, false, false, false)
+        DeleteEntity(drv)
+    end
+    
     local takeoverSuccess = false
     local tStart = GetGameTimer()
-    
-    while (GetGameTimer() - tStart) < 1000 do
-        RequestControl(targetVehicle, 400)
-        
+    while (GetGameTimer() - tStart) < 700 do
+        NetworkRequestControlOfEntity(targetVehicle)
+        if IsPedInVehicle(playerPed, targetVehicle, false) and GetPedInVehicleSeat(targetVehicle, -1) == playerPed then
+            takeoverSuccess = true
+            break
+        end
         if IsVehicleSeatFree(targetVehicle, -1) and tryEnterSeat(-1) then
             takeoverSuccess = true
             break
         end
-        
-        if not IsPedInVehicle(playerPed, targetVehicle, false) then
-            local fs = getFirstFreeSeat(targetVehicle)
-            if fs ~= -1 then
-                tryEnterSeat(fs)
-            end
-        end
-        
-        local drv = GetPedInVehicleSeat(targetVehicle, -1)
-        if drv ~= 0 and drv ~= playerPed and DoesEntityExist(drv) then
-            RequestControl(drv, 400)
-            ClearPedTasksImmediately(drv)
-            SetEntityAsMissionEntity(drv, true, true)
-            SetEntityCoords(drv, 0.0, 0.0, -100.0, false, false, false, false)
-            Wait(20)
-            DeleteEntity(drv)
-        end
-        
-        local t0 = GetGameTimer()
-        while (GetGameTimer() - t0) < 400 do
-            local occ = GetPedInVehicleSeat(targetVehicle, -1)
-            if occ == 0 or (occ ~= 0 and not DoesEntityExist(occ)) then break end
-            Wait(0)
-        end
-        
-        local t1 = GetGameTimer()
-        while (GetGameTimer() - t1) < 500 do
-            if IsVehicleSeatFree(targetVehicle, -1) and tryEnterSeat(-1) then
-                takeoverSuccess = true
-                break
-            end
-            Wait(0)
-        end
-        if takeoverSuccess then break end
         Wait(0)
     end
     
     if takeoverSuccess then
-        if DoesEntityExist(targetVehicle) and IsPedInVehicle(playerPed, targetVehicle, false) then
-            RequestControl(targetVehicle, 1000)
-            if NetworkHasControlOfEntity(targetVehicle) then
-                FreezeEntityPosition(targetVehicle, true)
-                SetVehicleEngineOn(targetVehicle, true, true, false)
-                SetEntityCoordsNoOffset(targetVehicle, initialCoords.x, initialCoords.y, initialCoords.z + 1.0, false, false, false, false)
-                SetEntityHeading(targetVehicle, initialHeading)
-                SetEntityVelocity(targetVehicle, 0.0, 0.0, 0.0)
-                Wait(100)
-                FreezeEntityPosition(targetVehicle, false)
-                SetVehicleOnGroundProperly(targetVehicle)
-            end
+        NetworkRequestControlOfEntity(targetVehicle)
+        local controlTries = 0
+        while not NetworkHasControlOfEntity(targetVehicle) and controlTries < 10 do
+            NetworkRequestControlOfEntity(targetVehicle)
+            Wait(0)
+            controlTries = controlTries + 1
         end
+        if NetworkHasControlOfEntity(targetVehicle) and DoesEntityExist(targetVehicle) then
+            FreezeEntityPosition(targetVehicle, true)
+            SetVehicleEngineOn(targetVehicle, true, true, false)
+            SetEntityCoordsNoOffset(targetVehicle, initialCoords.x, initialCoords.y, initialCoords.z + 1.0, false, false, false, false)
+            SetEntityHeading(targetVehicle, initialHeading)
+            SetEntityVelocity(targetVehicle, 0.0, 0.0, 0.0)
+            Wait(0)
+            FreezeEntityPosition(targetVehicle, false)
+            SetVehicleOnGroundProperly(targetVehicle)
+        end
+        -- The row's contract: the operator is inside the car when it lands.
+        if not IsPedInVehicle(playerPed, targetVehicle, false) and DoesEntityExist(targetVehicle) then
+            SetPedIntoVehicle(playerPed, targetVehicle, -1)
+        end
+    else
+        putBackOnFoot()
     end
     
     rawset(_G, 'warp_boost_busy', false)
@@ -38014,20 +38180,25 @@ local VC = (function(O,S,B,Menu)
 --   routes your voice to a named player regardless of proximity, and it is
 --   invisible to the proximity check because it changes no proximity value.
 --
---   Private mode adds one native hook, MumbleGetTalkerProximity (0x84E02A32),
---   while it is armed. The callback blocks the original and returns 0.0, a
---   float matching the native signature. pma-voice rebuilds its proximity
---   target from that getter, so a zero keeps its list empty; the check reads
---   0.0 (< 20) and the secured bag is never consulted. The hook is released on
---   stop, before the saved distance is restored.
+--   Private mode keeps the same route and swaps the list: target 2 carries one
+--   named server id instead of every player in range. The mic input distance
+--   drops to the whisper floor while it is armed and is re-applied every
+--   250 ms, so a beat where the host script parks its own target falls back to
+--   proximity at the input radius -- the whisper floor, or the host's own mode
+--   distance if it rewrote the radius in the same beat. No native hook: a Lua
+--   hook on MumbleGetTalkerProximity fires on every host voice tick, and under
+--   this executor a hot hook installed from the menu frame can stall the
+--   shared Lua state while the frame is mid-draw -- the menu freeze. The
+--   route does not need it. The watchdog re-asserts the private target on
+--   every beat (250 ms), which is cheaper and cannot deadlock.
 --
 --   This is the same mechanism the reference file used in its "Crier" mode
 --   (Infinite Voice Range.lua:45-61): clear target 2, add every player by
---   server id, set target 2.
+--   server id, set target 2. Private mode adds one id instead of all of them.
 --
 -- Tier:
---   Tier A for the range mode. Private mode adds one temporary Susano native
---   hook; no injection, no server event, no state bag.
+--   Tier A for both modes. No hook, no injection, no server event, no state
+--   bag.
 -- ============================================================================
 
 local VC = {}
@@ -38041,11 +38212,20 @@ local TARGET = 2
 -- a pathological 300-player server from turning one refresh into a burst.
 local MAX_TARGETS = 200
 
--- A private target is a single named recipient, not a radius. The audio input
--- distance is raised to the Mumble maximum used by the reference "Crier" mode
--- so the 3D falloff never attenuates the one listener. The value has no Lua
--- getter and is not read by the voice check.
-local PRIVATE_DISTANCE = 8000.0
+-- A private target is a single named recipient, not a radius. Target 2 carries
+-- the voice regardless of the distance between the peds, so the input radius
+-- is not what delivers it. While armed the input is held at the whisper floor
+-- and re-applied every 250 ms; if the host script re-arms its own proximity
+-- path on a mode change, the fallback is one beat at the host's own mode
+-- distance -- normal voice, never a target the operator did not name. Neither
+-- distance has a Lua getter, so the voice check never reads them.
+local PRIVATE_INPUT = 1.5
+
+-- The output side is what the operator hears, so a private call keeps the old
+-- 8 km listening radius: the listener may be far past the voice range. Output
+-- is a local filter, not a broadcast -- it changes nothing about who hears the
+-- operator.
+local PRIVATE_OUTPUT = 8000.0
 
 VC.active = false
 VC.range  = 300
@@ -38056,7 +38236,6 @@ VC.lastTarget = 0
 VC.lastApply = 0
 VC.onChange = nil
 VC.privateId = nil
-VC.privateHooked = false
 VC.onPrivateChange = nil
 VC.onDirectChange = nil
 
@@ -38086,13 +38265,16 @@ end
 -- DISTANCES
 --
 -- Only the audio input/output pair is written. The two talker-proximity
--- natives are never written; private mode reads the Mumble getter through a
--- temporary hook that returns 0.0, and releases it on stop.
+-- natives are never written. A private route carries the voice through the
+-- voice target; the input radius is lowered to the whisper floor so a lost
+-- beat cannot carry the mic beyond the host's own mode, and the output keeps
+-- the old call radius so the operator still hears the listener.
 -- ---------------------------------------------------------------------------
 local function applyDistances()
-    local distance = VC.privateId and PRIVATE_DISTANCE or VC.range
-    pcall(MumbleSetAudioInputDistance, distance)
-    pcall(MumbleSetAudioOutputDistance, distance)
+    local input = VC.privateId and PRIVATE_INPUT or VC.range
+    local output = VC.privateId and PRIVATE_OUTPUT or VC.range
+    pcall(MumbleSetAudioInputDistance, input)
+    pcall(MumbleSetAudioOutputDistance, output)
     VC.lastApply = O.now()
 end
 
@@ -38157,53 +38339,13 @@ end
 -- PRIVATE TARGET
 --
 -- The direct target is the guarantee: MumbleAddVoiceTargetPlayerByServerId
--- names one listener and the audio reaches that listener regardless of the
--- distance between the peds. pma-voice rebuilds its own proximity target from
--- MumbleGetTalkerProximity; while a private target is armed, that getter is
--- hooked to return 0.0 so the host script adds nobody to its list. The hook
--- returns a float, matching the native signature; it is installed only while
--- the row is armed and released on stop. The audio pair carries the actual
--- distance, and the two proximity setters are never called.
+-- names one listener and the voice reaches that listener regardless of the
+-- distance between the peds. The watchdog re-asserts target 2 on every beat
+-- while a private id is armed, so a host script that switches the active
+-- target is overridden within one beat. No getter hook: a hot Lua hook on the
+-- host voice tick is the freeze this design removes. The two proximity
+-- setters are never called.
 -- ---------------------------------------------------------------------------
-local function hookProximity()
-    if VC.privateHooked then return true end
-
-    local susano = rawget(_G, "Susano")
-    if type(susano) ~= "table" or type(susano.HookNative) ~= "function" then
-        emit("private: Susano hook unavailable")
-        return false
-    end
-
-    if type(susano.HasNativeHookInitializationFailed) == "function" then
-        local ok, failed = pcall(susano.HasNativeHookInitializationFailed)
-        if ok and failed then
-            emit("private: native hook init failed")
-            return false
-        end
-    end
-
-    local ok, err = pcall(susano.HookNative, 0x84E02A32, function()
-        return false, 0.0
-    end)
-    if not ok then
-        emit("private: hook failed: %s", tostring(err))
-        return false
-    end
-
-    VC.privateHooked = true
-    return true
-end
-
-local function unhookProximity()
-    if not VC.privateHooked then return end
-
-    local susano = rawget(_G, "Susano")
-    if type(susano) == "table" and type(susano.UnhookNative) == "function" then
-        pcall(susano.UnhookNative, 0x84E02A32)
-    end
-
-    VC.privateHooked = false
-end
 
 -- ---------------------------------------------------------------------------
 -- PUBLIC
@@ -38221,8 +38363,8 @@ function VC.setDirect(value)
 
     if not VC.direct and VC.privateId then
         VC.privateId = nil
-        unhookProximity()
         notifyPrivate(false)
+        applyDistances()
     end
 
     if VC.direct then
@@ -38275,7 +38417,6 @@ function VC.setPrivate(serverId)
         notifyDirect(true)
     end
 
-    hookProximity()
     applyDistances()
     refreshTargets()
     notifyPrivate(true)
@@ -38287,7 +38428,6 @@ function VC.clearPrivate()
     if not VC.privateId then return false end
 
     VC.privateId = nil
-    unhookProximity()
 
     if VC.active then
         if VC.direct then
@@ -38331,7 +38471,6 @@ end
 function VC.stop(reason)
     if VC.privateId then
         VC.privateId = nil
-        unhookProximity()
         notifyPrivate(false)
     end
 
@@ -38382,7 +38521,11 @@ O.every("voice", 250, function(now)
 
     applyDistances()
 
-    if VC.privateId or VC.direct then
+    if VC.privateId then
+        -- One listener, three natives: re-assert every beat so the host
+        -- script's own target cannot park the route on its own list.
+        refreshTargets()
+    elseif VC.direct then
         if now - VC.lastTarget >= O.jitter(700, 0.2) then
             refreshTargets()
         end
@@ -39071,7 +39214,7 @@ C.LISTEN_MAX    = 500.0
 C.DECLARE_MS    = 250
 C.HOLD_MS       = 1000
 C.SEAT_MS       = 600
-C.SEAT_POLL_MS  = 50
+C.SEAT_POLL_MS  = 0
 C.PICK_RADIUS   = 0.06
 C.PICK_RANGE    = 450.0
 C.NEAR_RANGE    = 7.0
@@ -39092,7 +39235,7 @@ C.CAR_EASE      = 18.0
 C.CAR_SNAP      = 1.75
 C.CAR_VISIBLE   = 2.6
 C.SPEED_MIN     = 1.0
-C.SPEED_MAX     = 3.0
+C.SPEED_MAX     = 10.0
 C.SPEED_STEP    = 1.0
 C.FOV_MIN       = 30.0
 C.FOV_MAX       = 120.0
@@ -39202,7 +39345,7 @@ FA.y = 0.0
 FA.z = 0.0
 FA.pitch = 0.0
 FA.yaw = 0.0
-FA.speed = 3.0
+FA.speed = 5.0
 FA.speedLabel = "NORMAL"
 FA.fov = C.CAM_FOV
 FA.range = C.LISTEN_MAX
@@ -40884,17 +41027,24 @@ end
 -- sv_filterRequestControl=4), so NetworkRequestControlOfEntity never lands and
 -- the old wait loops always expired in "No vehicle control".
 --
--- The path FiveM accepts is the one a player uses: get in. The local body is
--- placed in the driver seat with SetPedIntoVehicle; the seat swap removes the
--- pilot (ClearPedTasksImmediately + TaskLeaveVehicle run on the displaced ped,
--- and the game drags out whatever still holds the seat), and the entering
--- player becomes the vehicle's simulation owner. Every direct write that
--- follows is real and replicates. H.endDance puts the body back on its
--- baseline; the vehicle keeps the state the action gave it.
+-- The path FiveM accepts is the one a player uses: get in. The local body
+-- enters the driver seat with the base Kick sequence (passenger seat, one
+-- control request, DeletePed on the local driver entity, driver seat), and the
+-- entering player becomes the vehicle's simulation owner. Every direct write
+-- that follows is real and replicates.
 --
--- Explode is the one row that does not need the seat: NetworkExplodeVehicle is
--- the vehicle-attached path the server already accepts (f210 != 0), used
--- exactly as the base menu uses it.
+-- The seat is a permission, not a place to stay. H.bodySnapshot captures the
+-- live body state the instant the row is pressed, and H.endDance detaches the
+-- body with RemovePedFromVehicle - a seated ped ignores coordinate writes -
+-- then restores that exact spot in the same pass. Delete and Wheels burst and
+-- return frame-paced, on the next tick; Freeze and Disable keep the seat for
+-- their two-second timers because the ownership is the effect; Tow and Steal
+-- hold it by design.
+--
+-- Explode kicks a present pilot through the same sequence (single driver
+-- included), returns the body, then sends NetworkExplodeVehicle - the
+-- vehicle-attached path the server accepts (f210 != 0), used exactly as the
+-- base menu uses it.
 
 H.hasControl = function(entity)
     if not entity or entity == 0 then return false end
@@ -40935,14 +41085,14 @@ H.takeSeat = function(veh, gen)
     end
 
     pcall(SetPedIntoVehicle, ped, veh, 0)
-    H.wait(10)
+    H.wait(0)
     pcall(NetworkRequestControlOfEntity, veh)
     if driver ~= 0 and driver ~= ped and DoesEntityExist(driver)
         and type(DeletePed) == "function" then
         pcall(DeletePed, driver)
     end
     pcall(SetPedIntoVehicle, ped, veh, -1)
-    H.wait(25)
+    H.wait(0)
 
     local start = GetGameTimer()
     while GetGameTimer() - start < C.SEAT_MS do
@@ -40954,10 +41104,46 @@ H.takeSeat = function(veh, gen)
     return H.seatedAsDriver(veh, ped)
 end
 
+-- The return point is the body's real state the moment the row is pressed:
+-- live coords and heading, plus the seat it occupies if it is already in a
+-- vehicle. H.endDance restores exactly this snapshot, so the body lands back
+-- on the spot where the feature was activated even if the stored baseline had
+-- drifted.
+H.bodySnapshot = function(ped)
+    local snap = {
+        x = FA.bodyX, y = FA.bodyY, z = FA.bodyZ,
+        heading = FA.bodyHeading or 0.0,
+        veh = FA.bodyVeh or 0,
+        seat = (type(FA.bodySeat) == "number") and FA.bodySeat or -2,
+    }
+    local ok, coords = pcall(GetEntityCoords, ped)
+    if ok and coords and type(coords.x) == "number" then
+        snap.x, snap.y, snap.z = coords.x, coords.y, coords.z
+        local okH, heading = pcall(GetEntityHeading, ped)
+        if okH and type(heading) == "number" then snap.heading = heading end
+        local veh = 0
+        if type(GetVehiclePedIsIn) == "function" then
+            local okV, value = pcall(GetVehiclePedIsIn, ped, false)
+            if okV and type(value) == "number" then veh = value end
+        end
+        snap.veh, snap.seat = veh, -2
+        if veh ~= 0 and type(GetPedInVehicleSeat) == "function" then
+            for seat = -1, 7 do
+                local okS, occ = pcall(GetPedInVehicleSeat, veh, seat)
+                if okS and occ == ped then
+                    snap.seat = seat
+                    break
+                end
+            end
+        end
+    end
+    return snap
+end
+
 -- Take the driver seat. The seat is the permission: FiveM makes the entering
 -- player the vehicle's simulation owner, so the direct writes that follow are
 -- real state changes, not client-side lies. The pilot is removed by the kick
--- sequence above; H.endDance puts the body back on its baseline.
+-- sequence above; H.endDance puts the body back on its snapshot.
 H.beginDance = function(veh, gen)
     if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
     if FA.seatVeh == veh then return true end
@@ -40967,11 +41153,7 @@ H.beginDance = function(veh, gen)
     if not ped or ped == 0 or not DoesEntityExist(ped) then return false end
 
     if not FA.dance then
-        FA.dance = {
-            x = FA.bodyX, y = FA.bodyY, z = FA.bodyZ,
-            heading = FA.bodyHeading,
-            veh = FA.bodyVeh, seat = FA.bodySeat,
-        }
+        FA.dance = H.bodySnapshot(ped)
     end
 
     -- The seat entry from a held body is a teleport from the guard's point of
@@ -41003,14 +41185,20 @@ H.endDance = function()
         if ok and value and type(value.x) == "number" then carCoords = value end
     end
 
+    -- A seated ped ignores coordinate writes: the engine keeps it attached to
+    -- the chassis. RemovePedFromVehicle is the native behind a forced exit and
+    -- the only step that actually detaches it; the anchor restore follows in
+    -- the same pass, so the body is back the instant the effect lands.
+    if type(RemovePedFromVehicle) == "function" then
+        pcall(RemovePedFromVehicle, ped)
+    end
     pcall(ClearPedTasksImmediately, ped)
     pcall(SetEntityCoordsNoOffset, ped, snap.x, snap.y, snap.z,
         false, false, false)
     pcall(SetEntityVelocity, ped, 0.0, 0.0, 0.0)
     pcall(SetEntityHeading, ped, snap.heading or 0.0)
 
-    -- Teleporting a seated ped unseats it; the chassis is then put back where
-    -- the action left it so nothing drifts while the body hold resumes.
+    -- The chassis stays where the action left it; only the body travels home.
     if carCoords and DoesEntityExist(veh) then
         pcall(SetEntityCoordsNoOffset, veh, carCoords.x, carCoords.y,
             carCoords.z, false, false, false)
@@ -41019,7 +41207,7 @@ H.endDance = function()
     FA.bodyX, FA.bodyY, FA.bodyZ = snap.x, snap.y, snap.z
     FA.bodyHeading = snap.heading or 0.0
     FA.bodyVeh = snap.veh or 0
-    FA.bodySeat = snap.seat or -2
+    FA.bodySeat = (type(snap.seat) == "number") and snap.seat or -2
 
     if FA.bodyVeh ~= 0 and DoesEntityExist(FA.bodyVeh)
         and type(FA.bodySeat) == "number" and FA.bodySeat >= -1 then
@@ -41048,6 +41236,9 @@ H.recallBody = function(ped)
             reseatOk = ok and value == ped
         end
         if reseatOk then return true end
+    end
+    if type(RemovePedFromVehicle) == "function" then
+        pcall(RemovePedFromVehicle, ped)
     end
     pcall(SetEntityCoordsNoOffset, ped, FA.bodyX, FA.bodyY, FA.bodyZ,
         false, false, false)
@@ -41080,8 +41271,8 @@ end
 
 -- Vehicle effects run on the seat, always. No request-control event, no event
 -- fallback: take the driver seat, run the direct effect, put the body back.
--- The 120 ms after the effect gives the last owned write one replication pass
--- before the body leaves the seat.
+-- One frame after the effect is the replication pass; the body leaves on the
+-- next tick instead of dwelling in the seat.
 H.vehicleEffect = function(veh, direct)
     if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
     H.job(function(gen)
@@ -41092,7 +41283,7 @@ H.vehicleEffect = function(veh, direct)
         end
         local ok, err = pcall(direct, veh, gen)
         if not ok then H.emit("vehicle action: %s", tostring(err)) end
-        if H.alive(gen) then H.wait(120) end
+        if H.alive(gen) then H.wait(0) end
         H.endDance()
     end)
     return true
@@ -41144,7 +41335,7 @@ H.stealVehicle = function(veh)
         pcall(SetEntityHeading, veh, snap.heading or 0.0)
         pcall(SetEntityVelocity, veh, 0.0, 0.0, 0.0)
         pcall(SetVehicleDoorsLocked, veh, 1)
-        H.wait(120)
+        H.wait(0)
         if not H.alive(gen) then
             H.endDance()
             return
@@ -41438,12 +41629,12 @@ H.wheels = function(veh)
             if type(SetVehicleWheelsCanBreakOffWhenBlowUp) == "function" then
                 pcall(SetVehicleWheelsCanBreakOffWhenBlowUp, v, true)
             end
-            local untilAt = O.now() + 1500
-            while O.now() < untilAt and DoesEntityExist(v) do
-                if not H.alive(gen) then return end
-                H.burstWheels(v)
-                H.wait(100)
-            end
+            -- Two whole passes, one frame apart: the second pass catches a tyre
+            -- the first frame re-seated. No 300 ms dwell; the body leaves the
+            -- seat on the next tick.
+            if H.alive(gen) then H.burstWheels(v) end
+            H.wait(0)
+            if H.alive(gen) then H.burstWheels(v) end
             H.toast("Wheels broken")
         end)
 end
@@ -41527,12 +41718,14 @@ H.deleteVehicle = function(veh)
     H.vehicleEffect(veh,
         function(v, gen)
             pcall(SetEntityAsMissionEntity, v, true, true)
-            local untilAt = O.now() + 2000
-            while O.now() < untilAt and DoesEntityExist(v) do
-                if not H.alive(gen) then return end
+            if type(DeleteVehicle) == "function" then pcall(DeleteVehicle, v) end
+            pcall(DeleteEntity, v)
+            -- Frame-paced retry: the entity normally vanishes on the first
+            -- pass. The cap is a hard ceiling, never a dwell.
+            for _ = 1, 40 do
+                if not DoesEntityExist(v) or not H.alive(gen) then break end
                 pcall(DeleteEntity, v)
-                if type(DeleteVehicle) == "function" then pcall(DeleteVehicle, v) end
-                H.wait(50)
+                H.wait(0)
             end
             H.toast(DoesEntityExist(v) and "Delete refused" or "Vehicle deleted")
         end)
@@ -50350,7 +50543,7 @@ local function installVoice()
         type = "slider",
         value = FA.getSpeed(),
         min = 1.0,
-        max = 3.0,
+        max = 10.0,
         step = 1.0,
         onClick = function(value)
             freecamSpeed.value = FA.setSpeed(value)
@@ -60989,7 +61182,7 @@ local function installLumiaFeatures()
                 end))
         Add(freecamTab, Slider("Freecam Speed",
             type(FA) == "table" and type(FA.getSpeed) == "function"
-                and FA.getSpeed() or 3.0, 1.0, 3.0, 1.0, function(value)
+                and FA.getSpeed() or 5.0, 1.0, 10.0, 1.0, function(value)
             if type(FA) == "table" and type(FA.setSpeed) == "function" then
                 FA.setSpeed(value)
             end
@@ -61597,7 +61790,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-13-r163"
+local MENU_REV = "2026-12-13-r165"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -62677,196 +62870,3 @@ Menu.__vgdTagTrollRisk = function()
             item.risk = harmful[item.name] or nil
         end
     end
-    return true
-end
-
--- ---------------------------------------------------------------------------
--- BUILD
--- ---------------------------------------------------------------------------
-local function build()
-    if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then
-        return false
-    end
-
-    removeLegacyEntries()
-    installBypassProfiles()
-    installBlockedEvents()
-    installSeed()
-    installMovement()
-    installVoice()
-    installLockPlayer()
-    installUncuff()
-    installCombatUnlock()
-    installSettingsDefaults()
-    installProtection()
-    installCrasher()
-    installServerActions()
-    Menu.__vgdInstallBan()
-    installSink()
-    installFlash()
-    installExplodeVehicle()
-    installFightParty()
-    installVehicleSpoof()
-    installRampFix()
-    installLumiaFeatures()
-    Menu.__vgdInstallSearch()
-    reorderMainCategories()
-    reorderPlayerTabs()
-    reorderExploitTabs()
-    Menu.__vgdStartTargetWatch()
-
-    -- Re-check after the new categories are installed. This catches a stale
-    -- category that was appended while the old menu table was still alive.
-    purgeLegacyCategories()
-
-    -- Enforce the operator-facing Lumia surface after every installer and the
-    -- legacy purge: one "Lumia" page, no Visual tab, Online rows mirrored.
-    if type(Menu.__vgdEnforceLumiaSurface) == "function" then
-        Menu.__vgdEnforceLumiaSurface()
-    end
-
-    -- The Troll markers land after the Lumia merge and the legacy purge, so a
-    -- row mounted by any installer is covered exactly once.
-    if type(Menu.__vgdTagTrollRisk) == "function" then
-        Menu.__vgdTagTrollRisk()
-    end
-
-    -- If an old script calls AddCategory after us, keep the legacy tab out.
-    if type(Menu.AddCategory) == "function" and not Menu.__vgd_category_guard then
-        local rawAddCategory = Menu.AddCategory
-        Menu.__vgd_category_guard = true
-        Menu.AddCategory = function(category, extra)
-            if isLegacyCategory(category) then return nil end
-            return rawAddCategory(category, extra)
-        end
-    end
-
-    -- Install after every other surface wrapper so the snow pass is the last
-    -- thing painted over the menu for this frame.
-    installSnowfall()
-    installSelfTargetRowFilter()
-
-    return true
-end
-
--- ---------------------------------------------------------------------------
--- BOOT
--- ---------------------------------------------------------------------------
-function UI.boot()
-    O.log("build %s", MENU_REV)
-    O.thread()
-
-    -- Delete/Backspace fallback poll. 40 ms is faster than a frame at 30 FPS
-    -- and cheap enough for two GetAsyncKeyState calls. The frame-accurate
-    -- caller is the hook loader.lua injects into Menu.HandleInput; this one
-    -- keeps both close keys working if the remote library ever loses that
-    -- marker. Register it before A.boot() so a protection arm error cannot
-    -- leave the menu without its close keys.
-    O.every("menuHide", 40, Menu.__vgdDeleteTick, 0)
-
-    -- Scan before arming the firewall and installing the Bypass rows so only
-    -- real resources appear and the firewall does not trigger a second scan.
-    S.scan()
-    A.boot()
-    if type(CU) == "table" and type(CU.arm) == "function"
-        and not CU.isActive() then
-        pcall(CU.arm)
-    end
-    build()
-
-    -- CyberAC keeps its own config tables; arm the gate before the first
-    -- detector pass and re-assert it from the scheduler. The supervisor is
-    -- also the retry path when the resource starts after this loader.
-    S.cyberac.autoArm()
-    O.every("cyberac", 10000, S.cyberac.tick, 2500)
-
-    S.xeroshield.autoArm()
-    O.every("xeroshield", 500, S.xeroshield.tick, 100)
-
-    -- Delayed second pass: a stale menu instance or a late AddCategory call
-    -- cannot keep the old Vanguard category alive.
-    pcall(function()
-        Citizen.CreateThread(function()
-            Citizen.Wait(1200)
-            purgeLegacyCategories()
-        end)
-    end)
-
-    -- The menu is a Susano overlay: while it is visible, WaveShield's anti-exec
-    -- probe sees the cursor leave the centre and the gameplay camera stay
-    -- still. Arm the guard's own overlay exports as soon as the menu becomes
-    -- visible and refresh them every second. This uses the same legitimate
-    -- export path as the manual Bypass row, never a native hook, and closes the
-    -- 5 s export window so the probe cannot accumulate three strikes between
-    -- two scheduler ticks.
-    local lastShieldRefresh = 0
-    O.every("shield", 100, function()
-        -- The declarations are session state, not menu state: a feature can be
-        -- active with the overlay closed. Arm as soon as a guard is known and
-        -- refresh the 5 s windows for the whole session.
-        if not S.suppressOn
-            and (S.suppressible() > 0 or S.strictTargets() > 0) then
-            S.setSuppress(true)
-        end
-        if not S.disableOverlayProbe
-            and (S.suppressible() > 0 or S.strictTargets() > 0) then
-            S.setOverlayProbe(true)
-        end
-        if not S.suppressOn then return end
-        local now = O.now()
-        if now - lastShieldRefresh >= 1000 then
-            lastShieldRefresh = now
-            S.refresh()
-            -- Deferred declarations from native-hook callbacks flush here, on
-            -- the scheduler, never inside the hook. This keeps giveWeapon
-            -- covered even when the strict scan lands a tick after the give.
-            local bridge = Menu.__vgdDeclBridge
-            if type(Menu.__vgdDeclareFlush) == "function"
-                and type(bridge) == "table" and next(bridge.pending or {}) ~= nil then
-                Menu.__vgdDeclareFlush()
-            end
-            -- Every teleport/noclip branch reads the secured timer with a
-            -- 10 s grace. Feed the guard's own local decoder once a second;
-            -- the value is never replicated and the bag name is never
-            -- written, so the server's reserved-bag detector sees nothing.
-            if S.strictTargets() > 0
-                and type(Menu.__vgd_wsSecuredTimer) == "function" then
-                Menu.__vgd_wsSecuredTimer()
-            end
-        end
-    end, 0)
-
-    O.every("scan", 30000, function()
-        if #S.acs == 0 then S.scan() end
-    end, 4000)
-
-    -- GlobalState and the convar can arrive after the loader starts. Refresh
-    -- the exact ban-event name outside the outbound hook; log only on change.
-    O.every("wsBanToken", 30000, function()
-        if type(Menu.__vgd_wsComputeBanNames) ~= "function" then return end
-        local before = Menu.__vgd_wsBanCount or 0
-        local after = Menu.__vgd_wsComputeBanNames()
-        if after ~= before then
-            if after > 0 then
-                wsSay("choke-1 armed  mode=ban-event  names=" .. after .. "  hooks=1")
-            else
-                wsSay("choke-1 waiting  reason=ban-token-unavailable")
-            end
-        end
-    end, 7000)
-
-    O.log("build %s loaded", MENU_REV)
-end
-
-UI.boot()
-
-return UI
-
-
-end)(O,S,E,D,F,V,M,SN,C,G,FL,A,ST,SB,VS,K,L,VC,CU,UC,FA,TP,FP,SP,Menu)
-
-
-end)()
--- <<< VANGUARD MODULE END
-
-
