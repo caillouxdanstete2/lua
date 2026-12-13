@@ -41024,15 +41024,16 @@ FA.hooks = {}
 FA.hookFov = false
 FA.onChange = nil
 FA.onFovChange = nil
--- Vehicle Lock: the mechanic holds the driver seat while the option is on, so
--- every door write below is a real state change. See H.maintainVehicleLock.
+-- Vehicle Lock: one brief seat ownership window per car (driver seat when the
+-- car is empty, free passenger seat when it is occupied). The lock write lands
+-- while the seat still owns the entity, the body leaves on the same handoff,
+-- and the state persists. See H.maintainVehicleLock.
 FA.vehLock = false
 FA.vehLockVeh = 0
 FA.vehLockHover = 0
 FA.vehLockHoverAt = 0
 FA.vehLockBusy = false
-FA.vehLockReqAt = 0
-FA.vehLockNext = 0
+FA.vehLockAt = 0
 FA.vehLockFailVeh = 0
 FA.vehLockFailAt = 0
 
@@ -41168,23 +41169,6 @@ H.text = function(x, y, str, size, r, g, b, a)
     end
 end
 
-H.shadowText = function(x, y, str, size, r, g, b, a)
-    local offset = math.max(1.0, (tonumber(size) or 12.0) * 0.075)
-    H.text(x + offset, y + offset, str, size, 0.0, 0.0, 0.0,
-        (tonumber(a) or 1.0) * 0.62)
-    H.text(x, y, str, size, r, g, b, a)
-end
-
--- DrawTextOutlined gives the carousel the hard 1 px contour the reference
--- style uses; the shadow fallback keeps older builds drawable.
-H.outlinedText = function(x, y, str, size, r, g, b, a)
-    if type(Susano) == "table" and type(Susano.DrawTextOutlined) == "function" then
-        pcall(Susano.DrawTextOutlined, x, y, tostring(str), size,
-            r, g, b, a, 0.0, 0.0, 0.0, (tonumber(a) or 1.0) * 0.86)
-        return
-    end
-    H.shadowText(x, y, str, size, r, g, b, a)
-end
 
 H.measure = function(str, size)
     if type(Susano) == "table" and type(Susano.GetTextWidth) == "function" then
@@ -42836,24 +42820,6 @@ H.pickVehicle = function()
     return 0
 end
 
-H.pickNearestPedTo = function(coords, maxRange)
-    local best, bestD = 0, (maxRange or 200.0) + 1.0
-    local me = PlayerPedId()
-    local players = GetActivePlayers() or {}
-    for i = 1, #players do
-        local player = players[i]
-        local ped = GetPlayerPed(player)
-        if type(ped) == "number" and ped ~= 0 and ped ~= me and DoesEntityExist(ped) then
-            local dc = O.distance(coords, GetEntityCoords(ped))
-            if dc < bestD then
-                best = ped
-                bestD = dc
-            end
-        end
-    end
-    return best
-end
-
 H.requirePlayer = function()
     local ped = H.pickPlayer()
     if not ped or ped == 0 or not DoesEntityExist(ped) then
@@ -43054,6 +43020,97 @@ H.endDance = function()
     end
 end
 
+-- Vehicle Lock's ownership primitive. An empty car keeps the proven driver
+-- seat entry; an occupied car takes a free passenger seat instead of touching
+-- the driver, accepts the ownership handoff after two settle frames (exactly
+-- like TP to), and never holds the seat past the lock write.
+H.driverSeatOpen = function(veh)
+    local ped = PlayerPedId()
+    if type(GetPedInVehicleSeat) == "function" then
+        local ok, driver = pcall(GetPedInVehicleSeat, veh, -1)
+        if ok and type(driver) == "number" then
+            return driver == 0 or driver == ped
+        end
+    end
+    if type(IsVehicleSeatFree) == "function" then
+        local ok, free = pcall(IsVehicleSeatFree, veh, -1)
+        return ok and (free == true or free == 1)
+    end
+    return false
+end
+
+H.takePassengerSeat = function(veh, gen)
+    local ped = PlayerPedId()
+    if not ped or ped == 0 or not DoesEntityExist(ped) then return false, "ped" end
+    if type(GetVehiclePedIsIn) == "function" then
+        local okIn, inside = pcall(GetVehiclePedIsIn, ped, false)
+        if okIn and inside == veh then return true end
+    end
+    local seats = 0
+    if type(GetVehicleMaxNumberOfPassengers) == "function" then
+        local okMax, maxSeats = pcall(GetVehicleMaxNumberOfPassengers, veh)
+        if okMax and type(maxSeats) == "number" and maxSeats > 0 then
+            seats = maxSeats
+        end
+    end
+    local freeSeat = nil
+    if type(IsVehicleSeatFree) == "function" then
+        for seat = 0, seats - 1 do
+            local okFree, free = pcall(IsVehicleSeatFree, veh, seat)
+            if okFree and (free == true or free == 1) then
+                freeSeat = seat
+                break
+            end
+        end
+    end
+    if not freeSeat then return false, "seat" end
+    H.declareTeleport()
+    pcall(SetPedIntoVehicle, ped, veh, freeSeat)
+    H.wait(0)
+    local frames = 0
+    while frames < 8 do
+        if not H.alive(gen) then return false, "gen" end
+        H.wait(0)
+        frames = frames + 1
+        if frames >= 2 and H.hasControl(veh) then return true end
+    end
+    return false, "control"
+end
+
+H.beginPassengerDance = function(veh, gen)
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return false, "entity" end
+    if FA.seatVeh == veh then return true end
+    if FA.seatVeh ~= 0 then H.endDance() end
+    local ped = PlayerPedId()
+    if not ped or ped == 0 or not DoesEntityExist(ped) then return false, "ped" end
+    if not FA.dance then
+        FA.dance = {
+            x = FA.bodyX, y = FA.bodyY, z = FA.bodyZ,
+            heading = FA.bodyHeading,
+            veh = FA.bodyVeh, seat = FA.bodySeat,
+        }
+    end
+    H.declareTeleport()
+    H.releaseBody()
+    local seated, why = H.takePassengerSeat(veh, gen)
+    if not seated then
+        H.endDance()
+        return false, why
+    end
+    FA.seatVeh = veh
+    return true
+end
+
+-- The lock chooses the seat by the car's own state: driver seat first when it
+-- is free, passenger seat only when someone is already driving.
+H.beginVehicleLockDance = function(veh, gen)
+    if H.driverSeatOpen(veh) then
+        if H.beginDance(veh, gen) then return true end
+        return false, "control"
+    end
+    return H.beginPassengerDance(veh, gen)
+end
+
 -- Pulls the body back to its baseline: the seat it was in at arm, or the
 -- anchor point if it was on foot. Used after a base sandbox seats the body in
 -- the cars it handles (Crush). Returns true when the body was moved so the
@@ -43171,21 +43228,6 @@ H.stealVehicle = function(veh)
     end)
 end
 
-H.damage = function(target, damage, weaponName, flags)
-    local coords = GetEntityCoords(target)
-    local hash = GetHashKey(weaponName)
-    local api = H.susano()
-    if api and type(api.SendNetworkDamage) == "function" then
-        local ok = pcall(api.SendNetworkDamage, PlayerPedId(), target,
-            coords.x, coords.y, coords.z + 0.2,
-            damage, hash, flags or 0)
-        if ok then return true end
-    end
-    H.shootWeapon(weaponName, coords.x, coords.y, coords.z + 1.0,
-        coords.x, coords.y, coords.z, damage, true, false)
-    return false
-end
-
 -- The network ragdoll request is the only synced lever this sandbox exposes on
 -- another player's ped. No local fallback task is written: ClearPedTasks and
 -- SetPedToRagdoll on a remote ped are local-only, revert on the next task
@@ -43200,62 +43242,10 @@ H.ragdoll = function(target)
     return pcall(api.RequestRagdoll, guid)
 end
 
--- Punch. The old path attributed 99 damage to WEAPON_RUN_OVER_BY_CAR: a
--- vehicle damage event with no knock-down, which the receiving side can drop
--- without any visible result. The punch now uses the two levers that do land:
--- the synced ragdoll request (the same primitive Fall uses) for the visible
--- hit, and one unarmed damage event with the documented default flags for the
--- impact. No local-only force, coordinate or task write is added.
-H.punch = function(target)
-    if not target or target == 0 or not DoesEntityExist(target) then return false end
-    local coords = GetEntityCoords(target)
-    H.ragdoll(target)
-    local api = H.susano()
-    if api and type(api.SendNetworkDamage) == "function" then
-        local hash = GetHashKey("WEAPON_UNARMED")
-        pcall(api.SendNetworkDamage, PlayerPedId(), target,
-            coords.x, coords.y, coords.z + 0.2, 99.0, hash, 522)
-    end
-    return true
-end
-
 H.toss = function(target)
     H.ragdoll(target)
     pcall(ApplyForceToEntity, target, 4, 0.0, 0.0, 10.0,
         0.0, 0.0, 0.0, 0, false, true, true, false, true)
-end
-
-H.damageAll = function(damage, weaponName, flags, range, origin)
-    H.job(function(gen)
-        H.forEachPlayer(origin, range, function(ped)
-            if not H.alive(gen) then return end
-            H.damage(ped, damage, weaponName, flags)
-            H.wait(5)
-        end)
-        H.toast("Action sent")
-    end)
-end
-
-H.punchAll = function(range, origin)
-    H.job(function(gen)
-        H.forEachPlayer(origin, range, function(ped)
-            if not H.alive(gen) then return end
-            H.punch(ped)
-            H.wait(5)
-        end)
-        H.toast("Punch sent")
-    end)
-end
-
-H.ragdollAll = function(range, origin)
-    H.job(function(gen)
-        H.forEachPlayer(origin, range, function(ped)
-            if not H.alive(gen) then return end
-            H.ragdoll(ped)
-            H.wait(5)
-        end)
-        H.toast("Ragdoll sent")
-    end)
 end
 
 H.loadModel = function(hash, timeout, gen)
@@ -43406,39 +43396,6 @@ H.createProp = function(model, x, y, z)
         pcall(SetEntityAsMissionEntity, obj, true, true)
         pcall(PlaceObjectOnGroundProperly, obj)
         H.toast("Object spawned")
-    end)
-end
-
-H.attachProp = function(model, aim)
-    local ped = H.pickNearestPedTo(aim, 200.0)
-    if ped == 0 then
-        H.toast("No player near the aim")
-        return
-    end
-    H.job(function(gen)
-        local hash = GetHashKey(model)
-        if not H.loadModel(hash, 4000, gen) then
-            H.toast("Model load failed")
-            return
-        end
-        if type(CreateObject) ~= "function" or type(AttachEntityToEntity) ~= "function" then
-            H.toast("Attach unavailable")
-            return
-        end
-        local c = GetEntityCoords(ped)
-        local obj = CreateObject(hash, c.x, c.y, c.z, false, false, false)
-        if type(SetModelAsNoLongerNeeded) == "function" then
-            pcall(SetModelAsNoLongerNeeded, hash)
-        end
-        if not obj or obj == 0 then
-            H.toast("Spawn failed")
-            return
-        end
-        pcall(SetEntityAsMissionEntity, obj, true, true)
-        pcall(AttachEntityToEntity, obj, ped, 0,
-            0.0, 0.0, 0.30, 0.0, 0.0, 0.0,
-            true, true, false, false, 2, true)
-        H.toast("Object attached")
     end)
 end
 
@@ -43700,6 +43657,7 @@ local VEH_LOCK_MS = 150
 local VEH_LOCK_DWELL_MS = 150
 local VEH_LOCK_REQ_MS = 1000
 local VEH_LOCK_FAIL_MS = 1500
+local VEH_LOCK_RETRY_MS = 2500
 
 H.applyVehicleLock = function(veh)
     pcall(SetVehicleDoorsLocked, veh, VEH_LOCK_STATUS)
@@ -43712,8 +43670,7 @@ H.releaseVehicleLock = function()
     FA.vehLockVeh = 0
     FA.vehLockHover = 0
     FA.vehLockHoverAt = 0
-    FA.vehLockReqAt = 0
-    FA.vehLockNext = 0
+    FA.vehLockAt = 0
     if veh ~= 0 and FA.seatVeh == veh then
         pcall(H.endDance)
     end
@@ -43727,36 +43684,27 @@ H.anchorVehicleLock = function(veh)
             if not H.alive(gen) or not FA.vehLock then return end
             if not DoesEntityExist(veh) then return end
             if FA.seatVeh ~= 0 and FA.seatVeh ~= veh then return end
-            local ped = PlayerPedId()
-            local driver = 0
-            if type(GetPedInVehicleSeat) == "function" then
-                local okSeat, value = pcall(GetPedInVehicleSeat, veh, -1)
-                if okSeat and type(value) == "number" then driver = value end
-            end
-            if driver ~= 0 and driver ~= ped then
-                -- The seat is taken: the lock denies re-entry, it does not
-                -- eject a driver. Steal is the action that does that.
+            local seated, why = H.beginVehicleLockDance(veh, gen)
+            if not seated then
                 FA.vehLockFailVeh = veh
                 FA.vehLockFailAt = O.now() + VEH_LOCK_FAIL_MS
-                if H.alive(gen) then H.toast("Vehicle Occupied") end
+                if H.alive(gen) then
+                    H.toast(why == "seat" and "No Free Seat" or "Vehicle Lock Failed")
+                end
                 return
             end
-            if not H.beginDance(veh, gen) then
-                FA.vehLockFailVeh = veh
-                FA.vehLockFailAt = O.now() + VEH_LOCK_FAIL_MS
-                if H.alive(gen) then H.toast("Vehicle Lock Failed") end
-                return
-            end
-            if not H.alive(gen) or not FA.vehLock or FA.seatVeh ~= veh then
+            if not H.alive(gen) or not FA.vehLock then
                 if FA.seatVeh == veh then pcall(H.endDance) end
                 return
             end
-            FA.vehLockVeh = veh
-            FA.vehLockReqAt = 0
-            -- The anchor write below is this cadence window's refresh: prime
-            -- the clock so the very next tick does not rewrite a fresh lock.
-            FA.vehLockNext = O.now() + VEH_LOCK_MS
+            -- The seat is the permission. Write while it still owns the
+            -- entity, give the write one replication pass, leave on the same
+            -- handoff, and let the state persist.
             H.applyVehicleLock(veh)
+            if H.alive(gen) then H.wait(120) end
+            H.endDance()
+            FA.vehLockVeh = veh
+            FA.vehLockAt = O.now()
             H.toast("Vehicle Locked")
         end)
         FA.vehLockBusy = false
@@ -43771,32 +43719,7 @@ H.maintainVehicleLock = function(now)
         return
     end
     if not FA.active or FA.pending then return end
-
-    local veh = FA.vehLockVeh
-    if veh ~= 0 then
-        if not DoesEntityExist(veh) then
-            pcall(H.releaseVehicleLock)
-        elseif FA.seatVeh ~= veh then
-            -- Another seated action (Steal, Tow, an effect) took the body:
-            -- this anchor is gone, and the state it wrote stays on the car.
-            FA.vehLockVeh = 0
-            FA.vehLockHover = 0
-            FA.vehLockHoverAt = 0
-        else
-            if not H.hasControl(veh) and now >= FA.vehLockReqAt then
-                FA.vehLockReqAt = now + VEH_LOCK_REQ_MS
-                pcall(NetworkRequestControlOfEntity, veh)
-            end
-            local okStatus, status = pcall(GetVehicleDoorLockStatus, veh)
-            if not okStatus or status ~= VEH_LOCK_STATUS or now >= FA.vehLockNext then
-                H.applyVehicleLock(veh)
-                FA.vehLockNext = now + VEH_LOCK_MS
-            end
-        end
-    end
-
-    -- One held seat is the limit; the acquire pass runs only when the body is
-    -- free. The previous car keeps the lock state it was given.
+    -- A seated action owns the body; the lock never queues a second seat.
     if FA.seatVeh ~= 0 then return end
     if FA.actionsDisabled then return end
     if not FA.aimHit then
@@ -43815,9 +43738,15 @@ H.maintainVehicleLock = function(now)
         FA.vehLockHoverAt = 0
         return
     end
-    local baseline = (type(FA.dance) == "table" and FA.dance.veh) or FA.bodyVeh
+    local baseline = FA.bodyVeh
     if baseline ~= 0 and candidate == baseline then return end
     if FA.vehLockFailVeh == candidate and now < FA.vehLockFailAt then return end
+    -- Already locked: only a status drop past the retry window re-acquires.
+    if candidate == FA.vehLockVeh then
+        local okStatus, status = pcall(GetVehicleDoorLockStatus, candidate)
+        if not okStatus or status == VEH_LOCK_STATUS then return end
+        if now - (FA.vehLockAt or 0) < VEH_LOCK_RETRY_MS then return end
+    end
     if FA.vehLockHover ~= candidate then
         FA.vehLockHover = candidate
         FA.vehLockHoverAt = now
@@ -43858,9 +43787,6 @@ end
 D.actions = {
     { id = "teleport",      label = "Teleport",                 group = "movement",  target = "aim" },
     { id = "tp_to",         label = "TP to",                    group = "movement",  target = "player", choices = { "Ocean", "Maze Bank", "Sandy Shores" } },
-    { id = "punch",         label = "Punch",                    group = "player",    target = "player", mode = true },
-    { id = "tazer",         label = "Tazer",                    group = "player",    target = "player", mode = true },
-    { id = "fall",          label = "Fall",                     group = "player",    target = "player", mode = true },
     { id = "shoot",         label = "Shoot",                    group = "projectile", target = "aim", mode = true },
     { id = "rocket",        label = "Rocket",                   group = "projectile", target = "aim", mode = true },
     { id = "explode_veh",   label = "Explode Vehicle",          group = "vehicle",   target = "vehicle" },
@@ -43876,16 +43802,13 @@ D.actions = {
     { id = "vehicle_lock",  label = "Vehicle Lock",             group = "vehicle",   target = "vehicle" },
     { id = "limbar_player", label = "Limbar Player",            group = "player",    target = "player" },
     { id = "launch_player", label = "Launch Player",            group = "player",    target = "player" },
-    { id = "grenade",       label = "Drop Grenade",             group = "projectile", target = "aim" },
     { id = "c4",            label = "Drop C4",                  group = "projectile", target = "aim" },
-    { id = "molotov",       label = "Drop Molotov",             group = "projectile", target = "aim" },
     { id = "heli_rain",     label = "Helicopter Rain",          group = "spawn",     target = "aim" },
     { id = "plane_rain",    label = "Plane Rain",               group = "spawn",     target = "aim" },
     { id = "shoot_plane",   label = "Shoot Plane",              group = "spawn",     target = "none", model = "plane" },
     { id = "shoot_boat",    label = "Shoot Boat",               group = "spawn",     target = "none", model = "boat" },
     { id = "shoot_tank",    label = "Shoot Tank",               group = "spawn",     target = "none", model = "tank" },
     { id = "spawn_objects", label = "Spawn Objects",            group = "spawn",     target = "aim", model = "prop" },
-    { id = "attach_objects", label = "Attach Objects",          group = "spawn",     target = "aim", model = "prop" },
     { id = "black_hole",    label = "Black Hole",               group = "player",    target = "player" },
     { id = "destroy_map",   label = "Destroy Map (VERY RISKY)", group = "spawn",     target = "aim", model = "destroy" },
     { id = "fight_party",   label = "Fight Party (30m)",        group = "player",    target = "none", range = 30.0 },
@@ -43971,17 +43894,6 @@ D.run.tp_to = function(action)
     end
 end
 
-D.run.fall = function()
-    if FA.targetMode == "automatic" then
-        H.ragdollAll(C.ACTION_RANGE, H.origin())
-        return
-    end
-    local ped = H.requirePlayer()
-    if not ped then return end
-    H.ragdoll(ped)
-    H.toast("Player dropped")
-end
-
 -- Launch Player: the exact Online > Troll > Glitch Player mechanism, aimed.
 -- The launch is a physical attachment: the operator's body is teleported to
 -- the target, attached with a 150 X constraint fifteen times and detached, and
@@ -44026,28 +43938,6 @@ D.run.limbar_player = function()
     if not ped then return end
     H.toss(ped)
     H.toast("Player tossed")
-end
-
-D.run.tazer = function()
-    if FA.targetMode == "automatic" then
-        H.damageAll(0, "WEAPON_STUNROD", 0, C.ACTION_RANGE, H.origin())
-        return
-    end
-    local ped = H.requirePlayer()
-    if not ped then return end
-    H.damage(ped, 0, "WEAPON_STUNROD", 0)
-    H.toast("Tazer sent")
-end
-
-D.run.punch = function()
-    if FA.targetMode == "automatic" then
-        H.punchAll(C.ACTION_RANGE, H.origin())
-        return
-    end
-    local ped = H.requirePlayer()
-    if not ped then return end
-    H.punch(ped)
-    H.toast("Punch sent")
 end
 
 D.run.fight_party = function()
@@ -44162,16 +44052,8 @@ D.run.rocket = function()
     H.projectileAtAim("WEAPON_RPG", 1000, false, true)
 end
 
-D.run.grenade = function()
-    H.dropAtAim("WEAPON_GRENADE", 100)
-end
-
 D.run.c4 = function()
     H.dropAtAim("WEAPON_STICKYBOMB", 100)
-end
-
-D.run.molotov = function()
-    H.dropAtAim("WEAPON_MOLOTOV", 100)
 end
 
 D.run.remove_pilot = function()
@@ -44246,9 +44128,10 @@ D.run.shoot_vehicles = function()
     H.shootExistingVehicle(veh)
 end
 
--- Vehicle Lock: armed, the reticle anchors and holds every aimed car (see
--- H.maintainVehicleLock). The action toggles the mode; the lock state stays
--- on cars already written when it is disarmed.
+-- Vehicle Lock: armed, the reticle one-shots each aimed car through a brief
+-- seat ownership window (driver when free, passenger when occupied). The
+-- action toggles the mode; the lock state stays on cars already written when
+-- it is disarmed.
 D.run.vehicle_lock = function()
     local value = not FA.getVehicleLock()
     FA.setVehicleLock(value)
@@ -44280,13 +44163,6 @@ D.run.destroy_map = function()
     if not aim then return end
     local model = H.selectedModel("destroy")
     if model then H.createProp(model, aim.x, aim.y, aim.z) end
-end
-
-D.run.attach_objects = function()
-    local aim = H.requireAim()
-    if not aim then return end
-    local model = H.selectedModel("prop")
-    if model then H.attachProp(model, aim) end
 end
 
 D.run.shoot_boat = function()
@@ -44418,8 +44294,7 @@ FA.arm = function()
     FA.vehLockHover = 0
     FA.vehLockHoverAt = 0
     FA.vehLockBusy = false
-    FA.vehLockReqAt = 0
-    FA.vehLockNext = 0
+    FA.vehLockAt = 0
     FA.vehLockFailVeh = 0
     FA.vehLockFailAt = 0
     FA.tow = 0
@@ -44548,8 +44423,7 @@ FA.stop = function(reason)
     FA.vehLockHover = 0
     FA.vehLockHoverAt = 0
     FA.vehLockBusy = false
-    FA.vehLockReqAt = 0
-    FA.vehLockNext = 0
+    FA.vehLockAt = 0
     FA.vehLockFailVeh = 0
     FA.vehLockFailAt = 0
 
@@ -44647,8 +44521,8 @@ FA.getRange = function()
     return FA.range
 end
 
--- Vehicle Lock: arm/disarm the door hold. Disarming returns the body at once;
--- the lock state already written stays on the car by design.
+-- Vehicle Lock: arm/disarm the lock mode. Disarming clears the anchor; the
+-- lock state already written stays on the car by design.
 FA.setVehicleLock = function(value)
     if type(value) ~= "boolean" then return FA.vehLock == true end
     if value ~= FA.vehLock then
@@ -44782,12 +44656,12 @@ H.render = function(now)
     local function centered(text, y, textSize, alpha, weight)
         local width = H.measure(text, textSize)
         local x = (w - width) * 0.5
-        H.outlinedText(x, y, text, textSize, 1.0, 1.0, 1.0, alpha)
+        H.text(x, y, text, textSize, 1.0, 1.0, 1.0, alpha)
         if weight then
             local off = math.min(0.8, math.max(0.45, 0.5 * s))
             local side = alpha * weight
-            H.outlinedText(x - off, y, text, textSize, 1.0, 1.0, 1.0, side)
-            H.outlinedText(x + off, y, text, textSize, 1.0, 1.0, 1.0, side)
+            H.text(x - off, y, text, textSize, 1.0, 1.0, 1.0, side)
+            H.text(x + off, y, text, textSize, 1.0, 1.0, 1.0, side)
         end
     end
 
@@ -44880,7 +44754,7 @@ H.renderNotice = function(now)
 
     local function centered(text, y, textSize, alpha)
         local width = H.measure(text, textSize)
-        H.shadowText((w - width) * 0.5, y, text, textSize, 1.0, 1.0, 1.0, alpha)
+        H.text((w - width) * 0.5, y, text, textSize, 1.0, 1.0, 1.0, alpha)
     end
 
     if FA.noticeText and now < FA.noticeUntil then
@@ -45075,7 +44949,10 @@ H.tick = function(now, dt)
                 if rightPressed then H.cycleChoice(1) end
             elseif H.isModeAction() then
                 if leftPressed then H.setTargetMode("manual") end
-                if rightPressed then H.setTargetMode("automatic") end
+                if rightPressed then
+                    H.setTargetMode(FA.targetMode == "automatic"
+                        and "manual" or "automatic")
+                end
             end
         end
     else
@@ -64253,7 +64130,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-13-r185"
+local MENU_REV = "2026-12-13-r186"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
