@@ -40790,6 +40790,8 @@ C.VK_SHIFT   = 0x10
 C.VK_ALT     = 0x12
 C.VK_UP      = 0x26
 C.VK_DOWN    = 0x28
+C.VK_LEFT    = 0x25
+C.VK_RIGHT   = 0x27
 
 C.HASH_FOV       = 0x65019750A0324133
 C.HASH_ON_SCREEN = 0xE659E47AF827484B
@@ -40828,7 +40830,7 @@ C.NEAR_RANGE    = 7.0
 -- (head, chest, feet), so it scales with distance without a projection.
 C.PICK_LATERAL   = 1.35
 C.PICK_DEPTH_MIN = 0.3
--- Combat rows (Punch, Tazer, Fall, Rocket) carry one shared target mode:
+-- Combat rows (Punch, Tazer, Fall, Shoot, Rocket) carry one shared target mode:
 -- Manual acts on the aimed player, Automatic runs the same effect on every
 -- active player within ACTION_RANGE around the camera. The all-player
 -- duplicate rows are retired; the mode lives on the manual row.
@@ -40982,6 +40984,8 @@ FA.keyX = false
 FA.keyMouse = false
 FA.keyUp = false
 FA.keyDown = false
+FA.keyLeft = false
+FA.keyRight = false
 FA.keyE = false
 FA.lastScroll = 0
 FA.nextFocus = 0
@@ -42459,10 +42463,11 @@ H.cycleModel = function(delta)
     H.toast(string.upper(kind) .. ": " .. H.modelName(kind))
 end
 
--- One shared Manual/Automatic mode for the combat rows. Up selects Manual,
--- Down selects Automatic; the HUD prints the active mode above the carousel.
--- Manual keeps the single-target click; Automatic runs the same effect over
--- every active player in ACTION_RANGE around the camera.
+-- One shared Manual/Automatic mode for the combat rows. Left selects Manual,
+-- Right selects Automatic, and every mode row prints the active mode inline:
+-- "Punch <Manual>" / "Rocket <Automatic>". Manual keeps the single-target
+-- click; Automatic runs the same effect over every active player in
+-- ACTION_RANGE around the camera.
 H.selectedAction = function()
     return D.actions[FA.action]
 end
@@ -43831,7 +43836,7 @@ D.actions = {
     { id = "punch",         label = "Punch",                    group = "player",    target = "player", mode = true },
     { id = "tazer",         label = "Tazer",                    group = "player",    target = "player", mode = true },
     { id = "fall",          label = "Fall",                     group = "player",    target = "player", mode = true },
-    { id = "shoot",         label = "Shoot",                    group = "projectile", target = "aim" },
+    { id = "shoot",         label = "Shoot",                    group = "projectile", target = "aim", mode = true },
     { id = "rocket",        label = "Rocket",                   group = "projectile", target = "aim", mode = true },
     { id = "explode_veh",   label = "Explode Vehicle",          group = "vehicle",   target = "vehicle" },
     { id = "delete_veh",    label = "Delete Vehicle",           group = "vehicle",   target = "vehicle" },
@@ -43843,6 +43848,7 @@ D.actions = {
     { id = "wheels",        label = "Remove Vehicle Wheels",    group = "vehicle",   target = "vehicle" },
     { id = "disable_p1",    label = "Disable vehicle P1",       group = "vehicle",   target = "vehicle" },
     { id = "shoot_vehicles", label = "Shoot Vehicles",          group = "vehicle",   target = "vehicle" },
+    { id = "vehicle_lock",  label = "Vehicle Lock",             group = "vehicle",   target = "vehicle" },
     { id = "limbar_player", label = "Limbar Player",            group = "player",    target = "player" },
     { id = "launch_player", label = "Launch Player",            group = "player",    target = "player" },
     { id = "grenade",       label = "Drop Grenade",             group = "projectile", target = "aim" },
@@ -44081,6 +44087,10 @@ D.run.black_hole = function()
 end
 
 D.run.shoot = function()
+    if FA.targetMode == "automatic" then
+        H.projectileAll("WEAPON_CARBINERIFLE", 100, C.ACTION_RANGE, H.origin(), true)
+        return
+    end
     H.projectileAtAim("WEAPON_CARBINERIFLE", 100, true, true)
 end
 
@@ -44174,6 +44184,15 @@ D.run.shoot_vehicles = function()
     local veh = H.requireVehicle()
     if not veh then return end
     H.shootExistingVehicle(veh)
+end
+
+-- Vehicle Lock: armed, the reticle anchors and holds every aimed car (see
+-- H.maintainVehicleLock). The action toggles the mode; the lock state stays
+-- on cars already written when it is disarmed.
+D.run.vehicle_lock = function()
+    local value = not FA.getVehicleLock()
+    FA.setVehicleLock(value)
+    H.toast(value and "Vehicle Lock On" or "Vehicle Lock Off")
 end
 
 D.run.heli_rain = function()
@@ -44462,6 +44481,9 @@ FA.stop = function(reason)
     FA.dance = nil
     FA.holdSuppressUntil = 0
     FA.recallAt = 0
+    -- The arming action belongs to the session: a stop disarms the mode, and
+    -- the locks already written stay on the cars (the perma).
+    FA.vehLock = false
     FA.vehLockVeh = 0
     FA.vehLockHover = 0
     FA.vehLockHoverAt = 0
@@ -44764,17 +44786,14 @@ H.render = function(now)
             local bold = math.max(0.0, 1.0 - ad / 1.2) ^ 2
             local textSize = C.CAR_SIZE_MIN
                 + (C.CAR_SIZE_MAX - C.CAR_SIZE_MIN) * grow
-            centered(D.actions[i].label, centerY + d * line, textSize * s,
+            local label = D.actions[i].label
+            if D.actions[i].mode then
+                label = label .. ((FA.targetMode == "automatic")
+                    and " <Automatic>" or " <Manual>")
+            end
+            centered(label, centerY + d * line, textSize * s,
                 alpha, bold > 0.04 and bold or nil)
         end
-    end
-
-    local selected = D.actions[FA.action]
-    if selected and selected.mode then
-        local automatic = FA.targetMode == "automatic"
-        centered(automatic and "MODE: AUTOMATIC - ALL PLAYERS"
-            or "MODE: MANUAL - AIMED TARGET", centerY - line * 4.6,
-            12.5 * s, automatic and 0.72 or 0.55)
     end
 
     local noticeStyle = type(Menu) == "table" and Menu.__vgdNotice or nil
@@ -44845,6 +44864,14 @@ H.tick = function(now, dt)
     local downKey = H.keyDown(api, C.VK_DOWN)
     local downPressed = downKey and not FA.keyDown
     FA.keyDown = downKey
+
+    local leftKey = H.keyDown(api, C.VK_LEFT)
+    local leftPressed = leftKey and not FA.keyLeft
+    FA.keyLeft = leftKey
+
+    local rightKey = H.keyDown(api, C.VK_RIGHT)
+    local rightPressed = rightKey and not FA.keyRight
+    FA.keyRight = rightKey
 
     local eKey = H.keyDown(api, C.VK_E)
     local ePressed = eKey and not FA.keyE
@@ -44978,11 +45005,11 @@ H.tick = function(now, dt)
         if not FA.actionsDisabled then
             H.handleScroll(now)
             if mousePressed then H.useAction() end
-            if upPressed then
-                if H.isModeAction() then H.setTargetMode("manual") else H.cycleModel(1) end
-            end
-            if downPressed then
-                if H.isModeAction() then H.setTargetMode("automatic") else H.cycleModel(-1) end
+            if upPressed then H.cycleModel(1) end
+            if downPressed then H.cycleModel(-1) end
+            if H.isModeAction() then
+                if leftPressed then H.setTargetMode("manual") end
+                if rightPressed then H.setTargetMode("automatic") end
             end
         end
     else
@@ -52776,19 +52803,6 @@ local function installVoice()
         end,
     }
 
-    -- Vehicle Lock lives next to the other freecam rows. Armed, every car the
-    -- crosshair lands on is anchored and held locked; see the module section.
-    local freecamVehLock
-    freecamVehLock = {
-        name = "Vehicle Lock",
-        type = "toggle",
-        value = FA.getVehicleLock(),
-        onClick = function(value)
-            freecamVehLock.value = FA.setVehicleLock(value)
-            return freecamVehLock.value
-        end,
-    }
-
     VC.onChange = function(active)
         toggle.value = active
         if not active then private.value = false end
@@ -52807,12 +52821,11 @@ local function installVoice()
             local item = host.items[i]
             if item.name == "Freecam" or item.name == "Freecam Speed"
                 or item.name == "Freecam Listen (m)" or item.name == "Crosshair"
-                or item.name == "Freecam FOV" or item.name == "Vehicle Lock"
+                or item.name == "Freecam FOV"
                 or (item.isSeparator and item.separatorText == "Freecam") then
                 table.remove(host.items, i)
             end
         end
-        table.insert(host.items, 1, freecamVehLock)
         table.insert(host.items, 1, freecamFov)
         table.insert(host.items, 1, freecamListen)
         table.insert(host.items, 1, freecamSpeed)
@@ -63578,15 +63591,6 @@ local function installLumiaFeatures()
                 FA.setFov(value)
             end
         end))
-        Add(freecamTab, Toggle("Vehicle Lock",
-            type(FA) == "table" and type(FA.getVehicleLock) == "function"
-                and FA.getVehicleLock() or false,
-            function(value)
-                if type(FA) ~= "table" or type(FA.setVehicleLock) ~= "function" then
-                    return not value
-                end
-                return FA.setVehicleLock(value)
-            end))
         LF.items.extraHear = Add(freecamTab,
             Toggle("Hear Players", true, function(value)
                 return LF.ExtraSetFreecamHear(value)
@@ -64183,7 +64187,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-13-r182"
+local MENU_REV = "2026-12-13-r183"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
