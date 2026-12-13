@@ -4364,9 +4364,6 @@ Menu.Categories = {
             { name = "Select Vehicle", type = "selector", options = {"Scanning..."}, selected = 1 },
             { name = "Highlight Selected", type = "toggle", value = false },
             { name = "Teleport Into", type = "action", onClick = function()
-                if type(Menu.MarkTeleportIntent) == "function" then
-                    Menu.MarkTeleportIntent(3000)
-                end
                 local radarTab = nil
                 if Menu.Categories then
                     for _, cat in ipairs(Menu.Categories) do
@@ -4394,9 +4391,6 @@ Menu.Categories = {
                 end
             end },
             { name = "Teleport To Me", type = "action", onClick = function()
-                if type(Menu.MarkTeleportIntent) == "function" then
-                    Menu.MarkTeleportIntent(3000)
-                end
                 local radarTab = nil
                 if Menu.Categories then
                     for _, cat in ipairs(Menu.Categories) do
@@ -7953,9 +7947,6 @@ local function UpdatePlayerList()
     }
     teleport.onClick = function(index, option)
         if not Menu.SelectedPlayer then return end
-        if type(Menu.MarkTeleportIntent) == "function" then
-            Menu.MarkTeleportIntent(3000)
-        end
 
         if index == 1 then
             for _, player in ipairs(GetActivePlayers()) do
@@ -9668,7 +9659,7 @@ local SoloSession = (function()
     local IN_TUT  = (0xADA2 << 48) | (0x4309 << 32) | (0xFE08 << 16) | 0xDACF
     local PENDING = (0x35F0 << 48) | (0xB98A << 32) | (0x8387 << 16) | 0x274D
 
-    local state = { active = false, byNoclip = false }
+    local state = { active = false }
 
     local function call(hash)
         local citizen = rawget(_G, "Citizen")
@@ -9720,31 +9711,11 @@ local SoloSession = (function()
     local function toggle(enable)
         local ok, active = pcall(apply, enable and true or false)
         if not ok then return false end
-        state.byNoclip = false
         refreshRow()
         return active
     end
 
-    -- No Clip modifier. It only takes ownership when the session was not
-    -- already on; a session started from the standalone row is left alone on
-    -- the No Clip stop edge.
-    local function noclip(enable)
-        if enable then
-            if state.active then return true end
-            local ok, active = pcall(apply, true)
-            state.byNoclip = (ok and active) and true or false
-            refreshRow()
-            return active
-        end
-        if state.byNoclip then
-            state.byNoclip = false
-            pcall(apply, false)
-            refreshRow()
-        end
-        return state.active
-    end
-
-    return { toggle = toggle, noclip = noclip }
+    return { toggle = toggle }
 end)()
 
 
@@ -9977,12 +9948,7 @@ function Menu.ActionTPAllVehiclesToMe()
 end
 
 function Menu.MarkTeleportIntent(ms)
-    local window = GetGameTimer() + (tonumber(ms) or 2500)
-    Menu.__vgdTeleportUntil = window
-    -- The Seed write guard reads only the loader's trust flag, and an injected
-    -- sandbox wire cannot set it: a time window opened here lets the sandbox
-    -- teleport writers through for the duration of the action.
-    Menu.__vgdSeedCoordTrustedUntil = window
+    Menu.__vgdTeleportUntil = GetGameTimer() + (tonumber(ms) or 2500)
 end
 
 function Menu.ActionTPToWaypoint()
@@ -11647,7 +11613,6 @@ end
 end)
 
 function Menu.ActionTeleportIntoClosestVehicle()
-    if type(Menu.MarkTeleportIntent) == "function" then Menu.MarkTeleportIntent(4000) end
     if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
         RunInSandbox([[
             local playerPed = PlayerPedId()
@@ -18436,7 +18401,6 @@ end
 -- Teleport Into : warp dans le vhicule de la cible comme passager
 function Menu.ActionTeleportInto()
     if not Menu.SelectedPlayer then Menu.VgdNotify("No target") return end
-    if type(Menu.MarkTeleportIntent) == "function" then Menu.MarkTeleportIntent(4000) end
     if type(Susano) ~= "table" or type(Susano.InjectResource) ~= "function" then
         Menu.VgdNotify("Action unavailable")
         return
@@ -21899,10 +21863,7 @@ end
 -- duration of the native call; every other caller (the Seed resource, a
 -- server-driven correction) stays blocked while S.antiTeleport is on.
 local function TrustedCoordWrite()
-    if type(Menu) ~= "table" then return false end
-    if Menu.__vgdSeedCoordTrusted == true then return true end
-    local untilAt = Menu.__vgdSeedCoordTrustedUntil
-    return type(untilAt) == "number" and GetGameTimer() < untilAt
+    return type(Menu) == "table" and Menu.__vgdSeedCoordTrusted == true
 end
 
 -- The read hooks are global by necessity: the Guardian calls the native from
@@ -21954,11 +21915,6 @@ local function WrapCoordWriter(name)
     if type(original) ~= "function" then return end
     _G[name] = function(entity, ...)
         if type(entity) == "number" and entity == PlayerPedId() then
-            -- A local-ped coordinate write is a menu move: the bounded guard
-            -- and the LF anti-bring must see the intent before the sample.
-            if type(Menu) == "table" and type(Menu.MarkTeleportIntent) == "function" then
-                Menu.MarkTeleportIntent(2500)
-            end
             return RunTrustedCoordWrite(original, entity, ...)
         end
         return original(entity, ...)
@@ -34103,40 +34059,11 @@ A._teleportIntent = function()
     return false
 end
 
-local function screenFading()
-    if type(IsScreenFadingOut) == "function" then
-        local ok, value = pcall(IsScreenFadingOut)
-        if ok and value == true then return true end
-    end
-    if type(IsScreenFadingIn) == "function" then
-        local ok, value = pcall(IsScreenFadingIn)
-        if ok and value == true then return true end
-    end
-    return false
-end
-
 function A.antiTeleportTick()
     if not A.flags.antiTeleport then return 0 end
     local ped = PlayerPedId()
     if type(ped) ~= "number" or ped == 0 then return 0 end
-    local clock = now()
-    -- A death/respawn cycle is a server move: the respawn teleport, the fade
-    -- and the spawn drop must never be corrected. The hold also covers the
-    -- first seconds after the new body is live.
-    if O.Ctx.dead then
-        A._deadAt = clock
-        A._antiTeleportPos = nil
-        return 0
-    end
-    if A._deadAt and clock - A._deadAt < 12000 then
-        A._antiTeleportPos = nil
-        return 0
-    end
-    if screenFading() then
-        A._antiTeleportPos = nil
-        return 0
-    end
-    if A._teleportIntent() then
+    if O.Ctx.dead or A._teleportIntent() then
         A._antiTeleportPos = nil
         return 0
     end
@@ -34172,6 +34099,7 @@ function A.antiTeleportTick()
 
     local okPos, coords = pcall(GetEntityCoords, ped)
     if not okPos or not coords or coords.x == nil then return 0 end
+    local clock = now()
     local last = A._antiTeleportPos
     if last and clock - (A._antiTeleportAt or 0) <= 2500 then
         local dist = O.distance(coords, last)
@@ -34202,7 +34130,6 @@ function A.setAntiTeleport(state)
     A._antiTeleportAt = 0
     A._antiTeleportFixAt = 0
     A._antiTeleportFixes = 0
-    A._deadAt = nil
     if A.flags.antiTeleport then A.antiTeleportTick() end
     return A.flags.antiTeleport
 end
@@ -43376,25 +43303,22 @@ H.ejectPilot = function(veh)
 end
 
 H.wheels = function(veh)
-    H.job(function(gen)
-        if not H.alive(gen) or not DoesEntityExist(veh) then return end
-        if not H.beginDance(veh, gen) then
-            if H.alive(gen) then H.toast("Carjack failed") end
-            return
-        end
-        if type(SetVehicleWheelsCanBreak) == "function" then
-            pcall(SetVehicleWheelsCanBreak, veh, true)
-        end
-        if type(SetVehicleWheelsCanBreakOffWhenBlowUp) == "function" then
-            pcall(SetVehicleWheelsCanBreakOffWhenBlowUp, veh, true)
-        end
-        -- One owned pass breaks all eight slots; the burst persists after
-        -- the body leaves, so the seat closes on the same tick as Remove
-        -- Pilot instead of holding it for the old 1.5 s loop.
-        H.burstWheels(veh)
-        H.endDance()
-        H.toast("Wheels broken")
-    end)
+    H.vehicleEffect(veh,
+        function(v, gen)
+            if type(SetVehicleWheelsCanBreak) == "function" then
+                pcall(SetVehicleWheelsCanBreak, v, true)
+            end
+            if type(SetVehicleWheelsCanBreakOffWhenBlowUp) == "function" then
+                pcall(SetVehicleWheelsCanBreakOffWhenBlowUp, v, true)
+            end
+            local untilAt = O.now() + 1500
+            while O.now() < untilAt and DoesEntityExist(v) do
+                if not H.alive(gen) then return end
+                H.burstWheels(v)
+                H.wait(100)
+            end
+            H.toast("Wheels broken")
+        end)
 end
 
 -- Freeze and Disable are the original timed effects: the car is held for two
@@ -43421,52 +43345,53 @@ H.freezeVehicle = function(veh)
 end
 
 H.disableVehicle = function(veh)
-    H.job(function(gen)
-        if not H.alive(gen) or not DoesEntityExist(veh) then return end
-        if not H.beginDance(veh, gen) then
-            if H.alive(gen) then H.toast("Carjack failed") end
-            return
-        end
-        -- One owned write per state; both persist after the body leaves the
-        -- seat, so the seat closes on the same tick as Remove Pilot and the
-        -- car stays disabled instead of coming back after two seconds.
-        pcall(SetVehicleEngineOn, veh, false, true, true)
-        pcall(SetVehicleUndriveable, veh, true)
-        H.endDance()
-        H.toast("Vehicle disabled")
-    end)
+    H.vehicleEffect(veh,
+        function(v, gen)
+            local wasRunning = true
+            if type(GetIsVehicleEngineRunning) == "function" then
+                local ok, running = pcall(GetIsVehicleEngineRunning, v)
+                if ok and (running == false or running == 0) then
+                    wasRunning = false
+                end
+            end
+            local untilAt = O.now() + 2000
+            while O.now() < untilAt and DoesEntityExist(v) do
+                if not H.alive(gen) then break end
+                pcall(SetVehicleEngineOn, v, false, true, true)
+                pcall(SetVehicleUndriveable, v, true)
+                H.wait(50)
+            end
+            if DoesEntityExist(v) then
+                pcall(SetVehicleEngineOn, v, wasRunning, true, false)
+                pcall(SetVehicleUndriveable, v, false)
+            end
+            H.toast("Vehicle disabled")
+        end)
 end
 
--- Explode Vehicle: the pilot goes out through the Kick sequence and the
--- body takes the seat; the explosion is sent while that seat still owns
--- the entity - the control check on the native is satisfied by the
--- driver seat, which is why firing it after the return path could be
--- filtered. The seat closes right after the blast, before the body can
--- eat the damage. Fallback chain: NETWORK_EXPLODE_VEHICLE (server path),
--- EXPLODE_VEHICLE (local engine blast), EXPLODE_VEHICLE_IN_CUTSCENE,
--- then a rocket blast on the chassis.
+-- Explode Vehicle: a present pilot is kicked with the same sequence (the base
+-- Kick row), the body is put back out, then NetworkExplodeVehicle - the
+-- vehicle-attached explosion the server accepts (the event carries
+-- f210 != 0) - is sent. No raw ADD_EXPLOSION is ever sent from this module.
 H.explodeVehicle = function(veh)
     H.job(function(gen)
         if not H.alive(gen) or not DoesEntityExist(veh) then return end
-        if not H.beginDance(veh, gen) then
-            if H.alive(gen) then H.toast("Carjack failed") end
-            return
+        local driver = 0
+        if type(GetPedInVehicleSeat) == "function" then
+            local ok, value = pcall(GetPedInVehicleSeat, veh, -1)
+            if ok then driver = value end
         end
-        if H.alive(gen) then H.wait(60) end
+        if driver ~= 0 and driver ~= PlayerPedId() then
+            if H.beginDance(veh, gen) then
+                H.endDance()
+                if H.alive(gen) then H.wait(60) end
+            end
+        end
         if not H.alive(gen) or not DoesEntityExist(veh) then return end
         local ok = pcall(NetworkExplodeVehicle, veh, true, false, false)
-        if not ok and type(ExplodeVehicle) == "function" then
-            ok = pcall(ExplodeVehicle, veh, true, false)
-        end
         if not ok and type(ExplodeVehicleInCutscene) == "function" then
-            ok = pcall(ExplodeVehicleInCutscene, veh, true)
+            pcall(ExplodeVehicleInCutscene, veh, true)
         end
-        if not ok and type(AddExplosion) == "function" then
-            local c = GetEntityCoords(veh)
-            pcall(AddExplosion, c.x, c.y, c.z + 0.6, 2, 1.0, true, false, 1.0)
-        end
-        if H.alive(gen) then H.wait(60) end
-        H.endDance()
         H.toast("Vehicle exploded")
     end)
 end
@@ -43489,15 +43414,7 @@ end
 H.launchVehicle = function(veh)
     H.vehicleEffect(veh,
         function(v)
-            -- A 40 N shove on the chassis only tilts it: the launch is a
-            -- velocity write along the camera, hard up, sent while the seat
-            -- still owns the vehicle. The impulse stays as the secondary so
-            -- the car also tumbles instead of climbing straight.
-            local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
-            pcall(SetEntityVelocity, v,
-                dir.x * 22.0, dir.y * 22.0, 38.0)
-            pcall(ApplyForceToEntity, v, 1,
-                dir.x * 90.0, dir.y * 90.0, 140.0,
+            pcall(ApplyForceToEntity, v, 3, 0.0, 0.0, 40.0,
                 0.0, 0.0, 0.0, 0, false, true, true, false, true)
             H.toast("Vehicle launched")
         end)
@@ -43600,9 +43517,9 @@ end
 -- ---------------------------------------------------------------------------
 -- Carousel order is deliberate: core movement and silent mass effects first,
 -- precise and vehicle control next, single-target and projectiles after that,
--- camera/spawn gimmicks last. Fight Party holds the final position by
--- operator order; Destroy Map stays above it as the riskiest spawn action,
--- not as the final row.
+-- camera/spawn gimmicks last. Fight Party and Observe Around hold the last two
+-- positions by operator order; Destroy Map stays above them as the riskiest
+-- spawn action, not as the final row.
 D.actions = {
     { id = "teleport",      label = "Teleport",                 group = "movement",  target = "aim" },
     { id = "rocket_everyone", label = "Rocket in Everyone",     group = "player",    target = "none", range = 300.0 },
@@ -43639,6 +43556,7 @@ D.actions = {
     { id = "black_hole",    label = "Black Hole",               group = "player",    target = "player" },
     { id = "destroy_map",   label = "Destroy Map (VERY RISKY)", group = "spawn",     target = "aim", model = "destroy" },
     { id = "fight_party",   label = "Fight Party (30m)",        group = "player",    target = "none", range = 30.0 },
+    { id = "observe",       label = "Observe Around",           group = "camera",    target = "none" },
 }
 
 H.origin = function()
@@ -43680,7 +43598,29 @@ H.rainVehicle = function(model)
     H.spawnVehicle(model, aim.x, aim.y, aim.z + 30.0, 0.0, 0.0, 0.0, -70.0)
 end
 
+H.applyOrbit = function(dt)
+    local ped = PlayerPedId()
+    if not ped or ped == 0 or not DoesEntityExist(ped) then return end
+    local c = GetEntityCoords(ped)
+    FA.bodyX, FA.bodyY, FA.bodyZ = c.x, c.y, c.z
+    FA.orbitAngle = (FA.orbitAngle or 0.0) + dt * 22.0
+    local a = math.rad(FA.orbitAngle)
+    FA.x = c.x + math.cos(a) * 14.0
+    FA.y = c.y + math.sin(a) * 14.0
+    FA.z = c.z + 3.0
+end
+
 D.run = {}
+
+D.run.observe = function()
+    FA.orbit = not FA.orbit
+    if FA.orbit then
+        FA.orbitAngle = 0.0
+        H.toast("Observe around: ON")
+    else
+        H.toast("Observe around: OFF")
+    end
+end
 
 D.run.teleport = function()
     H.teleportBody()
@@ -44134,6 +44074,8 @@ FA.arm = function()
     FA.nextCollision = 0
     FA.nextListen = 0
     FA.didWork = false
+    FA.orbit = false
+    FA.orbitAngle = 0.0
     FA.hoverPed = 0
     FA.hoverVeh = 0
     FA.guardNames = policy.waveNames
@@ -44166,24 +44108,6 @@ FA.arm = function()
 
     local ok = H.startNative(ped, policy)
     if not ok then ok = H.startScript(ped, policy) end
-    if not ok and math.abs(FA.fov - C.CAM_FOV) > 0.01 then
-        -- A custom FOV requires the declared script camera. When that
-        -- camera cannot be armed (no declaration host, no camera
-        -- primitive, guard refused it), the row must not brick the
-        -- toggle: fall back to the native camera at its fixed FOV and
-        -- tell the row the FOV the camera actually has.
-        FA.fov = C.CAM_FOV
-        FA.cam = 0
-        FA.mode = nil
-        FA.pending = false
-        FA.pendingUntil = 0
-        FA.switchFrom = nil
-        ok = H.startNative(ped, policy)
-        if ok then
-            H.syncSliderRow("Freecam FOV", FA.fov)
-            H.notice("FOV Reset", 2500)
-        end
-    end
 
     if not ok then
         if type(Menu) == "table" then
@@ -44252,6 +44176,8 @@ FA.stop = function(reason)
     FA.didWork = false
     FA.spent = false
     FA.vehicleOnly = false
+    FA.orbit = false
+    FA.orbitAngle = 0.0
     FA.hoverPed = 0
     FA.hoverVeh = 0
     FA.toastText = nil
@@ -44670,29 +44596,6 @@ H.tick = function(now, dt)
                 FA.fov = C.CAM_FOV
                 H.syncSliderRow("Freecam FOV", FA.fov)
                 H.notice("FOV Unavailable", 2500)
-            elseif not FA.declared and math.abs(FA.fov - C.CAM_FOV) > 0.01 then
-                -- A cold arm whose declaration window closed: the
-                -- script camera never rendered, so the native camera
-                -- is still the fallback. Keep the session alive at
-                -- its fixed FOV instead of stopping the freecam.
-                H.stopScriptCam()
-                FA.pending = false
-                FA.pendingUntil = 0
-                FA.declared = false
-                FA.switchFrom = nil
-                FA.fov = C.CAM_FOV
-                local salvaged = H.startNative(PlayerPedId(),
-                    { waveNames = FA.guardNames or {},
-                      electron = FA.vehicleOnly == true })
-                if salvaged then
-                    FA.rendered = true
-                    H.syncSliderRow("Freecam FOV", FA.fov)
-                    H.notice("FOV Reset", 2500)
-                else
-                    H.notice("FOV Camera Unavailable", 3000)
-                    FA.stop("undeclared")
-                    return
-                end
             elseif not H.goLiveScript(now) then
                 H.notice("Freecam Unavailable", 3000)
                 FA.stop("undeclared")
@@ -44723,8 +44626,14 @@ H.tick = function(now, dt)
     end
 
     if not open then
-        H.applyMovement(api, dt, FA.mode == "native")
-        if FA.mode == "native" then H.setCam(api) else H.setScriptCam() end
+        if FA.orbit then
+            H.moveStep(api, dt, FA.mode == "native")
+            H.applyOrbit(dt)
+            if FA.mode == "native" then H.setCam(api) else H.setScriptCam() end
+        else
+            H.applyMovement(api, dt, FA.mode == "native")
+            if FA.mode == "native" then H.setCam(api) else H.setScriptCam() end
+        end
 
         H.updateAim(now)
 
@@ -48543,8 +48452,8 @@ end)(O,S,B,Menu)
 -- sampled every tick, so the walk follows the view without a script camera, a
 -- relative-heading hold, or any other camera write. Control 31 is positive for
 -- backward on the live build, so it is flipped once before the world vector is
--- built. A/D strafe, Z/W forward and S backward. Space/Ctrl is the vertical
--- line (12 m/s, 18 m/s^2 ramp, 28 m/s total cap); ped gravity
+-- built. A/D strafe, Z/W forward and S backward. Space/Ctrl is the fly
+-- vertical line (12 m/s, 18 m/s^2 ramp, 28 m/s total cap); ped gravity
 -- is disabled only after the first vertical input and integrated manually, so
 -- arming the row leaves the launch frame on normal physics. Collision stays on:
 -- flight, not pass-through.
@@ -48559,6 +48468,13 @@ end)(O,S,B,Menu)
 -- every active frame because the game can re-enable them between ticks.
 -- No task is started, no event, entity, state bag or hook is created.
 --
+-- Authority. The module writes no coordinate and no position. When the
+-- synthetic walk or the vertical write stops landing (the velocity is erased
+-- between ticks), a read-only probe refuses that axis once: the walk hands the
+-- controls back to the vanilla locomotion and the fly hands gravity back to the
+-- game. Nothing is re-asserted, so a server correction can never produce the
+-- rubber-band tick of a client position loop.
+--
 -- There is no new camera observable: no CREATE_CAM, no RENDER_SCRIPT_CAMS and
 -- no SET_GAMEPLAY_CAM_RELATIVE_HEADING. The heading remains replicated; a
 -- server-side rotation heuristic or a human report can still see the spin. The
@@ -48566,8 +48482,9 @@ end)(O,S,B,Menu)
 -- angular, antiaim or desync check.
 --
 -- Suspension matrix: vehicle, dead, ragdoll, falling, in air, parachute,
--- cover, swimming, climbing, jumping, diving, first-person/cinematic view.
--- Speed is deliberately not a suspension input: running must keep spinning.
+-- cover, swimming, climbing, jumping, diving, first-person/cinematic view,
+-- and the fly controller active. Speed is deliberately not a suspension
+-- input: running must keep spinning.
 --
 -- Aim and attack are not suspension inputs: the row stays armed and never
 -- tears down on the trigger. They take the fire-safe branch inside the
@@ -48623,7 +48540,6 @@ end)(O,S,B,Menu)
 --   GET_ENTITY_VELOCITY          0x4805D2B1D8CF94A9 (Entity) -> Vector3
 --   SET_ENTITY_VELOCITY          0x1C99BB7B6E96D16F (Entity, float, float, float) -> void
 --   GET_ENTITY_COORDS            0x3FEF770D40960D5A (Entity, BOOL) -> Vector3
---   SET_ENTITY_COORDS_NO_OFFSET  0x239A3351AC1DA385 (Entity, float, float, float, BOOL, BOOL, BOOL) -> void
 --   IS_CONTROL_PRESSED           0xF3A21BCD95725A4A (int, int) -> bool
 --   GET_DISABLED_CONTROL_NORMAL  0x11E65974A982637C (int, int) -> float
 --   DISABLE_CONTROL_ACTION       0xFE99B66D079CF6BC (int, int, BOOL) -> void
@@ -48679,8 +48595,7 @@ local SP = (function(O)
         gravityOff = false,
         airControlsOff = false,
         vz = 0.0,
-        verticalRefused = false,
-        moveRefused = false,
+        verticalAssist = false,
         hover = false,
         fireSafe = false,
         fireSafeReleased = false,
@@ -48807,9 +48722,9 @@ local SP = (function(O)
         end
     end
 
-    -- Vertical controls: explicit
-    -- vertical 12 m/s, 18 m/s^2 acceleration, 28 m/s total cap. The key
-    -- difference from the previous version is that ped gravity is disabled
+    -- Vertical controls use the explicit fly profile: 12 m/s vertical,
+    -- 18 m/s^2 acceleration, 28 m/s total cap. The key difference from
+    -- the previous version is that ped gravity is disabled
     -- while Spinbot is armed and gravity is integrated here. A velocity write
     -- therefore cannot be cancelled by the engine's own gravity, which was
     -- the source of both "fly does nothing" and "descending but altitude
@@ -48825,8 +48740,8 @@ local SP = (function(O)
     -- Read the action first, then the disabled-control value, then the raw
     -- Susano key state. Space/Ctrl are disabled while Spinbot is armed so a
     -- held fly key cannot open a parachute or start a jump task; the disabled
-    -- read is what keeps the same key available to the fly controller. The same
-    -- disabled read feeds the vertical controller.
+    -- read is what keeps the same key available to the fly controller. This
+    -- is the same input path the vertical controller uses.
     local function controlDown(control, vk)
         local ok, value = pcall(IsControlPressed, 0, control)
         if ok and (value == true or value == 1) then return true end
@@ -48877,11 +48792,10 @@ local SP = (function(O)
     local function engageAirState()
         setAirControlsOff(true)
         if not setGravityOff(true) then
-            -- No position backstop exists any more: if the runtime refuses the
-            -- gravity flag, the vertical line turns off instead of being
-            -- carried by coordinate writes.
-            SP.verticalRefused = true
-            O.log("spin: gravity flag refused; fly off")
+            -- No position assist exists to backstop a refused gravity flag.
+            -- The vertical write is still attempted; the read-only probe hands
+            -- the vertical back to the engine if the write does not land.
+            O.log("spin: gravity flag refused; velocity only")
         end
     end
 
@@ -49137,10 +49051,8 @@ local SP = (function(O)
     end
 
 
-    -- The synthetic walk stays inside the accepted on-foot envelope: 13.5 m/s
-    -- is the band the air module uses for its warmup, under the 14 m/s
-    -- detector ceiling. The old 28 m/s write is what a position validator
-    -- rolled back, so the walk can never become an authority fight.
+    -- On-foot envelope. The synthetic walk has no fall read cover of its own,
+    -- so it stays under the reference guard's 14 m/s on-foot speed ceiling.
     local WALK_SPEED = 13.5
     local SPRINT_SPEED = 13.5
 
@@ -49166,14 +49078,14 @@ local SP = (function(O)
         return math.max(value - maxDelta, target)
     end
 
-    -- Fly target is the explicit vertical (12 m/s), ramped
-    -- at the same 18 m/s^2. Once fly has been used, the module latches hover:
+    -- Fly target is the explicit vertical speed (12 m/s), ramped at the
+    -- same 18 m/s^2. Once fly has been used, the module latches hover:
     -- releasing Space/Ctrl keeps the current altitude instead of re-entering
     -- gravity. Ctrl descends, Space climbs, and releasing again holds the new
     -- altitude. The latch is cleared by stop/suspend, where gravity is handed
     -- back to the engine.
     local function verticalVelocity(ped, dt)
-        if SP.verticalRefused or SP.moveRefused then return 0.0 end
+        if SP.verticalRefused then return 0.0 end
         local up, down = flyInput()
         if up ~= down then
             if not SP.gravityOff then engageAirState() end
@@ -49187,6 +49099,7 @@ local SP = (function(O)
         end
         if SP.hover then
             SP.vz = 0.0
+            SP.verticalAssist = false
             SP.vzProbeAt = 0
             return 0.0
         end
@@ -49198,17 +49111,18 @@ local SP = (function(O)
             end
         else
             SP.vz = 0.0
+            SP.verticalAssist = false
             SP.vzProbeAt = 0
         end
         return SP.vz
     end
 
     -- Read-only vertical probe. If the velocity write is being ignored by the
-    -- on-foot task, the measured Z does not move; the vertical line turns off
-    -- instead of being carried by coordinate writes. The latch survives until
-    -- the row is disarmed, so the path cannot oscillate.
+    -- on-foot task, the measured Z does not move; latch the bounded position
+    -- assist. It is cleared on ground/stop, never per probe, so the path cannot
+    -- oscillate between "velocity ignored" and "assist off" every 150 ms.
     local function probeVertical(ped)
-        if SP.moveRefused or SP.verticalRefused then return end
+        if SP.verticalRefused then return end
         local want = SP.vz or 0.0
         if math.abs(want) < 0.75 then
             SP.vzProbeAt = 0
@@ -49228,9 +49142,12 @@ local SP = (function(O)
         if now - SP.vzProbeAt < 150 then return end
         local actual = coords.z - (SP.vzProbeZ or coords.z)
         if math.abs(actual) < 0.02 then
+            -- The task erased the vertical velocity over a full probe window.
+            -- There is no position assist to fall back on: drop the fly state,
+            -- hand gravity back and latch the refusal so it cannot loop.
             SP.verticalRefused = true
-            O.log("spin: vertical refused; fly off")
             releaseAirState()
+            O.log("spin: vertical refused; gravity handed back")
         end
         SP.vzProbeAt = now
         SP.vzProbeZ = coords.z
@@ -49280,10 +49197,13 @@ local SP = (function(O)
         if dist < math.min(0.25, expected * 0.25) or dot < 0.5 then
             SP.moveFails = (SP.moveFails or 0) + 1
             if SP.moveFails >= 2 and not SP.moveRefused then
+                -- The position sample proves the synthetic walk is not landing.
+                -- There is no coordinate fallback: hand the walk back to the
+                -- engine and keep the heading spin. A client position loop is
+                -- the only thing that can produce a server-correction tick.
                 SP.moveRefused = true
-                releaseAirState()
                 setControlsOff(false)
-                O.log("spin: walk refused; heading only")
+                O.log("spin: walk refused; vanilla controls")
             end
         else
             SP.moveFails = 0
@@ -49354,18 +49274,15 @@ local SP = (function(O)
         local vz = verticalVelocity(ped, dt)
         probeVertical(ped)
         local activeVertical = math.abs(vz) > 0.0001
+        local writeVz = SP.verticalRefused and 0.0 or vz
+        if SP.moveRefused then dx, dy = nil, nil end
         if dx or flying or activeVertical then
             local speed = dx and moveSpeed(mag) or 0.0
             if not dx then setControlsOff(false) end
-            if SP.moveRefused then
-                -- The server is rewriting the synthetic walk. There is no
-                -- position backstop and none is added: hand the frame back to
-                -- the vanilla movement and keep only the heading spin.
-                setControlsOff(false)
-            else
-                applyVelocity(ped, dx or 0.0, dy or 0.0, speed, vz)
-                if dx then probeMovement(ped, dx, dy, speed) end
-            end
+            -- Velocity only. A refused axis is never re-asserted by a
+            -- coordinate write; the probes hand it back to the engine.
+            applyVelocity(ped, dx or 0.0, dy or 0.0, speed, writeVz)
+            if dx then probeMovement(ped, dx, dy, speed) end
         else
             SP.probeAt = 0
             SP.moveFails = 0
@@ -49461,7 +49378,6 @@ local SP = (function(O)
         SP.vzProbeAt = 0
         SP.vzProbeZ = nil
         SP.vzProbeWant = 0.0
-        SP.positionMove = false
         SP.probeAt = 0
         SP.moveFails = 0
         SP.lastActual = nil
@@ -49527,8 +49443,8 @@ local SP = (function(O)
         SP.vz = 0.0
         SP.fireSafe = false
         SP.fireSafeReleased = false
-        SP.moveRefused = false
         SP.verticalRefused = false
+        SP.moveRefused = false
         SP.probeAt = 0
         SP.moveFails = 0
         SP.ped = 0
@@ -49568,8 +49484,10 @@ local SP = (function(O)
             speed = SP.speed,
             calls = SP.stats.calls,
             moves = SP.stats.moves,
-            positionWrites = 0,
-            verticalWrites = 0,
+            positionWrites = SP.stats.positionWrites,
+            verticalWrites = SP.stats.verticalWrites,
+            positionMove = false,
+            verticalAssist = false,
             moveRefused = SP.moveRefused,
             verticalRefused = SP.verticalRefused,
             hover = SP.hover,
@@ -49755,7 +49673,8 @@ local SP = (function(O)
     if type(O.every) == "function" then
         local build = O.build
         -- The game can re-enable Space/Ctrl between ticks. Re-disable every
-        -- scheduler frame while the disabled read keeps the fly keys usable.
+        -- scheduler frame, exactly like the fly gate, while the disabled
+        -- read keeps the fly keys usable.
         O.every("spin_air_controls", 0, function()
             if not SP.active or not SP.airControlsOff then return end
             if build ~= nil and O.build ~= build then return end
@@ -52217,7 +52136,7 @@ local function installMovement()
     includeSolo = {
         name = "Include Solo Session",
         type = "toggle",
-        value = false,
+        value = true,
         onClick = function(value)
             includeSolo.value = value and true or false
             -- The modifier is live: toggling it while No Clip is already armed
@@ -60769,31 +60688,6 @@ local function installLumiaFeatures()
             local ped = PlayerPedId()
             if not LFIsPed(ped) then return end
             local pos = GetEntityCoords(ped)
-            local clock = GetGameTimer()
-            -- A death/respawn teleport is never a bring. The hold covers the
-            -- fade, the spawn drop and the first seconds of the new body.
-            if O.Ctx and O.Ctx.dead then
-                X._bringDeadAt = clock
-                X.antiBringPos = nil
-                return
-            end
-            if X._bringDeadAt and clock - X._bringDeadAt < 12000 then
-                X.antiBringPos = nil
-                return
-            end
-            local fading = false
-            if type(IsScreenFadingOut) == "function" then
-                local okFade, value = pcall(IsScreenFadingOut)
-                fading = okFade and value == true or false
-            end
-            if not fading and type(IsScreenFadingIn) == "function" then
-                local okFade, value = pcall(IsScreenFadingIn)
-                fading = okFade and value == true or false
-            end
-            if fading then
-                X.antiBringPos = nil
-                return
-            end
             if type(Menu) == "table" then
                 if Menu.freecamEnabled == true or Menu.__vgdLfNoclip == true
                     or Menu.__vgdAirNoclip == true
@@ -63742,7 +63636,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-13-r173"
+local MENU_REV = "2026-12-13-r170"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
