@@ -40333,6 +40333,22 @@ H.goLiveScript = function(now)
         return false
     end
 
+    -- A live FOV switch from the native camera holds the declaration (when the
+    -- guard asks for one) on the last native frame. Release the native lock
+    -- and its hooks only now; the pose is refreshed from the gameplay camera
+    -- so the script camera opens on the frame the operator is already seeing.
+    if FA.switchFrom == "native" then
+        local rot = H.camRot()
+        FA.pitch, FA.yaw = rot.x, rot.z
+        local api = H.susano()
+        if api and type(api.LockCameraPos) == "function" then
+            pcall(api.LockCameraPos, false)
+        end
+        H.removeBypass()
+        FA.switchFrom = nil
+        FA.mode = "script"
+    end
+
     FA.pending = false
     FA.rendered = true
     FA.didWork = true
@@ -40414,6 +40430,158 @@ H.stopScriptCam = function()
         FA.cam = 0
     end
     FA.rendered = false
+end
+
+-- ---------------------------------------------------------------------------
+-- LIVE FOV SWITCH
+--
+-- The native gameplay camera is fixed at CAM_FOV: its FOV hook is what keeps
+-- the client guard reading a normal camera, so any other FOV is a script
+-- camera. A live slider change swaps the camera in place instead of asking the
+-- operator to re-arm: the new camera opens on the exact pose the old one is
+-- looking at, the frame is handed over before the native lock is released, and
+-- the same declaration path a cold arm uses is reused when a guard is present.
+-- When the guard refuses the script camera the change is refused too and the
+-- row reports the FOV the camera actually has.
+-- ---------------------------------------------------------------------------
+H.switchFovScript = function()
+    if FA.mode ~= "native" or not FA.active or FA.pending then return false end
+    if type(CreateCam) ~= "function"
+        and type(CreateCamWithParams) ~= "function" then
+        return false
+    end
+
+    local waveNames = type(FA.guardNames) == "table" and FA.guardNames or {}
+    local strict = #waveNames > 0
+        or (type(S) == "table" and type(S.strictTargets) == "function"
+            and S.strictTargets() > 0)
+    local host = nil
+    if #waveNames > 0 then
+        host = H.injectionHost(waveNames)
+    end
+    if strict and not host then
+        H.emit("fov switch refused: no declaration host")
+        return false
+    end
+
+    -- The native lock owns the position, the mouse owns the rotation; read the
+    -- rotation now so the script camera opens on the frame being looked at.
+    local rot = H.camRot()
+    FA.pitch, FA.yaw = rot.x, rot.z
+
+    local cam = 0
+    if type(CreateCam) == "function" then
+        local okCam, created = pcall(CreateCam, C.CAM_NAME, true)
+        if okCam and type(created) == "number" and created ~= 0 then
+            cam = created
+            pcall(SetCamCoord, cam, FA.x, FA.y, FA.z)
+            pcall(SetCamRot, cam, FA.pitch, 0.0, FA.yaw, 2)
+            if type(SetCamFov) == "function" then pcall(SetCamFov, cam, FA.fov) end
+        end
+    end
+    if cam == 0 and type(CreateCamWithParams) == "function" then
+        local okCam, created = pcall(CreateCamWithParams, C.CAM_NAME,
+            FA.x, FA.y, FA.z, FA.pitch, 0.0, FA.yaw, FA.fov, true, 2)
+        if okCam and type(created) == "number" and created ~= 0 then
+            cam = created
+        end
+    end
+    if cam == 0 then return false end
+
+    if type(SetCamFarClip) == "function" then
+        pcall(SetCamFarClip, cam, C.CAM_FAR)
+    end
+
+    if host and H.declareCamera(cam, host, waveNames) then
+        FA.cam = cam
+        FA.rendered = false
+        FA.pending = true
+        FA.pendingUntil = O.now() + C.DECLARE_MS
+        FA.switchFrom = "native"
+        H.emit("fov switch pending declaration host=%s", tostring(host))
+        return true
+    end
+    if strict then
+        -- The declaration export failed while the guard demands one.
+        pcall(DestroyCam, cam, false)
+        return false
+    end
+
+    -- Hand the screen over while both cameras sit on the same pose, then drop
+    -- the native lock. Same frame, so the change is a cut in name only.
+    pcall(SetCamActive, cam, true)
+    if type(RenderScriptCams) == "function" then
+        pcall(RenderScriptCams, true, false, 0, true, true)
+    end
+    local api = H.susano()
+    if api and type(api.LockCameraPos) == "function" then
+        pcall(api.LockCameraPos, false)
+    end
+    H.removeBypass()
+    H.installScreenHooks()
+
+    FA.mode = "script"
+    FA.cam = cam
+    FA.rendered = true
+    FA.didWork = true
+    H.emit("fov switch -> script fov=%.1f", FA.fov)
+    return true
+end
+
+-- Script camera at CAM_FOV back to the stealthier native camera. Both cameras
+-- consume the same mouse input, so they usually point within a few degrees of
+-- each other; a larger gap would cut the view and the script camera at
+-- CAM_FOV is visually identical anyway, so the switch is simply skipped then.
+H.switchFovNative = function()
+    if FA.mode ~= "script" or not FA.active or FA.pending then return false end
+    if FA.cam == 0 then return false end
+    local api = H.susano()
+    if not api or type(api.LockCameraPos) ~= "function"
+        or type(api.SetCameraPos) ~= "function" then
+        return false
+    end
+
+    local rot = H.camRot()
+    local dy = FA.yaw - rot.z
+    while dy > 180.0 do dy = dy - 360.0 end
+    while dy < -180.0 do dy = dy + 360.0 end
+    local dp = FA.pitch - rot.x
+    if math.abs(dy) > 8.0 or math.abs(dp) > 8.0 then return false end
+
+    H.installBypass()
+    local strict = (type(FA.guardNames) == "table" and #FA.guardNames > 0)
+        or (type(S) == "table" and type(S.strictTargets) == "function"
+            and S.strictTargets() > 0)
+    if strict and not FA.hookFov and not FA.camGrace then
+        H.removeBypass()
+        return false
+    end
+
+    local okLock, lockResult = pcall(api.LockCameraPos, true)
+    if not okLock or lockResult == false then
+        H.removeBypass()
+        return false
+    end
+    if not H.setNativePos(api) then
+        pcall(api.LockCameraPos, false)
+        H.removeBypass()
+        return false
+    end
+
+    local scriptCam = FA.cam
+    if type(RenderScriptCams) == "function" then
+        pcall(RenderScriptCams, false, false, 0, true, true)
+    end
+    if type(SetCamActive) == "function" then pcall(SetCamActive, scriptCam, false) end
+    if type(DestroyCam) == "function" then pcall(DestroyCam, scriptCam, false) end
+
+    FA.cam = 0
+    FA.mode = "native"
+    FA.hookFov = FA.hooks.fov ~= nil
+    FA.rendered = true
+    FA.didWork = true
+    H.emit("fov switch -> native range=%d", math.floor(FA.range))
+    return true
 end
 
 
@@ -42382,6 +42550,7 @@ FA.arm = function()
     FA.hoverPed = 0
     FA.hoverVeh = 0
     FA.guardNames = policy.waveNames
+    FA.switchFrom = nil
     FA.toastText = nil
     FA.toastUntil = 0
     FA.seatVeh = 0
@@ -42454,10 +42623,14 @@ FA.stop = function(reason)
 
     if FA.mode == "native" then
         H.stopNative()
-    else
+    end
+    -- A native camera never owns a script camera, but a FOV switch that is
+    -- still waiting on its declaration owns a pending one: destroy it too.
+    if FA.mode == "script" or FA.cam ~= 0 then
         H.stopScriptCam()
     end
     H.removeBypass()
+    FA.switchFrom = nil
 
     H.releaseAlpha()
     H.releaseBody()
@@ -42515,11 +42688,11 @@ FA.isActive = function()
     return FA.active
 end
 
--- Two surfaces own a Freecam Speed row (Exploit and Lumia > Freecam). Without
+-- Two surfaces own each freecam slider (Exploit and Lumia > Freecam). Without
 -- a mirror the stale row wins at arm time, because H.syncMenu applies every
 -- row with that name in category order. One write keeps both rows on the value
 -- the camera is actually using.
-H.syncSpeedRows = function(value)
+H.syncSliderRow = function(name, value)
     if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then return end
     for i = 1, #Menu.Categories do
         local category = Menu.Categories[i]
@@ -42529,7 +42702,7 @@ H.syncSpeedRows = function(value)
                 if type(tab) == "table" and type(tab.items) == "table" then
                     for k = 1, #tab.items do
                         local item = tab.items[k]
-                        if type(item) == "table" and item.name == "Freecam Speed"
+                        if type(item) == "table" and item.name == name
                             and item.type == "slider" then
                             item.value = value
                         end
@@ -42543,7 +42716,7 @@ end
 FA.setSpeed = function(value)
     if type(value) ~= "number" then return FA.speed end
     FA.speed = math.max(C.SPEED_MIN, math.min(C.SPEED_MAX, value))
-    H.syncSpeedRows(FA.speed)
+    H.syncSliderRow("Freecam Speed", FA.speed)
     return FA.speed
 end
 
@@ -42566,12 +42739,45 @@ FA.setFov = function(value)
     if type(value) ~= "number" then return FA.fov end
     local nextFov = math.max(C.FOV_MIN, math.min(C.FOV_MAX, value))
     if math.abs(nextFov - FA.fov) < 0.001 then return FA.fov end
+
+    local previous = FA.fov
     FA.fov = nextFov
-    if FA.mode == "script" and FA.cam ~= 0 then
-        H.applyScriptFov()
-    elseif FA.mode == "native" and math.abs(FA.fov - C.CAM_FOV) > 0.01 then
-        H.notice("FOV Applies On Next Activation", 2500)
+
+    if FA.active and FA.pending and FA.switchFrom == "native" then
+        -- A native-to-script switch is waiting on its declaration. Walking the
+        -- row back to CAM_FOV drops the pending camera and keeps the native
+        -- frame that never stopped rendering; any other value is applied to
+        -- the camera that is about to take the screen.
+        if math.abs(FA.fov - C.CAM_FOV) <= 0.01 then
+            H.stopScriptCam()
+            FA.pending = false
+            FA.pendingUntil = 0
+            FA.switchFrom = nil
+            FA.rendered = true
+        elseif type(SetCamFov) == "function" and FA.cam ~= 0 then
+            pcall(SetCamFov, FA.cam, FA.fov)
+        end
+    elseif FA.active then
+        if FA.mode == "script" then
+            -- The script camera takes any FOV live. Returning to CAM_FOV also
+            -- tries the stealthier native camera; when that handover cannot be
+            -- made seamless the script camera keeps the value, visually equal.
+            H.applyScriptFov()
+            if math.abs(FA.fov - C.CAM_FOV) <= 0.01 then
+                H.switchFovNative()
+            end
+        elseif FA.mode == "native" then
+            -- The native gameplay camera has no FOV setter. A guard that
+            -- refuses the script camera keeps the native FOV, so the row must
+            -- report the truth instead of a value the camera never took.
+            if not H.switchFovScript() then
+                FA.fov = previous
+                H.notice("FOV Unavailable", 2500)
+            end
+        end
     end
+
+    H.syncSliderRow("Freecam FOV", FA.fov)
     if type(FA.onFovChange) == "function" then
         pcall(FA.onFovChange, FA.fov)
     end
@@ -50568,6 +50774,25 @@ local function installVoice()
         end,
     }
 
+    -- The FOV row belongs with the camera controls, not in Global settings:
+    -- CAM_FOV keeps the native stealth camera and any other value selects the
+    -- script camera, so the row is what decides how the freecam renders. It
+    -- applies live while the camera is up (see FA.setFov) and is mirrored on
+    -- Lumia > Freecam by H.syncSliderRow.
+    local freecamFov
+    freecamFov = {
+        name = "Freecam FOV",
+        type = "slider",
+        value = FA.getFov(),
+        min = 30,
+        max = 120,
+        step = 1,
+        onClick = function(value)
+            freecamFov.value = FA.setFov(value)
+            return freecamFov.value
+        end,
+    }
+
     VC.onChange = function(active)
         toggle.value = active
         if not active then private.value = false end
@@ -50586,10 +50811,12 @@ local function installVoice()
             local item = host.items[i]
             if item.name == "Freecam" or item.name == "Freecam Speed"
                 or item.name == "Freecam Listen (m)" or item.name == "Crosshair"
+                or item.name == "Freecam FOV"
                 or (item.isSeparator and item.separatorText == "Freecam") then
                 table.remove(host.items, i)
             end
         end
+        table.insert(host.items, 1, freecamFov)
         table.insert(host.items, 1, freecamListen)
         table.insert(host.items, 1, freecamSpeed)
         table.insert(host.items, 1, freecamCross)
@@ -50940,38 +51167,46 @@ local function installSettingsDefaults()
     Menu.ScrollbarPosition = position
     scroll.selected = (position == 2) and 2 or 1
 
-    -- The native gameplay camera exposes GET_GAMEPLAY_CAM_FOV but no setter.
-    -- A non-default FOV is therefore a script-camera feature; the freecam
-    -- native path stays at 55.0 so the FOV hook keeps returning the value the
-    -- client guard reads. The row lives in Settings, next to the other camera
-    -- defaults, and is synchronised by H.syncMenu before every arm.
-    local fov = findItem("Settings", "General", "Freecam FOV")
-    if not fov then
-        general.items[#general.items + 1] = {
-            name = "",
-            isSeparator = true,
-            separatorText = "Freecam",
-        }
-        fov = {
-            name = "Freecam FOV",
-            type = "slider",
-            value = FA.getFov(),
-            min = 30,
-            max = 120,
-            step = 1,
-            onClick = function(value)
-                fov.value = FA.setFov(value)
-                return fov.value
-            end,
-        }
-        general.items[#general.items + 1] = fov
+    -- Freecam FOV is a freecam control, not a global default: it lives with
+    -- the camera rows in Exploit and in Lumia > Freecam. Purge the row and the
+    -- empty section header earlier builds added here, so a reload cannot keep
+    -- a stale slider that no longer drives the camera.
+    local items = general.items
+    local i = 1
+    while i <= #items do
+        local item = items[i]
+        if type(item) == "table" and item.name == "Freecam FOV" then
+            table.remove(items, i)
+        else
+            i = i + 1
+        end
     end
-    fov.min = 30
-    fov.max = 120
-    fov.step = 1
-    fov.value = FA.getFov()
-    FA.onFovChange = function(value)
-        fov.value = value
+    i = 1
+    while i <= #items do
+        local item = items[i]
+        if type(item) == "table" and item.isSeparator == true
+            and item.separatorText == "Freecam" then
+            local empty = true
+            local j = i + 1
+            while j <= #items do
+                local row = items[j]
+                if type(row) == "table" and row.isSeparator == true then
+                    break
+                end
+                if type(row) ~= "table" or row.name ~= "" then
+                    empty = false
+                    break
+                end
+                j = j + 1
+            end
+            if empty then
+                table.remove(items, i)
+            else
+                i = i + 1
+            end
+        else
+            i = i + 1
+        end
     end
 
     return true
@@ -61194,6 +61429,13 @@ local function installLumiaFeatures()
                 FA.setRange(value)
             end
         end))
+        Add(freecamTab, Slider("Freecam FOV",
+            type(FA) == "table" and type(FA.getFov) == "function"
+                and FA.getFov() or 55.0, 30, 120, 1, function(value)
+            if type(FA) == "table" and type(FA.setFov) == "function" then
+                FA.setFov(value)
+            end
+        end))
         LF.items.extraHear = Add(freecamTab,
             Toggle("Hear Players", true, function(value)
                 return LF.ExtraSetFreecamHear(value)
@@ -62870,3 +63112,196 @@ Menu.__vgdTagTrollRisk = function()
             item.risk = harmful[item.name] or nil
         end
     end
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- BUILD
+-- ---------------------------------------------------------------------------
+local function build()
+    if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then
+        return false
+    end
+
+    removeLegacyEntries()
+    installBypassProfiles()
+    installBlockedEvents()
+    installSeed()
+    installMovement()
+    installVoice()
+    installLockPlayer()
+    installUncuff()
+    installCombatUnlock()
+    installSettingsDefaults()
+    installProtection()
+    installCrasher()
+    installServerActions()
+    Menu.__vgdInstallBan()
+    installSink()
+    installFlash()
+    installExplodeVehicle()
+    installFightParty()
+    installVehicleSpoof()
+    installRampFix()
+    installLumiaFeatures()
+    Menu.__vgdInstallSearch()
+    reorderMainCategories()
+    reorderPlayerTabs()
+    reorderExploitTabs()
+    Menu.__vgdStartTargetWatch()
+
+    -- Re-check after the new categories are installed. This catches a stale
+    -- category that was appended while the old menu table was still alive.
+    purgeLegacyCategories()
+
+    -- Enforce the operator-facing Lumia surface after every installer and the
+    -- legacy purge: one "Lumia" page, no Visual tab, Online rows mirrored.
+    if type(Menu.__vgdEnforceLumiaSurface) == "function" then
+        Menu.__vgdEnforceLumiaSurface()
+    end
+
+    -- The Troll markers land after the Lumia merge and the legacy purge, so a
+    -- row mounted by any installer is covered exactly once.
+    if type(Menu.__vgdTagTrollRisk) == "function" then
+        Menu.__vgdTagTrollRisk()
+    end
+
+    -- If an old script calls AddCategory after us, keep the legacy tab out.
+    if type(Menu.AddCategory) == "function" and not Menu.__vgd_category_guard then
+        local rawAddCategory = Menu.AddCategory
+        Menu.__vgd_category_guard = true
+        Menu.AddCategory = function(category, extra)
+            if isLegacyCategory(category) then return nil end
+            return rawAddCategory(category, extra)
+        end
+    end
+
+    -- Install after every other surface wrapper so the snow pass is the last
+    -- thing painted over the menu for this frame.
+    installSnowfall()
+    installSelfTargetRowFilter()
+
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- BOOT
+-- ---------------------------------------------------------------------------
+function UI.boot()
+    O.log("build %s", MENU_REV)
+    O.thread()
+
+    -- Delete/Backspace fallback poll. 40 ms is faster than a frame at 30 FPS
+    -- and cheap enough for two GetAsyncKeyState calls. The frame-accurate
+    -- caller is the hook loader.lua injects into Menu.HandleInput; this one
+    -- keeps both close keys working if the remote library ever loses that
+    -- marker. Register it before A.boot() so a protection arm error cannot
+    -- leave the menu without its close keys.
+    O.every("menuHide", 40, Menu.__vgdDeleteTick, 0)
+
+    -- Scan before arming the firewall and installing the Bypass rows so only
+    -- real resources appear and the firewall does not trigger a second scan.
+    S.scan()
+    A.boot()
+    if type(CU) == "table" and type(CU.arm) == "function"
+        and not CU.isActive() then
+        pcall(CU.arm)
+    end
+    build()
+
+    -- CyberAC keeps its own config tables; arm the gate before the first
+    -- detector pass and re-assert it from the scheduler. The supervisor is
+    -- also the retry path when the resource starts after this loader.
+    S.cyberac.autoArm()
+    O.every("cyberac", 10000, S.cyberac.tick, 2500)
+
+    S.xeroshield.autoArm()
+    O.every("xeroshield", 500, S.xeroshield.tick, 100)
+
+    -- Delayed second pass: a stale menu instance or a late AddCategory call
+    -- cannot keep the old Vanguard category alive.
+    pcall(function()
+        Citizen.CreateThread(function()
+            Citizen.Wait(1200)
+            purgeLegacyCategories()
+        end)
+    end)
+
+    -- The menu is a Susano overlay: while it is visible, WaveShield's anti-exec
+    -- probe sees the cursor leave the centre and the gameplay camera stay
+    -- still. Arm the guard's own overlay exports as soon as the menu becomes
+    -- visible and refresh them every second. This uses the same legitimate
+    -- export path as the manual Bypass row, never a native hook, and closes the
+    -- 5 s export window so the probe cannot accumulate three strikes between
+    -- two scheduler ticks.
+    local lastShieldRefresh = 0
+    O.every("shield", 100, function()
+        -- The declarations are session state, not menu state: a feature can be
+        -- active with the overlay closed. Arm as soon as a guard is known and
+        -- refresh the 5 s windows for the whole session.
+        if not S.suppressOn
+            and (S.suppressible() > 0 or S.strictTargets() > 0) then
+            S.setSuppress(true)
+        end
+        if not S.disableOverlayProbe
+            and (S.suppressible() > 0 or S.strictTargets() > 0) then
+            S.setOverlayProbe(true)
+        end
+        if not S.suppressOn then return end
+        local now = O.now()
+        if now - lastShieldRefresh >= 1000 then
+            lastShieldRefresh = now
+            S.refresh()
+            -- Deferred declarations from native-hook callbacks flush here, on
+            -- the scheduler, never inside the hook. This keeps giveWeapon
+            -- covered even when the strict scan lands a tick after the give.
+            local bridge = Menu.__vgdDeclBridge
+            if type(Menu.__vgdDeclareFlush) == "function"
+                and type(bridge) == "table" and next(bridge.pending or {}) ~= nil then
+                Menu.__vgdDeclareFlush()
+            end
+            -- Every teleport/noclip branch reads the secured timer with a
+            -- 10 s grace. Feed the guard's own local decoder once a second;
+            -- the value is never replicated and the bag name is never
+            -- written, so the server's reserved-bag detector sees nothing.
+            if S.strictTargets() > 0
+                and type(Menu.__vgd_wsSecuredTimer) == "function" then
+                Menu.__vgd_wsSecuredTimer()
+            end
+        end
+    end, 0)
+
+    O.every("scan", 30000, function()
+        if #S.acs == 0 then S.scan() end
+    end, 4000)
+
+    -- GlobalState and the convar can arrive after the loader starts. Refresh
+    -- the exact ban-event name outside the outbound hook; log only on change.
+    O.every("wsBanToken", 30000, function()
+        if type(Menu.__vgd_wsComputeBanNames) ~= "function" then return end
+        local before = Menu.__vgd_wsBanCount or 0
+        local after = Menu.__vgd_wsComputeBanNames()
+        if after ~= before then
+            if after > 0 then
+                wsSay("choke-1 armed  mode=ban-event  names=" .. after .. "  hooks=1")
+            else
+                wsSay("choke-1 waiting  reason=ban-token-unavailable")
+            end
+        end
+    end, 7000)
+
+    O.log("build %s loaded", MENU_REV)
+end
+
+UI.boot()
+
+return UI
+
+
+end)(O,S,E,D,F,V,M,SN,C,G,FL,A,ST,SB,VS,K,L,VC,CU,UC,FA,TP,FP,SP,Menu)
+
+
+end)()
+-- <<< VANGUARD MODULE END
+
+
