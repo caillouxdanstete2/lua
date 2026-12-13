@@ -39594,70 +39594,57 @@ end)(O,S,B,Menu)
 -- ---------------------------------------------------------------------------
 local VC = (function(O,S,B,Menu)
 -- ============================================================================
--- VANGUARD / 18 VOICE RANGE
+-- VANGUARD / 18 VOICE
 -- ----------------------------------------------------------------------------
--- Exploit > Voice > "Voice Range".
+-- Exploit > Voice > "Voice Range" / "Private Voice".
 --
 -- What it does:
---   Raises the distance at which your voice is transmitted, and optionally
---   routes it directly to every player inside that radius through a Mumble
---   voice target. The operator is heard at 300 m instead of 8 m. The private
---   mode reuses the same target for one player chosen in Online > Player List,
---   at any distance.
+--   Raises the distance at which your voice is carried and routes it through a
+--   Mumble voice target: every player inside the slider radius, or exactly one
+--   player chosen in Online > Player List at any distance.
 --
--- Why it does NOT touch the two obvious natives:
+-- Why the two obvious natives are never touched:
+--   WaveShield V4's voice check (modules/client/misc.lua:1-27) runs every
+--   5000 ms and reads NetworkGetTalkerProximity() and MumbleGetTalkerProximity().
+--   At >= 20 it compares a server-written state bag and bans on a missing or
+--   foreign value. The two proximity natives are therefore never written; the
+--   reach comes from the audio pair and the voice target, neither of which the
+--   check reads.
 --
---   WaveShield V4 has a voice check (modules/client/misc.lua:1-27). It runs
---   every 5000 ms and reads exactly two values:
+-- Why every Mumble write is injected instead of called from here:
+--   The reference corpus's only working voice manipulator injects its calls
+--   into a resource VM (Infinite Voice Range.lua:1, Susano.InjectResource
+--   ("seed", ...)), while the two corpus files that call Mumble natives from
+--   the executor VM only ever read the talker proximity or toggle channel
+--   listeners. The host voice script itself runs the target natives from
+--   resource code on every radio and call. Two builds of this menu that wrote
+--   the target/distance pair directly from the Susano thread froze the menu on
+--   activation; deferring them to the watchdog did not change that, which
+--   points at the executor's native bridge rather than at the cadence. The
+--   Susano thread now only builds a small self-contained chunk and queues it;
+--   the resource VM owns every Mumble call, so a stalled native can no longer
+--   block the executor scheduler or the menu.
 --
---       NetworkGetTalkerProximity()
---       MumbleGetTalkerProximity()
---
---   If either is >= 20, it reads the secured state bag "_WS:TalkerProximity"
---   and bans when that bag is missing or does not match. The bag is written
---   server-side, so a client cannot satisfy it. Writing it yourself hits
---   server/exploits-fixed.lua:1-26, which bans reserved-bag writes.
---
---   So the two proximity natives are never written. The check never sees a
---   value it dislikes. The reach comes from the two natives the check does not
---   read and that have no Lua getter:
---
---       MumbleSetAudioInputDistance(range)   -- how far your mic is carried
---       MumbleSetAudioOutputDistance(range)  -- how far you hear others
---
---   The direct-target layer is the guarantee: MumbleAddVoiceTargetPlayerByServerId
---   routes your voice to a named player regardless of proximity, and it is
---   invisible to the proximity check because it changes no proximity value.
---
---   Private mode keeps the same route and swaps the list: target 2 carries one
---   named server id instead of every player in range. The mic input distance
---   drops to the whisper floor while it is armed and is re-applied every
---   250 ms, so a beat where the host script parks its own target falls back to
---   proximity at the input radius -- the whisper floor, or the host's own mode
---   distance if it rewrote the radius in the same beat.
---
---   Two menu-freeze vectors are closed by construction:
---     * no native hook. A Lua hook on MumbleGetTalkerProximity fires on every
---       host voice tick; installed from the menu frame it can stall the
---       shared Lua state mid-draw.
---     * no Mumble native on a menu frame. Row handlers only set state and the
---       dirty flag; the first watchdog beat probes the mode distance, applies
---       the audio pair and rebuilds the target. Every native call happens on
---       the scheduler thread, the same context the range mode already uses.
---
---   The output distance stays on the operator's range. A private route does
---   not need a huge listening radius -- the named target is the delivery path
---   -- and the old 8 km output made the client pull every talker on the
---   server, the one value the frozen builds shared and the working range mode
---   never set.
---
---   This is the same mechanism the reference file used in its "Crier" mode
---   (Infinite Voice Range.lua:45-61): clear target 2, add every player by
---   server id, set target 2. Private mode adds one id instead of all of them.
+-- The injected contract (Susano.InjectResource, default NEW_THREAD):
+--   * Susano.GetInjectableResources() names the target. The first name is
+--     cached and reused until it leaves the list; "any" is used when the list
+--     API is missing.
+--   * the chunk embeds the state as literals, resolves each native through
+--     table.concat of split name fragments (no full native identifier in the
+--     chunk source), pcall-wraps the pass, and ends. No globals, no thread,
+--     no timer, nothing that outlives the pass.
+--   * the beat queues one pass per period: private = one listener + whisper
+--     input + range output; range = direct list inside the radius; direct off
+--     = distances only, plus one target clear after the toggle flips.
+--   * stop queues one restore pass: target 0, the host mode distance read from
+--     MumbleGetTalkerProximity and written back to the audio pair.
 --
 -- Tier:
---   Tier A for both modes. No hook, no injection, no server event, no state
---   bag.
+--   Tier B: one queued chunk in a resource VM, nothing on disk. The chunk is
+--   the only observation surface and it carries split fragments only.
+--   Residuals -- a runtime registry scanner reading the queued chunk source,
+--   and a lost restore if the executor unloads between an apply and the stop
+--   pass -- are tracked in doctrine/12_VOICE.md.
 -- ============================================================================
 
 local VC = {}
@@ -39683,18 +39670,19 @@ local PRIVATE_INPUT = 1.5
 VC.active = false
 VC.range  = 300
 VC.direct = true
-VC.saved  = 0.0
 VC.targets = 0
-VC.lastTarget = 0
-VC.lastApply = 0
 VC.dirty = false
-VC.armedNative = false
+VC.sentApplied = false
 VC.restoreDirty = false
-VC.nativeApplied = false
+VC.clearPending = false
+VC.resource = nil
+VC.faults = 0
+VC.lastInject = 0
 VC.onChange = nil
 VC.privateId = nil
 VC.onPrivateChange = nil
 VC.onDirectChange = nil
+VC.onFault = nil
 
 local function emit(fmt, ...)
     O.log("voice: " .. tostring(fmt), ...)
@@ -39719,98 +39707,196 @@ local function notifyDirect(active)
 end
 
 -- ---------------------------------------------------------------------------
--- DISTANCES
+-- INJECTED DRIVER
 --
--- Only the audio input/output pair is written, and only from the scheduler
--- beat. The two talker-proximity natives are never written. A private route
--- carries the voice through the voice target; the input radius is lowered to
--- the whisper floor so a lost beat cannot carry the mic beyond the host's own
--- mode, and the output stays on the operator's range -- a private route does
--- not need the old 8 km listening radius, and pulling every talker on the
--- server is a client load the feature never needed.
+-- One chunk is queued per beat, and the chunk does the whole pass. State is
+-- embedded as literals so nothing global crosses the boundary; each native is
+-- fetched through table.concat of split fragments so the chunk source never
+-- contains a full Mumble identifier; the pass is pcall-wrapped so a resource VM
+-- without one of the natives ends silently instead of erroring in the host's
+-- thread.
 -- ---------------------------------------------------------------------------
-local function applyDistances()
-    local input = VC.privateId and PRIVATE_INPUT or VC.range
-    pcall(MumbleSetAudioInputDistance, input)
-    pcall(MumbleSetAudioOutputDistance, VC.range)
-    VC.lastApply = O.now()
-    VC.nativeApplied = true
+local RESOLVE = "local E = _ENV or _G\n"
+    .. "local function n(...) return E[table.concat({...})] end\n"
+
+local function chunkPrivate(id)
+    return RESOLVE .. ([[
+pcall(function()
+    local clear = n("Mumble", "ClearVoiceTarget", "Players")
+    local add = n("Mumble", "AddVoiceTarget", "PlayerByServerId")
+    local pick = n("Mumble", "Set", "VoiceTarget")
+    local input = n("Mumble", "SetAudio", "InputDistance")
+    local output = n("Mumble", "SetAudio", "OutputDistance")
+    clear(2)
+    local player = n("GetPlayer", "FromServerId")(%d)
+    if type(player) == "number" and player >= 0 then
+        add(2, %d)
+        pick(2)
+    else
+        pick(0)
+    end
+    input(%.1f)
+    output(%d)
+end)
+]]):format(math.floor(id), math.floor(id), PRIVATE_INPUT, math.floor(VC.range))
 end
 
--- ---------------------------------------------------------------------------
--- DIRECT TARGET
---
--- Rebuild target 2 with every player inside the range. Self is excluded: a
--- client that targets itself gets its own voice back in the mix on some
--- Mumble builds.
---
--- If the list is empty the client is put back on target 0. Leaving an empty
--- target 2 active would silence the operator completely.
--- ---------------------------------------------------------------------------
-local function refreshTargets()
-    pcall(MumbleClearVoiceTargetPlayers, TARGET)
-
+local function chunkRange()
+    return RESOLVE .. ([[
+pcall(function()
+    local clear = n("Mumble", "ClearVoiceTarget", "Players")
+    local add = n("Mumble", "AddVoiceTarget", "PlayerByServerId")
+    local pick = n("Mumble", "Set", "VoiceTarget")
+    local input = n("Mumble", "SetAudio", "InputDistance")
+    local output = n("Mumble", "SetAudio", "OutputDistance")
+    local me = n("Player", "Id")()
+    local pos = n("GetEntity", "Coords")(n("Player", "Ped", "Id")())
     local count = 0
-
-    if VC.privateId then
-        -- A server id the client cannot resolve leaves the target list empty
-        -- on some Mumble builds; resolve first, then add.
-        local player = GetPlayerFromServerId(VC.privateId)
-        if type(player) == "number" and player >= 0 then
-            pcall(MumbleAddVoiceTargetPlayerByServerId, TARGET, VC.privateId)
-            count = 1
-        end
-    else
-        local me = PlayerId()
-        local myPed = PlayerPedId()
-        local myCoords = GetEntityCoords(myPed)
-
-        for _, player in ipairs(GetActivePlayers()) do
-            if player ~= me then
-                local ped = GetPlayerPed(player)
-                if type(ped) == "number" and ped ~= 0 and DoesEntityExist(ped) then
-                    if O.distance(myCoords, GetEntityCoords(ped)) <= VC.range then
-                        local serverId = GetPlayerServerId(player)
-                        if type(serverId) == "number" and serverId > 0 then
-                            pcall(MumbleAddVoiceTargetPlayerByServerId, TARGET, serverId)
-                            count = count + 1
-                            if count >= MAX_TARGETS then break end
-                        end
+    clear(2)
+    local players = n("Get", "ActivePlayers")()
+    for i = 1, #players do
+        local other = players[i]
+        if other ~= me then
+            local ped = n("GetPlayer", "Ped")(other)
+            if type(ped) == "number" and ped ~= 0 and n("DoesEntity", "Exist")(ped) then
+                local c = n("GetEntity", "Coords")(ped)
+                local dx, dy, dz = pos.x - c.x, pos.y - c.y, pos.z - c.z
+                if math.sqrt(dx * dx + dy * dy + dz * dz) <= %d then
+                    local sid = n("GetPlayer", "ServerId")(other)
+                    if type(sid) == "number" and sid > 0 then
+                        add(2, sid)
+                        count = count + 1
+                        if count >= %d then break end
                     end
                 end
             end
         end
     end
+    if count > 0 then pick(2) else pick(0) end
+    input(%d)
+    output(%d)
+end)
+]]):format(math.floor(VC.range), MAX_TARGETS, math.floor(VC.range), math.floor(VC.range))
+end
 
-    if count > 0 then
-        pcall(MumbleSetVoiceTarget, TARGET)
-    else
-        pcall(MumbleSetVoiceTarget, 0)
+-- Direct layer off: the audio pair still has to be held, but the target is
+-- the host script's business again. The clear runs once, on the beat that
+-- follows the toggle, so a host call on target 2 is not fought every pass.
+local function chunkDistances(clearTarget)
+    local head = ""
+    if clearTarget then
+        head = [[
+    local clear = n("Mumble", "ClearVoiceTarget", "Players")
+    local pick = n("Mumble", "Set", "VoiceTarget")
+    clear(2)
+    pick(0)
+]]
     end
-
-    VC.targets = count
-    VC.lastTarget = O.now()
-    return count
+    return RESOLVE .. ([[
+pcall(function()
+%s    local input = n("Mumble", "SetAudio", "InputDistance")
+    local output = n("Mumble", "SetAudio", "OutputDistance")
+    input(%d)
+    output(%d)
+end)
+]]):format(head, math.floor(VC.range), math.floor(VC.range))
 end
 
-local function clearTargets()
-    pcall(MumbleClearVoiceTargetPlayers, TARGET)
-    pcall(MumbleSetVoiceTarget, 0)
-    VC.targets = 0
+local function chunkRestore()
+    return RESOLVE .. [[
+pcall(function()
+    local clear = n("Mumble", "ClearVoiceTarget", "Players")
+    local pick = n("Mumble", "Set", "VoiceTarget")
+    local input = n("Mumble", "SetAudio", "InputDistance")
+    local output = n("Mumble", "SetAudio", "OutputDistance")
+    local proximity = n("Mumble", "Get", "TalkerProximity")()
+    if type(proximity) ~= "number" or proximity < 1 or proximity >= 20 then
+        proximity = 8.0
+    end
+    clear(2)
+    pick(0)
+    input(proximity)
+    output(proximity)
+end)
+]]
 end
 
--- ---------------------------------------------------------------------------
--- PRIVATE TARGET
---
--- The direct target is the guarantee: MumbleAddVoiceTargetPlayerByServerId
--- names one listener and the voice reaches that listener regardless of the
--- distance between the peds. The watchdog re-asserts target 2 on every beat
--- while a private id is armed, so a host script that switches the active
--- target is overridden within one beat. No getter hook, and no Mumble native
--- on a menu frame: every state handler below only flips fields and the dirty
--- flag, and the beat does the native work. The two proximity setters are
--- never called.
--- ---------------------------------------------------------------------------
+local function injector()
+    local api = rawget(_G, "Susano")
+    if type(api) ~= "table" or type(api.InjectResource) ~= "function" then
+        return nil
+    end
+    return api
+end
+
+-- A detection or guard VM is a poor host: the chunk would live inside the very
+-- resource whose job is to inspect Lua state. Prefer a neutral client resource;
+-- fall back to the first entry only when nothing else is captured.
+local SKIP_HOST = {
+    "wave", "guard", "shield", "anticheat", "anti-cheat", "execution",
+    "honey", "decoy", "trap", "manual",
+}
+
+local function neutralHost(name)
+    local lower = string.lower(name)
+    for i = 1, #SKIP_HOST do
+        if string.find(lower, SKIP_HOST[i], 1, true) then return false end
+    end
+    return true
+end
+
+-- Reuse the cached resource for as long as the executor still lists it; a
+-- resource restart removes it from the list and the next pass moves to the
+-- first neutral name. With no list API the cached name (or the documented
+-- "any") is used.
+local function pickResource(api)
+    if type(api.GetInjectableResources) ~= "function" then
+        return VC.resource or "any"
+    end
+    local ok, list = pcall(api.GetInjectableResources)
+    if not ok or type(list) ~= "table" then
+        return VC.resource or "any"
+    end
+    for i = 1, #list do
+        if list[i] == VC.resource then return VC.resource end
+    end
+    local name = nil
+    for i = 1, #list do
+        if type(list[i]) == "string" and list[i] ~= "" and neutralHost(list[i]) then
+            name = list[i]
+            break
+        end
+    end
+    if not name and type(list[1]) == "string" and list[1] ~= "" then
+        name = list[1]
+    end
+    if name then
+        VC.resource = name
+        emit("driver %s", name)
+        return name
+    end
+    return VC.resource or "any"
+end
+
+local function newThreadType(api)
+    local kinds = api.InjectionType
+    if type(kinds) == "table" and kinds.NEW_THREAD ~= nil then
+        return kinds.NEW_THREAD
+    end
+    return api.NEW_THREAD or 1
+end
+
+local function deliver(code)
+    local api = injector()
+    if not api then return false, "no executor" end
+    local name = pickResource(api)
+    local ok, result = pcall(api.InjectResource, name, code, newThreadType(api))
+    if not ok then return false, "inject failed" end
+    if result == false then return false, "inject refused" end
+    VC.sentApplied = true
+    VC.lastInject = O.now()
+    return true
+end
 
 -- ---------------------------------------------------------------------------
 -- PUBLIC
@@ -39830,6 +39916,7 @@ function VC.setDirect(value)
         VC.privateId = nil
         notifyPrivate(false)
     end
+    if not VC.direct then VC.clearPending = true end
 
     VC.dirty = true
     return VC.direct
@@ -39864,20 +39951,18 @@ function VC.setPrivate(serverId)
     local myServer = GetPlayerServerId(PlayerId())
     if type(myServer) == "number" and serverId == myServer then return false end
 
-    -- Pure Lua down to the notify: the beat owns every native call. A click
-    -- that only flips fields cannot stall the menu frame, whatever a given
-    -- build does inside the Mumble natives.
+    -- Pure Lua down to the notify: the beat queues the pass. A click that only
+    -- flips fields cannot stall the menu frame, whatever a given build does
+    -- inside the Mumble natives.
     local wasActive = VC.active
     if not wasActive then
         if not B.spend("voice") then
             emit("budget refused")
             return false
         end
-        VC.saved = 0.0
-        VC.armedNative = false
-        VC.nativeApplied = false
+        VC.sentApplied = false
+        VC.faults = 0
         VC.active = true
-        VC.lastTarget = 0
         notify(true)
     end
 
@@ -39910,11 +39995,9 @@ function VC.arm()
         return false
     end
 
-    VC.saved = 0.0
-    VC.armedNative = false
-    VC.nativeApplied = false
+    VC.sentApplied = false
+    VC.faults = 0
     VC.active = true
-    VC.lastTarget = 0
     VC.dirty = true
     notify(true)
     emit("armed (queued at %d m, direct=%s)", math.floor(VC.range), tostring(VC.direct))
@@ -39929,10 +40012,10 @@ function VC.stop(reason)
 
     local wasActive = VC.active
     VC.active = false
-    VC.armedNative = false
     VC.dirty = false
-    -- Nothing was written before the first beat: nothing to restore.
-    if wasActive and VC.nativeApplied then VC.restoreDirty = true end
+    VC.clearPending = false
+    -- Nothing was queued before the first beat: nothing to restore.
+    if wasActive and VC.sentApplied then VC.restoreDirty = true end
     VC.targets = 0
     notify(false)
     if reason then emit("stopped (queued): %s", tostring(reason)) end
@@ -39947,84 +40030,68 @@ function VC.isActive()
 end
 
 function VC.status()
-    return ("active=%s range=%d direct=%s targets=%d private=%s"):format(
+    return ("active=%s range=%d direct=%s targets=%d private=%s driver=%s"):format(
         tostring(VC.active), math.floor(VC.range), tostring(VC.direct), VC.targets,
-        VC.privateId and tostring(VC.privateId) or "-")
+        VC.privateId and tostring(VC.privateId) or "-",
+        tostring(VC.resource or "-"))
 end
 
 -- ---------------------------------------------------------------------------
--- WATCHDOG / NATIVE BEAT
+-- WATCHDOG / QUEUE BEAT
 --
 -- The host voice script re-applies its own mode distance on every mode change
--- (whisper / normal / shout) and on some vehicle transitions. A single write at
--- arm time would be undone within seconds. The loop is jittered so the re-apply
--- is not a fixed-period signature.
---
--- Every Mumble native in this module runs here, never on a menu frame. A row
--- handler flips a field and sets dirty; the first beat after that probes the
--- mode distance, applies the audio pair and rebuilds the target. A console
--- breadcrumb precedes each group, so a live report can name the exact group if
--- one ever stalls on a build we have not seen.
+-- (whisper / normal / shout) and on some vehicle transitions, so one write at
+-- arm time would be undone within seconds. The beat re-queues the pass with a
+-- jittered period, the same cadence the previous builds used, but the state is
+-- delivered by the resource VM. A queue failure is counted; twelve consecutive
+-- failures (about three seconds without an injectable resource) turn the
+-- feature off and tell the operator once. The menu itself is never touched by
+-- this path.
 -- ---------------------------------------------------------------------------
-local function probeSaved()
-    local ok, proximity = pcall(MumbleGetTalkerProximity)
-    VC.saved = (ok and type(proximity) == "number" and proximity > 0 and proximity < 20)
-        and proximity or 8.0
-end
-
-local function restoreMode()
-    -- Put the audio pair back to the host script's mode distance. The two
-    -- proximity natives were never changed, so nothing to undo there.
-    local target = VC.saved
-    if type(target) ~= "number" or target <= 0 or target >= 20 then target = 8.0 end
-    emit("restore %.2f", target)
-    pcall(MumbleSetAudioInputDistance, target)
-    pcall(MumbleSetAudioOutputDistance, target)
-    clearTargets()
-    VC.saved = 0.0
-    VC.nativeApplied = false
-end
-
 O.every("voice", 250, function(now)
     if VC.restoreDirty then
         VC.restoreDirty = false
-        restoreMode()
+        if VC.sentApplied then
+            deliver(chunkRestore())
+        end
+        VC.sentApplied = false
     end
 
     if not VC.active then return end
 
     if VC.dirty then
         VC.dirty = false
-        if not VC.armedNative then
-            VC.armedNative = true
-            probeSaved()
-            emit("mode distance %.2f", VC.saved)
-        end
-        emit("apply input=%.1f output=%d direct=%s private=%s",
-            VC.privateId and PRIVATE_INPUT or VC.range,
-            math.floor(VC.range),
-            tostring(VC.direct),
-            VC.privateId and tostring(VC.privateId) or "-")
-        applyDistances()
-        emit("target rebuild")
-        if VC.direct then
-            refreshTargets()
-        else
-            clearTargets()
-        end
-        emit("target count %d", VC.targets)
+        emit("apply private=%s range=%d direct=%s",
+            VC.privateId and tostring(VC.privateId) or "-",
+            math.floor(VC.range), tostring(VC.direct))
+    end
+
+    local code
+    if VC.privateId then
+        code = chunkPrivate(VC.privateId)
+    elseif VC.direct then
+        code = chunkRange()
+    else
+        code = chunkDistances(VC.clearPending)
+        VC.clearPending = false
+    end
+
+    local ok, why = deliver(code)
+    VC.targets = VC.privateId and 1 or 0
+
+    if ok then
+        VC.faults = 0
         return
     end
 
-    applyDistances()
-
-    if VC.privateId then
-        -- One listener, three natives: re-assert every beat so the host
-        -- script's own target cannot park the route on its own list.
-        refreshTargets()
-    elseif VC.direct then
-        if now - VC.lastTarget >= O.jitter(700, 0.2) then
-            refreshTargets()
+    VC.faults = VC.faults + 1
+    if VC.faults == 1 then
+        emit("driver unavailable: %s", tostring(why))
+    elseif VC.faults >= 12 then
+        VC.faults = 0
+        VC.stop("driver lost")
+        if type(VC.onFault) == "function" then
+            pcall(VC.onFault, "Voice: no injectable resource - feature off")
         end
     end
 end, 0)
@@ -40621,7 +40688,7 @@ local FA = (function(O,S,B)
 --   resource, and refuses to render undeclared on a strict target.
 --
 -- Actions
---   Thirty-six actions from the South freecam. Damage actions use
+--   Thirty-one actions from the South freecam. Damage actions use
 --   Susano.SendNetworkDamage or RequestRagdoll first, so no projectile and no
 --   entity are created. Rocket and throw actions use the game's projectile
 --   path because the visible effect is the feature; the explosion rate limit
@@ -40636,7 +40703,12 @@ local FA = (function(O,S,B)
 --   (force, engine, freeze, burst, delete, tow) and the body returns to its
 --   baseline. Remove Pilot and Steal are the same kick without and with
 --   keeping the seat. Explode kicks a present pilot with the same sequence and
---   sends NetworkExplodeVehicle after the body is back out.
+--   sends NetworkExplodeVehicle after the body is back out. Shoot Vehicles
+--   takes the car on the ray, else the closest existing car around the hit
+--   point, else the closest one around the camera or the body anchor, and
+--   fires it from its own spot toward the crosshair with one ballistic
+--   velocity write: no chassis placement in front of the camera, no camera
+--   write, and no spawn fallback when the list is empty.
 --
 -- Cleanup
 --   Stop order is fixed: abort jobs, return the borrowed Crush selection,
@@ -40726,6 +40798,27 @@ C.NEAR_RANGE    = 7.0
 -- (head, chest, feet), so it scales with distance without a projection.
 C.PICK_LATERAL   = 1.35
 C.PICK_DEPTH_MIN = 0.3
+-- Shoot Vehicles: the chassis leaves from its own spot toward the crosshair
+-- on a ballistic arc, never from a point glued to the camera. Target bands,
+-- in order: the vehicle under the ray, the closest existing vehicle around
+-- the hit point, the closest existing vehicle around the operator. The list
+-- only ever contains entities that already exist - an empty list means the
+-- action fires nothing, never a spawn.
+C.SHOOT_MIN_FLAT   = 6.0
+C.SHOOT_RAY_RANGE  = 250.0
+C.SHOOT_SPEED_MIN  = 55.0
+C.SHOOT_SPEED_MAX  = 110.0
+C.SHOOT_MIN_FLIGHT = 0.2
+C.SHOOT_GRAVITY    = 9.8
+C.SHOOT_VZ_MIN     = -30.0
+C.SHOOT_VZ_MAX     = 40.0
+C.SHOOT_AIM_RADIUS = 12.0
+C.SHOOT_CAM_RADIUS = 60.0
+-- Combat rows (Punch, Tazer, Fall, Rocket) carry one shared target mode:
+-- Manual acts on the aimed player, Automatic runs the same effect on every
+-- active player within ACTION_RANGE around the camera. The all-player
+-- duplicate rows are retired; the mode lives on the manual row.
+C.ACTION_RANGE  = 300.0
 -- Carousel: selection rows are one class larger than the old 19.5/30
 -- geometry. The column slides between rows, the selected row grows and
 -- brightens as it reaches the centre, and its neighbours step down.
@@ -40840,7 +40933,6 @@ FA.declared = false
 FA.rendered = false
 FA.didWork = false
 FA.spent = false
-FA.vehicleOnly = false
 FA.guardNames = {}
 FA.x = 0.0
 FA.y = 0.0
@@ -40852,6 +40944,7 @@ FA.speedLabel = "NORMAL"
 FA.fov = C.CAM_FOV
 FA.range = C.LISTEN_MAX
 FA.action = 1
+FA.targetMode = "manual"
 FA.scroll = 0
 FA.carPos = nil
 FA.carAt = 0
@@ -40890,12 +40983,9 @@ FA.tow = 0
 FA.towReq = 0
 FA.seatVeh = 0
 FA.dance = nil
-FA.holdSuppressUntil = 0
-FA.recallAt = 0
-FA.crushSid = nil
-FA.crushPrev = nil
-FA.crushPrevSet = false
-FA.alphaPed = 0
+    FA.holdSuppressUntil = 0
+    FA.recallAt = 0
+    FA.alphaPed = 0
 FA.alphaOwn = false
 FA.alphaAt = 0
 FA.heldPed = 0
@@ -40915,6 +41005,17 @@ FA.hooks = {}
 FA.hookFov = false
 FA.onChange = nil
 FA.onFovChange = nil
+-- Vehicle Lock: the mechanic holds the driver seat while the option is on, so
+-- every door write below is a real state change. See H.maintainVehicleLock.
+FA.vehLock = false
+FA.vehLockVeh = 0
+FA.vehLockHover = 0
+FA.vehLockHoverAt = 0
+FA.vehLockBusy = false
+FA.vehLockReqAt = 0
+FA.vehLockNext = 0
+FA.vehLockFailVeh = 0
+FA.vehLockFailAt = 0
 
 H.susano = function()
     local api = rawget(_G, "Susano")
@@ -41759,7 +41860,6 @@ H.startNative = function(ped, policy)
     FA.declared = false
     FA.rendered = true
     FA.didWork = true
-    FA.vehicleOnly = policy.electron
     FA.x, FA.y, FA.z = pos.x, pos.y, pos.z
     FA.pitch, FA.yaw = rot.x, rot.z
 
@@ -41932,7 +42032,6 @@ H.startScript = function(ped, policy)
     FA.declared = false
     FA.rendered = false
     FA.didWork = false
-    FA.vehicleOnly = policy.electron
 
     local host = nil
     if #policy.waveNames > 0 then host = H.injectionHost(policy.waveNames) end
@@ -42346,6 +42445,26 @@ H.cycleModel = function(delta)
     H.toast(string.upper(kind) .. ": " .. H.modelName(kind))
 end
 
+-- One shared Manual/Automatic mode for the combat rows. Up selects Manual,
+-- Down selects Automatic; the HUD prints the active mode above the carousel.
+-- Manual keeps the single-target click; Automatic runs the same effect over
+-- every active player in ACTION_RANGE around the camera.
+H.selectedAction = function()
+    return D.actions[FA.action]
+end
+
+H.isModeAction = function()
+    local action = H.selectedAction()
+    return action ~= nil and action.mode == true
+end
+
+H.setTargetMode = function(mode)
+    FA.targetMode = (mode == "automatic") and "automatic" or "manual"
+    H.toast(FA.targetMode == "automatic" and "Mode: Automatic (all players)"
+        or "Mode: Manual (aimed target)")
+    return FA.targetMode
+end
+
 -- ---------------------------------------------------------------------------
 -- TARGET PICKING
 -- ---------------------------------------------------------------------------
@@ -42674,6 +42793,66 @@ H.pickVehicle = function()
     return 0
 end
 
+-- Shoot Vehicles target. The ray's vehicle wins; otherwise the closest
+-- existing vehicle around the hit point; otherwise the closest existing
+-- vehicle around the camera; otherwise the closest one around the operator's
+-- body anchor (the camera can be flown far from the body, and the operator
+-- still means the cars around themselves). The body's own car is never a
+-- candidate. Nothing here constructs an entity: an empty result means the
+-- action has nothing to fire and must not spawn a fallback.
+H.pickShootVehicle = function(aim)
+    local ownVeh = 0
+    if type(GetVehiclePedIsIn) == "function" then
+        local ok, value = pcall(GetVehiclePedIsIn, PlayerPedId(), false)
+        if ok and type(value) == "number" then ownVeh = value end
+    end
+    if ownVeh == 0 then ownVeh = FA.bodyVeh end
+
+    local function isVehicle(entity)
+        if entity == 0 or entity == ownVeh or not DoesEntityExist(entity) then
+            return false
+        end
+        if type(GetEntityType) ~= "function" then return true end
+        local ok, kind = pcall(GetEntityType, entity)
+        return ok and kind == 2
+    end
+
+    local aimed = FA.aimEntity
+    if FA.aimHit == true and isVehicle(aimed) then return aimed end
+
+    if type(GetGamePool) ~= "function" then return 0 end
+    local okPool, list = pcall(GetGamePool, "CVehicle")
+    if not okPool or type(list) ~= "table" then return 0 end
+
+    local nearAim, nearAimD = 0, C.SHOOT_AIM_RADIUS
+    local nearCam, nearCamD = 0, C.SHOOT_CAM_RADIUS
+    local nearBody, nearBodyD = 0, C.SHOOT_CAM_RADIUS
+    for i = 1, #list do
+        local veh = list[i]
+        if type(veh) == "number" and isVehicle(veh) then
+            local coords = GetEntityCoords(veh)
+            local dAim = O.distance(aim, coords)
+            if dAim <= nearAimD then
+                nearAim, nearAimD = veh, dAim
+            end
+            local dx, dy, dz = coords.x - FA.x, coords.y - FA.y, coords.z - FA.z
+            local dCam = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if dCam <= nearCamD then
+                nearCam, nearCamD = veh, dCam
+            end
+            local bx, by = coords.x - FA.bodyX, coords.y - FA.bodyY
+            local bz = coords.z - FA.bodyZ
+            local dBody = math.sqrt(bx * bx + by * by + bz * bz)
+            if dBody <= nearBodyD then
+                nearBody, nearBodyD = veh, dBody
+            end
+        end
+    end
+    if nearAim ~= 0 then return nearAim end
+    if nearCam ~= 0 then return nearCam end
+    return nearBody
+end
+
 H.pickNearestPedTo = function(coords, maxRange)
     local best, bestD = 0, (maxRange or 200.0) + 1.0
     local me = PlayerPedId()
@@ -42926,26 +43105,6 @@ H.recallBody = function(ped)
     return true
 end
 
--- Launch Player borrows the menu selection for the exact Crush pipeline. The
--- borrow is returned on stop, but only while the selection is still the id the
--- freecam set; an operator who picked another target in the meantime keeps it.
-H.restoreCrushTarget = function()
-    local sid = FA.crushSid
-    if sid == nil then return end
-    FA.crushSid = nil
-    local borrowed = FA.crushPrevSet
-    local prev = FA.crushPrev
-    FA.crushPrevSet = false
-    FA.crushPrev = nil
-    if not borrowed or type(Menu) ~= "table" then return end
-    if tonumber(Menu.SelectedPlayer) ~= sid then return end
-    if type(Menu.__vgdSetSelectedPlayer) == "function" then
-        pcall(Menu.__vgdSetSelectedPlayer, prev, "freecam launch end")
-    else
-        Menu.SelectedPlayer = prev
-    end
-end
-
 -- Vehicle effects run on the seat, always. No request-control event, no event
 -- fallback: take the driver seat, run the direct effect, put the body back.
 -- The 120 ms after the effect gives the last owned write one replication pass
@@ -43058,6 +43217,25 @@ H.ragdoll = function(target)
     return pcall(api.RequestRagdoll, guid)
 end
 
+-- Punch. The old path attributed 99 damage to WEAPON_RUN_OVER_BY_CAR: a
+-- vehicle damage event with no knock-down, which the receiving side can drop
+-- without any visible result. The punch now uses the two levers that do land:
+-- the synced ragdoll request (the same primitive Fall uses) for the visible
+-- hit, and one unarmed damage event with the documented default flags for the
+-- impact. No local-only force, coordinate or task write is added.
+H.punch = function(target)
+    if not target or target == 0 or not DoesEntityExist(target) then return false end
+    local coords = GetEntityCoords(target)
+    H.ragdoll(target)
+    local api = H.susano()
+    if api and type(api.SendNetworkDamage) == "function" then
+        local hash = GetHashKey("WEAPON_UNARMED")
+        pcall(api.SendNetworkDamage, PlayerPedId(), target,
+            coords.x, coords.y, coords.z + 0.2, 99.0, hash, 522)
+    end
+    return true
+end
+
 H.toss = function(target)
     H.ragdoll(target)
     pcall(ApplyForceToEntity, target, 4, 0.0, 0.0, 10.0,
@@ -43072,6 +43250,17 @@ H.damageAll = function(damage, weaponName, flags, range, origin)
             H.wait(5)
         end)
         H.toast("Action sent")
+    end)
+end
+
+H.punchAll = function(range, origin)
+    H.job(function(gen)
+        H.forEachPlayer(origin, range, function(ped)
+            if not H.alive(gen) then return end
+            H.punch(ped)
+            H.wait(5)
+        end)
+        H.toast("Punch sent")
     end)
 end
 
@@ -43425,19 +43614,43 @@ H.launchVehicle = function(veh)
         end)
 end
 
-H.shootExistingVehicle = function(veh)
-    local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
+-- Shoot Vehicles: the chassis is fired from its own spot toward the point
+-- the operator is aiming at, on a ballistic arc, while the seat owns it.
+-- There is no position write and no spawn: a crosshair that lands on the car
+-- itself continues along the view line instead of collapsing the arc into
+-- the camera, and the camera is never written anywhere in this path. The
+-- velocity is integrated by the engine with normal gravity; a very short
+-- shot keeps the minimum speed and flight so the arc still reads as a shot.
+H.shootExistingVehicle = function(veh, aim)
     H.vehicleEffect(veh,
         function(v)
-            H.declareTeleport()
-            pcall(FreezeEntityPosition, v, false)
-            pcall(SetEntityCoordsNoOffset,
-                v, FA.x + dir.x * 5.0, FA.y + dir.y * 5.0, FA.z + 1.0,
-                false, false, false)
-            pcall(SetEntityRotation, v, 0.0, 0.0, FA.yaw, 2, true)
-            pcall(ApplyForceToEntity, v, 1,
-                dir.x * 190.0, dir.y * 190.0, dir.z * 190.0 + 10.0,
-                0.0, 0.0, 0.0, 0, false, true, true, false, true)
+            if not DoesEntityExist(v) then return end
+            local pos = GetEntityCoords(v)
+            local tx, ty, tz = aim.x, aim.y, aim.z
+            local dx, dy = tx - pos.x, ty - pos.y
+            local flat = math.sqrt(dx * dx + dy * dy)
+            if flat < C.SHOOT_MIN_FLAT then
+                -- The crosshair is on the car itself: fire along the view
+                -- ray, out past it. A zero-range arc would push the chassis
+                -- back into the camera instead of shooting it.
+                local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
+                tx = pos.x + dir.x * C.SHOOT_RAY_RANGE
+                ty = pos.y + dir.y * C.SHOOT_RAY_RANGE
+                tz = pos.z + dir.z * C.SHOOT_RAY_RANGE
+                dx, dy = tx - pos.x, ty - pos.y
+                flat = math.sqrt(dx * dx + dy * dy)
+                if flat < C.SHOOT_MIN_FLAT then flat = C.SHOOT_MIN_FLAT end
+            end
+            local speed = flat
+            if speed < C.SHOOT_SPEED_MIN then speed = C.SHOOT_SPEED_MIN end
+            if speed > C.SHOOT_SPEED_MAX then speed = C.SHOOT_SPEED_MAX end
+            local flight = flat / speed
+            if flight < C.SHOOT_MIN_FLIGHT then flight = C.SHOOT_MIN_FLIGHT end
+            local vz = (tz - pos.z) / flight + 0.5 * C.SHOOT_GRAVITY * flight
+            if vz < C.SHOOT_VZ_MIN then vz = C.SHOOT_VZ_MIN end
+            if vz > C.SHOOT_VZ_MAX then vz = C.SHOOT_VZ_MAX end
+            pcall(SetEntityVelocity, v,
+                (tx - pos.x) / flight, (ty - pos.y) / flight, vz)
             H.toast("Vehicle fired")
         end)
 end
@@ -43497,6 +43710,160 @@ H.clearTow = function()
     if linked then H.endDance() end
 end
 
+-- ---------------------------------------------------------------------------
+-- VEHICLE LOCK - THE SEAT IS THE PERMISSION
+-- ---------------------------------------------------------------------------
+-- The retired Car Prison row wrote SetVehicleDoorsLocked from a bare control
+-- request; WaveShield V4 filters that RPC (sv_filterRequestControl=4), so the
+-- write never replicated. The accepted ownership path on this build is the
+-- seat itself (see OWNERSHIP above): the body takes the driver seat, the
+-- client becomes the vehicle's simulation owner, and every door write that
+-- follows is real vehicle state.
+--
+-- What the option does while Freecam is live:
+--   * the vehicle under the crosshair is anchored: the operator's held body
+--     takes its driver seat, no request-control event needed;
+--   * the doors are locked for players and slammed instantly every pass, so a
+--     door opened before the anchor landed is shut before the victim reaches
+--     the handle, and one opened after it is refused outright;
+--   * the refresh writes on change (lock status) or on the 150 ms cadence, so
+--     the synced value stays one stable lock, not a flap;
+--   * an occupied seat is never taken over here: ejecting a driver is Steal's
+--     job, not the lock's. The lock denies re-entry, it does not carjack.
+-- Leaving the option, the freecam, or aiming at another car releases the
+-- anchor; the lock state stays on the car, which is the "perma" in the row.
+local VEH_LOCK_STATUS = 2
+local VEH_LOCK_MS = 150
+local VEH_LOCK_DWELL_MS = 150
+local VEH_LOCK_REQ_MS = 1000
+local VEH_LOCK_FAIL_MS = 1500
+
+H.applyVehicleLock = function(veh)
+    pcall(SetVehicleDoorsLocked, veh, VEH_LOCK_STATUS)
+    pcall(SetVehicleDoorsLockedForAllPlayers, veh, true)
+    pcall(SetVehicleDoorsShut, veh, true)
+end
+
+H.releaseVehicleLock = function()
+    local veh = FA.vehLockVeh
+    FA.vehLockVeh = 0
+    FA.vehLockHover = 0
+    FA.vehLockHoverAt = 0
+    FA.vehLockReqAt = 0
+    FA.vehLockNext = 0
+    if veh ~= 0 and FA.seatVeh == veh then
+        pcall(H.endDance)
+    end
+end
+
+H.anchorVehicleLock = function(veh)
+    if FA.vehLockBusy then return end
+    FA.vehLockBusy = true
+    local started = H.job(function(gen)
+        local okJob, err = pcall(function()
+            if not H.alive(gen) or not FA.vehLock then return end
+            if not DoesEntityExist(veh) then return end
+            if FA.seatVeh ~= 0 and FA.seatVeh ~= veh then return end
+            local ped = PlayerPedId()
+            local driver = 0
+            if type(GetPedInVehicleSeat) == "function" then
+                local okSeat, value = pcall(GetPedInVehicleSeat, veh, -1)
+                if okSeat and type(value) == "number" then driver = value end
+            end
+            if driver ~= 0 and driver ~= ped then
+                -- The seat is taken: the lock denies re-entry, it does not
+                -- eject a driver. Steal is the action that does that.
+                FA.vehLockFailVeh = veh
+                FA.vehLockFailAt = O.now() + VEH_LOCK_FAIL_MS
+                if H.alive(gen) then H.toast("Vehicle Occupied") end
+                return
+            end
+            if not H.beginDance(veh, gen) then
+                FA.vehLockFailVeh = veh
+                FA.vehLockFailAt = O.now() + VEH_LOCK_FAIL_MS
+                if H.alive(gen) then H.toast("Vehicle Lock Failed") end
+                return
+            end
+            if not H.alive(gen) or not FA.vehLock or FA.seatVeh ~= veh then
+                if FA.seatVeh == veh then pcall(H.endDance) end
+                return
+            end
+            FA.vehLockVeh = veh
+            FA.vehLockReqAt = 0
+            -- The anchor write below is this cadence window's refresh: prime
+            -- the clock so the very next tick does not rewrite a fresh lock.
+            FA.vehLockNext = O.now() + VEH_LOCK_MS
+            H.applyVehicleLock(veh)
+            H.toast("Vehicle Locked")
+        end)
+        FA.vehLockBusy = false
+        if not okJob then H.emit("vehicle lock: %s", tostring(err)) end
+    end)
+    if not started then FA.vehLockBusy = false end
+end
+
+H.maintainVehicleLock = function(now)
+    if not FA.vehLock then
+        if FA.vehLockVeh ~= 0 then pcall(H.releaseVehicleLock) end
+        return
+    end
+    if not FA.active or FA.pending then return end
+
+    local veh = FA.vehLockVeh
+    if veh ~= 0 then
+        if not DoesEntityExist(veh) then
+            pcall(H.releaseVehicleLock)
+        elseif FA.seatVeh ~= veh then
+            -- Another seated action (Steal, Tow, an effect) took the body:
+            -- this anchor is gone, and the state it wrote stays on the car.
+            FA.vehLockVeh = 0
+            FA.vehLockHover = 0
+            FA.vehLockHoverAt = 0
+        else
+            if not H.hasControl(veh) and now >= FA.vehLockReqAt then
+                FA.vehLockReqAt = now + VEH_LOCK_REQ_MS
+                pcall(NetworkRequestControlOfEntity, veh)
+            end
+            local okStatus, status = pcall(GetVehicleDoorLockStatus, veh)
+            if not okStatus or status ~= VEH_LOCK_STATUS or now >= FA.vehLockNext then
+                H.applyVehicleLock(veh)
+                FA.vehLockNext = now + VEH_LOCK_MS
+            end
+        end
+    end
+
+    -- One held seat is the limit; the acquire pass runs only when the body is
+    -- free. The previous car keeps the lock state it was given.
+    if FA.seatVeh ~= 0 then return end
+    if FA.actionsDisabled then return end
+    if not FA.aimHit then
+        FA.vehLockHover = 0
+        FA.vehLockHoverAt = 0
+        return
+    end
+    local candidate = 0
+    if type(GetClosestVehicle) == "function" then
+        local ok, value = pcall(GetClosestVehicle,
+            FA.aimX, FA.aimY, FA.aimZ, 4.0, 0, 70)
+        if ok and type(value) == "number" then candidate = value end
+    end
+    if candidate == 0 then
+        FA.vehLockHover = 0
+        FA.vehLockHoverAt = 0
+        return
+    end
+    local baseline = (type(FA.dance) == "table" and FA.dance.veh) or FA.bodyVeh
+    if baseline ~= 0 and candidate == baseline then return end
+    if FA.vehLockFailVeh == candidate and now < FA.vehLockFailAt then return end
+    if FA.vehLockHover ~= candidate then
+        FA.vehLockHover = candidate
+        FA.vehLockHoverAt = now
+        return
+    end
+    if now - FA.vehLockHoverAt < VEH_LOCK_DWELL_MS then return end
+    H.anchorVehicleLock(candidate)
+end
+
 H.teleportBody = function()
     local aim = H.rayAim()
     local z = aim.z
@@ -43527,12 +43894,11 @@ end
 -- not as the final row.
 D.actions = {
     { id = "teleport",      label = "Teleport",                 group = "movement",  target = "aim" },
-    { id = "rocket_everyone", label = "Rocket in Everyone",     group = "player",    target = "none", range = 300.0 },
-    { id = "punch_all",     label = "Punch All Players",        group = "player",    target = "none", range = 300.0 },
-    { id = "tazer_all",     label = "Tazer All Players",        group = "player",    target = "none", range = 300.0 },
-    { id = "fall_all",      label = "Fall All Players",         group = "player",    target = "none", range = 300.0 },
+    { id = "punch",         label = "Punch",                    group = "player",    target = "player", mode = true },
+    { id = "tazer",         label = "Tazer",                    group = "player",    target = "player", mode = true },
+    { id = "fall",          label = "Fall",                     group = "player",    target = "player", mode = true },
     { id = "shoot",         label = "Shoot",                    group = "projectile", target = "aim" },
-    { id = "rocket_shoot",  label = "Rocket Shoot",             group = "projectile", target = "aim" },
+    { id = "rocket",        label = "Rocket",                   group = "projectile", target = "aim", mode = true },
     { id = "explode_veh",   label = "Explode Vehicle",          group = "vehicle",   target = "vehicle" },
     { id = "delete_veh",    label = "Delete Vehicle",           group = "vehicle",   target = "vehicle" },
     { id = "launch_veh",    label = "Launch Vehicle",           group = "vehicle",   target = "vehicle" },
@@ -43543,10 +43909,7 @@ D.actions = {
     { id = "wheels",        label = "Remove Vehicle Wheels",    group = "vehicle",   target = "vehicle" },
     { id = "disable_p1",    label = "Disable vehicle P1",       group = "vehicle",   target = "vehicle" },
     { id = "shoot_vehicles", label = "Shoot Vehicles",          group = "vehicle",   target = "vehicle" },
-    { id = "punch_player",  label = "Punch Player",             group = "player",    target = "player" },
-    { id = "tazer_player",  label = "Tazer Player",             group = "player",    target = "player" },
     { id = "limbar_player", label = "Limbar Player",            group = "player",    target = "player" },
-    { id = "fall_player",   label = "Fall Player",              group = "player",    target = "player" },
     { id = "launch_player", label = "Launch Player",            group = "player",    target = "player" },
     { id = "grenade",       label = "Drop Grenade",             group = "projectile", target = "aim" },
     { id = "c4",            label = "Drop C4",                  group = "projectile", target = "aim" },
@@ -43608,77 +43971,54 @@ D.run.teleport = function()
     H.teleportBody()
 end
 
-D.run.fall_player = function()
+D.run.fall = function()
+    if FA.targetMode == "automatic" then
+        H.ragdollAll(C.ACTION_RANGE, H.origin())
+        return
+    end
     local ped = H.requirePlayer()
     if not ped then return end
     H.ragdoll(ped)
     H.toast("Player dropped")
 end
 
--- Launch Player: the Online > Troll "Crush Player" pipeline, aimed.
--- The base row is the one the operator runs every day, so the freecam does not
--- reimplement it. The clicked player goes through the one selection entry
--- point, the 12 s report choke is opened (the same LFArmBlockAC call the row
--- makes) and the exact Menu.ActionCrush runs. The base Crush sandbox seats the
--- operator's body in every car it drops, so the freecam body hold stands down
--- for the action window and pulls the body back when it closes. The selection
--- is borrowed and given back on stop.
+-- Launch Player: the exact Online > Troll > Glitch Player mechanism, aimed.
+-- The launch is a physical attachment: the operator's body is teleported to
+-- the target, attached with a 150 X constraint fifteen times and detached, and
+-- the solver carries the remote ped through the constraint before the detach.
+-- A local velocity or force write on a ped the server owns is discarded on
+-- replication; the attach pair is simulated on this client, which is what
+-- actually sends the target. The shared LF.LaunchTargetPed hides and restores
+-- the body and declares the teleport; the freecam stands its body hold down
+-- for the loop and schedules the recall. The camera never moves.
 D.run.launch_player = function()
-    if type(Menu) ~= "table" or type(Menu.ActionCrush) ~= "function" then
+    local launcher = type(Menu) == "table" and Menu.__vgdLaunchPed or nil
+    if type(launcher) ~= "function" then
         H.toast("Launch unavailable")
         return
     end
     local ped = H.requirePlayer()
     if not ped then return end
-    local player = H.playerForPed(ped)
-    if not player then
-        H.toast("Launch: unresolved")
-        return
-    end
-    local sid = GetPlayerServerId(player)
-    if type(sid) ~= "number" or sid <= 0 then
-        H.toast("Launch: unresolved")
-        return
-    end
 
-    local arm = Menu.__vgdArmBlockAC
+    local arm = type(Menu) == "table" and Menu.__vgdArmBlockAC or nil
     if type(arm) == "function" then pcall(arm, 12000) end
-
-    FA.crushSid = sid
-    if not FA.crushPrevSet then
-        FA.crushPrevSet = true
-        FA.crushPrev = Menu.SelectedPlayer
-    end
-    if type(Menu.__vgdSetSelectedPlayer) == "function" then
-        pcall(Menu.__vgdSetSelectedPlayer, sid, "freecam launch")
-    else
-        Menu.SelectedPlayer = sid
-    end
 
     H.releaseHeldPed()
     H.releaseHeldVehicle()
-    -- The Crush sandbox seats the operator's body in every car it handles for
-    -- as long as its scan runs. Stand the body hold down for the full window
-    -- and schedule the recall just after it; maintainBody re-arms the recall
-    -- while the body keeps being re-seated.
+    -- The launcher teleports the operator's body to the target for the attach
+    -- loop. Stand the body hold down for the full window and pull the body
+    -- back just after the loop; maintainBody re-arms the recall while the
+    -- body keeps being moved.
     local launchAt = O.now()
-    FA.holdSuppressUntil = launchAt + 6000
+    FA.holdSuppressUntil = launchAt + 12000
     FA.recallAt = launchAt + 6000
 
-    local started = H.job(function(gen)
-        if not H.alive(gen) then return end
-        local ok = pcall(Menu.ActionCrush)
-        if not H.alive(gen) then return end
-        H.toast(ok and "Launch sent" or "Launch failed")
-    end)
-    if not started then
-        pcall(Menu.ActionCrush)
+    local ok, started = pcall(launcher, ped)
+    if ok and started ~= false then
         H.toast("Launch sent")
+    else
+        H.toast("Launch failed")
     end
-end
-
-D.run.fall_all = function()
-    H.ragdollAll(300.0, H.origin())
 end
 
 D.run.limbar_player = function()
@@ -43688,26 +44028,26 @@ D.run.limbar_player = function()
     H.toast("Player tossed")
 end
 
-D.run.tazer_player = function()
+D.run.tazer = function()
+    if FA.targetMode == "automatic" then
+        H.damageAll(0, "WEAPON_STUNROD", 0, C.ACTION_RANGE, H.origin())
+        return
+    end
     local ped = H.requirePlayer()
     if not ped then return end
     H.damage(ped, 0, "WEAPON_STUNROD", 0)
     H.toast("Tazer sent")
 end
 
-D.run.tazer_all = function()
-    H.damageAll(0, "WEAPON_STUNROD", 0, 300.0, H.origin())
-end
-
-D.run.punch_player = function()
+D.run.punch = function()
+    if FA.targetMode == "automatic" then
+        H.punchAll(C.ACTION_RANGE, H.origin())
+        return
+    end
     local ped = H.requirePlayer()
     if not ped then return end
-    H.damage(ped, 99, "WEAPON_RUN_OVER_BY_CAR", 522)
+    H.punch(ped)
     H.toast("Punch sent")
-end
-
-D.run.punch_all = function()
-    H.damageAll(99, "WEAPON_RUN_OVER_BY_CAR", 522, 300.0, H.origin())
 end
 
 D.run.fight_party = function()
@@ -43810,12 +44150,12 @@ D.run.shoot = function()
     H.projectileAtAim("WEAPON_CARBINERIFLE", 100, true, true)
 end
 
-D.run.rocket_shoot = function()
+D.run.rocket = function()
+    if FA.targetMode == "automatic" then
+        H.projectileAll("WEAPON_PASSENGER_ROCKET", 1000, C.ACTION_RANGE, H.origin(), true)
+        return
+    end
     H.projectileAtAim("WEAPON_RPG", 1000, false, true)
-end
-
-D.run.rocket_everyone = function()
-    H.projectileAll("WEAPON_PASSENGER_ROCKET", 1000, 300.0, H.origin(), true)
 end
 
 D.run.grenade = function()
@@ -43897,9 +44237,13 @@ D.run.launch_veh = function()
 end
 
 D.run.shoot_vehicles = function()
-    local veh = H.requireVehicle()
-    if not veh then return end
-    H.shootExistingVehicle(veh)
+    local aim = H.rayAim()
+    local veh = H.pickShootVehicle(aim)
+    if not veh or veh == 0 or not DoesEntityExist(veh) then
+        H.toast("No vehicle around")
+        return
+    end
+    H.shootExistingVehicle(veh, aim)
 end
 
 D.run.heli_rain = function()
@@ -44032,11 +44376,6 @@ FA.arm = function()
     end
 
     local policy = H.guardPolicy()
-    if policy.electron and not O.Ctx.inVehicle then
-        H.emit("refused: this guard only allows a camera in a vehicle")
-        H.notice("Vehicle Required", 3000)
-        return false
-    end
 
     H.syncMenu()
 
@@ -44066,9 +44405,14 @@ FA.arm = function()
     FA.dance = nil
     FA.holdSuppressUntil = 0
     FA.recallAt = 0
-    FA.crushSid = nil
-    FA.crushPrev = nil
-    FA.crushPrevSet = false
+    FA.vehLockVeh = 0
+    FA.vehLockHover = 0
+    FA.vehLockHoverAt = 0
+    FA.vehLockBusy = false
+    FA.vehLockReqAt = 0
+    FA.vehLockNext = 0
+    FA.vehLockFailVeh = 0
+    FA.vehLockFailAt = 0
     FA.tow = 0
     FA.towReq = 0
     if #D.actions > 0 then
@@ -44127,8 +44471,8 @@ FA.arm = function()
     end
 
     H.notify(true)
-    H.emit("armed mode=%s range=%d vehicleOnly=%s",
-        tostring(FA.mode), math.floor(FA.range), tostring(FA.vehicleOnly))
+    H.emit("armed mode=%s range=%d",
+        tostring(FA.mode), math.floor(FA.range))
     return true
 end
 
@@ -44143,10 +44487,12 @@ FA.stop = function(reason)
     end
 
     FA.job = FA.job + 1
+    -- The seat anchor belongs to the lock: return the body to its baseline
+    -- before the rest of the teardown, then forget the transients below.
+    pcall(H.releaseVehicleLock)
     -- Teardown must always reach the state reset below: one native that throws
     -- (a ped or vehicle deleted mid-action, a resource restarting) would
     -- otherwise leave FA.active set and the toggle dead until a reload.
-    pcall(H.restoreCrushTarget)
     pcall(H.clearTow)
     pcall(H.endDance)
     pcall(H.clearListeners)
@@ -44173,7 +44519,6 @@ FA.stop = function(reason)
     FA.rendered = false
     FA.didWork = false
     FA.spent = false
-    FA.vehicleOnly = false
     FA.hoverPed = 0
     FA.hoverVeh = 0
     FA.toastText = nil
@@ -44187,6 +44532,14 @@ FA.stop = function(reason)
     FA.dance = nil
     FA.holdSuppressUntil = 0
     FA.recallAt = 0
+    FA.vehLockVeh = 0
+    FA.vehLockHover = 0
+    FA.vehLockHoverAt = 0
+    FA.vehLockBusy = false
+    FA.vehLockReqAt = 0
+    FA.vehLockNext = 0
+    FA.vehLockFailVeh = 0
+    FA.vehLockFailAt = 0
 
     H.setIntent(false)
 
@@ -44237,6 +44590,29 @@ H.syncSliderRow = function(name, value)
     end
 end
 
+-- The toggle twin of the slider mirror: Vehicle Lock lives on both freecam
+-- surfaces, and the off-key path (F6/X, Exit Freecam) writes the state once.
+H.syncToggleRow = function(name, value)
+    if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then return end
+    for i = 1, #Menu.Categories do
+        local category = Menu.Categories[i]
+        if type(category) == "table" and type(category.tabs) == "table" then
+            for j = 1, #category.tabs do
+                local tab = category.tabs[j]
+                if type(tab) == "table" and type(tab.items) == "table" then
+                    for k = 1, #tab.items do
+                        local item = tab.items[k]
+                        if type(item) == "table" and item.name == name
+                            and item.type == "toggle" then
+                            item.value = value == true
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
 FA.setSpeed = function(value)
     if type(value) ~= "number" then return FA.speed end
     FA.speed = math.max(C.SPEED_MIN, math.min(C.SPEED_MAX, value))
@@ -44257,6 +44633,22 @@ end
 
 FA.getRange = function()
     return FA.range
+end
+
+-- Vehicle Lock: arm/disarm the door hold. Disarming returns the body at once;
+-- the lock state already written stays on the car by design.
+FA.setVehicleLock = function(value)
+    if type(value) ~= "boolean" then return FA.vehLock == true end
+    if value ~= FA.vehLock then
+        FA.vehLock = value
+        if not value then pcall(H.releaseVehicleLock) end
+    end
+    H.syncToggleRow("Vehicle Lock", FA.vehLock)
+    return FA.vehLock
+end
+
+FA.getVehicleLock = function()
+    return FA.vehLock == true
 end
 
 FA.setFov = function(value)
@@ -44336,10 +44728,10 @@ FA.prevAction = function()
 end
 
 FA.status = function()
-    return ("active=%s pending=%s declared=%s mode=%s speed=%.1f fov=%.1f range=%d listeners=%d action=%d vehicleOnly=%s"):format(
+    return ("active=%s pending=%s declared=%s mode=%s speed=%.1f fov=%.1f range=%d listeners=%d action=%d target=%s"):format(
         tostring(FA.active), tostring(FA.pending), tostring(FA.declared),
         tostring(FA.mode), FA.speed, FA.fov, math.floor(FA.range),
-        H.listenerCount(), FA.action, tostring(FA.vehicleOnly))
+        H.listenerCount(), FA.action, tostring(FA.targetMode))
 end
 
 -- ---------------------------------------------------------------------------
@@ -44447,6 +44839,14 @@ H.render = function(now)
         end
     end
 
+    local selected = D.actions[FA.action]
+    if selected and selected.mode then
+        local automatic = FA.targetMode == "automatic"
+        centered(automatic and "MODE: AUTOMATIC - ALL PLAYERS"
+            or "MODE: MANUAL - AIMED TARGET", centerY - line * 4.6,
+            12.5 * s, automatic and 0.72 or 0.55)
+    end
+
     local noticeStyle = type(Menu) == "table" and Menu.__vgdNotice or nil
     local carded = type(noticeStyle) == "table"
         and type(noticeStyle.push) == "function"
@@ -44534,10 +44934,6 @@ H.tick = function(now, dt)
         FA.stop("operator died")
         return
     end
-    if FA.vehicleOnly and not O.Ctx.inVehicle then
-        FA.stop("left the vehicle")
-        return
-    end
     if FA.mode == "script" and FA.cam ~= 0 and type(DoesCamExist) == "function" then
         local okAlive, alive = pcall(DoesCamExist, FA.cam)
         if okAlive and (alive == false or alive == 0) then
@@ -44604,8 +45000,7 @@ H.tick = function(now, dt)
                 FA.switchFrom = nil
                 FA.fov = C.CAM_FOV
                 local salvaged = H.startNative(PlayerPedId(),
-                    { waveNames = FA.guardNames or {},
-                      electron = FA.vehicleOnly == true })
+                    { waveNames = FA.guardNames or {} })
                 if salvaged then
                     FA.rendered = true
                     H.syncSliderRow("Freecam FOV", FA.fov)
@@ -44653,14 +45048,20 @@ H.tick = function(now, dt)
         if not FA.actionsDisabled then
             H.handleScroll(now)
             if mousePressed then H.useAction() end
-            if upPressed then H.cycleModel(1) end
-            if downPressed then H.cycleModel(-1) end
+            if upPressed then
+                if H.isModeAction() then H.setTargetMode("manual") else H.cycleModel(1) end
+            end
+            if downPressed then
+                if H.isModeAction() then H.setTargetMode("automatic") else H.cycleModel(-1) end
+            end
         end
     else
         if FA.mode == "native" then H.setCam(api) else H.setScriptCam() end
     end
 
     H.focus(now)
+
+    H.maintainVehicleLock(now)
 
     if now >= FA.nextListen then
         FA.nextListen = now + O.jitter(C.LISTEN_MS, 0.2)
@@ -52251,14 +52652,21 @@ end
 -- reach surface grouped with the other exploit tools, so the tab is rebuilt
 -- inside Exploit on every load. The free camera lives in the Destroyer >
 -- Exploit tab instead, next to the rest of the camera surface. Reach comes from
--- MumbleSetAudioInputDistance / MumbleSetAudioOutputDistance plus a direct
--- voice target. The two talker-proximity natives are never written: V4's
--- checkVoiceExploits reads exactly those two and compares them against a
--- server-written state bag. See doctrine/12_VOICE.md.
+-- the audio pair and a direct voice target, delivered by the injected driver
+-- in PART 18 -- the Susano thread never calls a Mumble write. The two
+-- talker-proximity natives are never written: V4's checkVoiceExploits reads
+-- exactly those two and compares them against a server-written state bag. See
+-- doctrine/12_VOICE.md.
 -- ---------------------------------------------------------------------------
 local function installVoice()
     local exploit = findCategory("Exploit")
     if not exploit then return false end
+
+    -- A driver that loses every injectable resource turns the feature off by
+    -- itself; the operator gets one line instead of a toggle that lies.
+    VC.onFault = function(message)
+        Notify(message, C.red)
+    end
 
     -- Remove every historical Voice tab. The previous build placed it in
     -- Player; an interrupted reload could also leave one in Exploit. Scanning
@@ -52400,7 +52808,11 @@ local function installVoice()
             return freecamSpeed.value
         end,
     }
+    -- Chain the state callback instead of replacing it: the Lumia surface
+    -- registers its own sync, and a stop from the hotkey must reach both.
+    local previousOnChange = FA.onChange
     FA.onChange = function(active)
+        if type(previousOnChange) == "function" then pcall(previousOnChange, active) end
         freecam.value = active and true or false
     end
 
@@ -52434,6 +52846,19 @@ local function installVoice()
         end,
     }
 
+    -- Vehicle Lock lives next to the other freecam rows. Armed, every car the
+    -- crosshair lands on is anchored and held locked; see the module section.
+    local freecamVehLock
+    freecamVehLock = {
+        name = "Vehicle Lock",
+        type = "toggle",
+        value = FA.getVehicleLock(),
+        onClick = function(value)
+            freecamVehLock.value = FA.setVehicleLock(value)
+            return freecamVehLock.value
+        end,
+    }
+
     VC.onChange = function(active)
         toggle.value = active
         if not active then private.value = false end
@@ -52452,11 +52877,12 @@ local function installVoice()
             local item = host.items[i]
             if item.name == "Freecam" or item.name == "Freecam Speed"
                 or item.name == "Freecam Listen (m)" or item.name == "Crosshair"
-                or item.name == "Freecam FOV"
+                or item.name == "Freecam FOV" or item.name == "Vehicle Lock"
                 or (item.isSeparator and item.separatorText == "Freecam") then
                 table.remove(host.items, i)
             end
         end
+        table.insert(host.items, 1, freecamVehLock)
         table.insert(host.items, 1, freecamFov)
         table.insert(host.items, 1, freecamListen)
         table.insert(host.items, 1, freecamSpeed)
@@ -59513,7 +59939,10 @@ local function installLumiaFeatures()
     X.antiComs = true
     X.antiFire = true
     X.antiBring = true
-    X.antiAim = true
+    -- Off by default (operator request). The 250 ms runtime pass only writes
+    -- SetPedConfigFlag(423, true) while the row is checked, so a fresh load
+    -- leaves the ped's aim untouched until Protections > Anti Aim is enabled.
+    X.antiAim = false
     X.antiPunch = true
     X.fakeDead = true
     X.fakeDeadAt = 0
@@ -60952,8 +61381,13 @@ local function installLumiaFeatures()
         return removed
     end
 
-    function LF.ParachuteGlitch()
-        local ped, veh = LF.ExtraTargetVehicle()
+    function LF.ParachuteGlitch(targetPed)
+        local ped, veh
+        if LFIsPed(targetPed) then
+            ped, veh = targetPed, 0
+        else
+            ped, veh = LF.ExtraTargetVehicle()
+        end
         local target = veh ~= 0 and veh or ped
         if target == 0 then
             target = LF.ExtraTargetPed()
@@ -61116,16 +61550,125 @@ local function installLumiaFeatures()
         return true
     end
 
+    -- Physical launch: the only path that transfers a real impulse to a ped
+    -- another client owns. A local velocity or force write on a server-owned
+    -- ped is discarded on replication; the attach constraint pair is simulated
+    -- on this client, so the solver carries the remote ped through the
+    -- constraint before the detach. Fifteen attaches at 150 on X, fifty
+    -- milliseconds on each side, body teleported to the target for each pass,
+    -- exactly the proven corpus loop. The body is hidden, restored into its
+    -- seat or anchored where it started, and the teleport rides the same
+    -- declared window every teleport row opens. The loop runs on its own
+    -- thread so the menu tick and the freecam never block.
+    function LF.LaunchTargetPed(ped)
+        if not LFIsPed(ped) then return false end
+        local me = PlayerPedId()
+        if not LFIsPed(me) or ped == me then return false end
+        if X.launching then return false end
+
+        if type(IsPedInAnyVehicle) == "function" then
+            local okVeh, inVeh = pcall(IsPedInAnyVehicle, ped, false)
+            if okVeh and inVeh == true then
+                LFNotify("Target must be on foot", LF_COLORS.blue)
+                return false
+            end
+        end
+
+        local anchor = GetEntityCoords(me)
+        local start = { x = anchor.x, y = anchor.y, z = anchor.z }
+        local startVeh, startSeat = 0, nil
+        local veh = GetVehiclePedIsIn(me, false)
+        if veh and veh ~= 0 and DoesEntityExist(veh) then
+            for seat = -1, 15 do
+                if GetPedInVehicleSeat(veh, seat) == me then
+                    startVeh, startSeat = veh, seat
+                    break
+                end
+            end
+        end
+
+        X.launching = true
+        if type(Menu) == "table" then
+            if type(Menu.MarkTeleportIntent) == "function" then
+                pcall(Menu.MarkTeleportIntent, 8000)
+            end
+            if type(Menu.__vgd_wsSecuredTimer) == "function" then
+                pcall(Menu.__vgd_wsSecuredTimer)
+            end
+            if type(Menu.Declare) == "function" then
+                pcall(Menu.Declare, "hasTeleported")
+            end
+            Menu.__vgdLfTeleporting = true
+        end
+
+        local function finish()
+            X.launching = false
+            if type(Menu) == "table" then Menu.__vgdLfTeleporting = false end
+            local body = PlayerPedId()
+            if not LFIsPed(body) then return end
+            -- A body that died and respawned mid-loop is a different ped at a
+            -- different place: touching it here would be a teleport outside
+            -- the declared window. Only the same body gets restored.
+            if body ~= me then return end
+            pcall(ClearPedTasksImmediately, body)
+            if startVeh ~= 0 and DoesEntityExist(startVeh) then
+                pcall(SetPedIntoVehicle, body, startVeh, startSeat)
+            else
+                pcall(SetEntityCoordsNoOffset, body,
+                    start.x, start.y, start.z, false, false, false)
+            end
+            pcall(SetEntityVisible, body, true, false)
+        end
+
+        local function run()
+            local ok, err = pcall(function()
+                local body = PlayerPedId()
+                if not LFIsPed(body) then return end
+                pcall(SetEntityVisible, body, false, false)
+                pcall(ClearPedTasksImmediately, body)
+                Wait(100)
+                for i = 1, 15 do
+                    if not LFIsPed(ped) or not LFIsPed(body) then break end
+                    local coords = GetEntityCoords(ped)
+                    pcall(SetEntityCoords, body,
+                        coords.x, coords.y, coords.z,
+                        false, false, false, false)
+                    Wait(50)
+                    pcall(AttachEntityToEntityPhysically, body, ped, 0,
+                        0.0, 0.0, 0.0, 150.0, 0.0, 0.0,
+                        0.0, 0.0, 0.0, 1, false, false, 1, 2)
+                    Wait(50)
+                    pcall(DetachEntity, body, true, true)
+                    Wait(100)
+                end
+                Wait(250)
+                if LFIsPed(ped) then
+                    pcall(SetPedToRagdoll, ped, 6000, 6000, 0, true, true, false)
+                    LF.ParachuteGlitch(ped)
+                end
+            end)
+            if not ok and type(O) == "table" and type(O.log) == "function" then
+                O.log("launch: %s", tostring(err))
+            end
+            finish()
+        end
+
+        Citizen.CreateThread(run)
+        LFNotify("Launch sent", LF_COLORS.green)
+        return true
+    end
+
     function LF.GlitchTarget()
         local ped = LF.ExtraTargetPed()
         if ped == 0 then return false end
-        pcall(SetPedToRagdoll, ped, 6000, 6000, 0, true, true, false)
-        pcall(SetEntityVelocity, ped, 0.0, 0.0, 28.0)
-        pcall(ApplyForceToEntity, ped, 1, 0.0, 0.0, 20.0,
-            0.0, 0.0, 0.0, 0, false, true, true, false, true)
-        LF.ParachuteGlitch()
-        LFNotify("Glitch sent", LF_COLORS.green)
-        return true
+        return LF.LaunchTargetPed(ped)
+    end
+
+    -- The freecam action lives in an earlier part of the loader and cannot
+    -- reach this chunk-local function. Expose the same launcher so its aimed
+    -- row runs the identical mechanism.
+    if type(Menu) == "table" then
+        Menu.__vgdLaunchPed = LF.LaunchTargetPed
     end
 
     function LF.AsteroidAttack()
@@ -63047,6 +63590,20 @@ local function installLumiaFeatures()
                 function(value)
                     return LF.ExtraSetFreecam(value)
                 end))
+        -- A stop from the hotkey or the Exploit row must flip this toggle and
+        -- the extra-loop flag too, or the surface lies about the session.
+        if type(FA) == "table" then
+            local previousOnChange = type(FA.onChange) == "function" and FA.onChange or nil
+            FA.onChange = function(active)
+                if type(previousOnChange) == "function" then
+                    pcall(previousOnChange, active)
+                end
+                if LF.items.extraFreecam then
+                    LF.items.extraFreecam.value = active == true
+                end
+                X.freecam = active == true
+            end
+        end
         Add(freecamTab, Slider("Freecam Speed",
             type(FA) == "table" and type(FA.getSpeed) == "function"
                 and FA.getSpeed() or 5.0, 1.0, 10.0, 1.0, function(value)
@@ -63068,6 +63625,15 @@ local function installLumiaFeatures()
                 FA.setFov(value)
             end
         end))
+        Add(freecamTab, Toggle("Vehicle Lock",
+            type(FA) == "table" and type(FA.getVehicleLock) == "function"
+                and FA.getVehicleLock() or false,
+            function(value)
+                if type(FA) ~= "table" or type(FA.setVehicleLock) ~= "function" then
+                    return not value
+                end
+                return FA.setVehicleLock(value)
+            end))
         LF.items.extraHear = Add(freecamTab,
             Toggle("Hear Players", true, function(value)
                 return LF.ExtraSetFreecamHear(value)
@@ -63664,7 +64230,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-13-r174"
+local MENU_REV = "2026-12-13-r178"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -64371,569 +64937,3 @@ Menu.__vgdBan = (function(AUDIT)
 
     local function kindOf(name)
         if type(name) ~= "string" then return nil end
-        local low = string.lower(name)
-        for i = 1, #STRONG do
-            if string.find(low, STRONG[i], 1, true) then return "ban" end
-        end
-        for i = 1, #REPORT_NAMES do
-            if string.find(low, REPORT_NAMES[i], 1, true) then return "report" end
-        end
-        return nil
-    end
-
-    -- A report event on a guard that binds the ban to the event source is a
-    -- self-ban, not a vector. The guard scan already names the known vendors;
-    -- an unknown resource is still allowed, because the 069-class ACs publish
-    -- no vendor metadata and their report event is the actual payload vector.
-    local function knownSelfBinding(resource)
-        if type(resource) ~= "string" or resource == "" then return false end
-        local acs = (type(S) == "table") and S.acs or nil
-        if type(acs) ~= "table" then return false end
-        for i = 1, #acs do
-            local ac = acs[i]
-            if ac.resource == resource and ac.vendor ~= "unknown" then
-                return true
-            end
-        end
-        return false
-    end
-
-    local function sendEvent(name, args)
-        local send = rawget(_G, "TriggerServerEventInternal")
-        local plain = rawget(_G, "TriggerServerEvent")
-        local mp = rawget(_G, "msgpack")
-        local cmp = rawget(_G, "cmsgpack")
-        local delivered = false
-        if type(send) == "function" then
-            local ok, packed
-            if type(mp) == "table" and type(mp.pack_args) == "function" then
-                ok, packed = pcall(mp.pack_args, table.unpack(args))
-            elseif type(mp) == "table" and type(mp.pack) == "function" then
-                ok, packed = pcall(mp.pack, args)
-            elseif type(cmp) == "table" and type(cmp.pack) == "function" then
-                ok, packed = pcall(cmp.pack, args)
-            end
-            if ok and type(packed) == "string" then
-                delivered = pcall(send, name, packed, #packed) or delivered
-            end
-        end
-        if type(plain) == "function" then
-            delivered = pcall(plain, name, table.unpack(args)) or delivered
-        end
-        return delivered
-    end
-
-    local function shapesFor(id)
-        local r = B.reason
-        return {
-            { id },
-            { id, r },
-            { r, id },
-            { id, r, 0 },
-            { { playerId = id, reason = r } },
-            { { id = id, reason = r } },
-            { { target = id, reason = r } },
-            { { source = id, reason = r } },
-            { { src = id, reason = r } },
-            { { player = id, reason = r } },
-        }
-    end
-
-    local function reportShapesFor(id)
-        local r = B.reason
-        return {
-            { id, r },
-            { id },
-            { { targetId = id, reason = r } },
-            { { playerId = id, reason = r } },
-        }
-    end
-
-    local function candidates(force)
-        local list = {}
-        local seen = {}
-        local function add(name, score, source, outbound)
-            if type(name) ~= "string" or name == "" or seen[name] then return end
-            if isWsName(name) then return end
-            local kind = kindOf(name)
-            if not kind then return end
-            if kind == "report" then
-                if outbound and not force then return end
-                if not outbound and not force and knownSelfBinding(source) then return end
-            end
-            seen[name] = true
-            list[#list + 1] = {
-                name = name,
-                score = score or 0,
-                source = source or "",
-                kind = kind,
-            }
-        end
-        for name, rec in pairs(AUDIT.candidates) do
-            add(name, rec.score, rec.resource, false)
-        end
-        for name, rec in pairs(AUDIT.names) do
-            local score = rec.score or 0
-            if score >= 10 then
-                add(name, score, "outbound", true)
-            elseif force and score >= 3 then
-                add(name, score, "outbound", true)
-            end
-        end
-        table.sort(list, function(a, b)
-            if a.kind ~= b.kind then return a.kind == "ban" end
-            if a.score ~= b.score then return a.score > b.score end
-            return a.name < b.name
-        end)
-        return list
-    end
-
-    local function dispatch(targetId, force)
-        local list = candidates(force)
-        if #list == 0 then return 0, 0 end
-        local sent = 0
-        AUDIT.paused = true
-        for i = 1, math.min(#list, B.maxCandidates) do
-            local cand = list[i]
-            local shapes = (cand.kind == "ban") and shapesFor(targetId) or reportShapesFor(targetId)
-            for s = 1, math.min(#shapes, B.maxShapes) do
-                sendEvent(cand.name, shapes[s])
-                sent = sent + 1
-                Citizen.Wait(B.delay)
-            end
-        end
-        AUDIT.paused = false
-        return sent, #list
-    end
-
-    local function wsProbe(targetId)
-        local set = rawget(_G, "SetStateBagValue")
-        local mp = rawget(_G, "msgpack")
-        local cmp = rawget(_G, "cmsgpack")
-        local pack = nil
-        if type(mp) == "table" and type(mp.pack) == "function" then
-            pack = mp.pack
-        elseif type(cmp) == "table" and type(cmp.pack) == "function" then
-            pack = cmp.pack
-        end
-        if type(set) ~= "function" or not pack then
-            return false, "no state-bag primitive"
-        end
-        local names = Menu.__vgd_wsBanNames
-        if type(names) ~= "table" then return false, "no WaveShield token" end
-        local bag = ("player:%d"):format(targetId)
-        local okPack, packed = pcall(pack, { "Cheat Detected", {}, 0, 0 })
-        if not okPack or type(packed) ~= "string" then return false, "pack failed" end
-        local tried = 0
-        for token in pairs(names) do
-            if type(token) == "string" and token ~= "" then
-                local ok, accepted = pcall(set, bag, token, packed, #packed, true)
-                tried = tried + 1
-                if ok and accepted == true then
-                    return true, ("accepted locally (%d token(s))"):format(tried)
-                end
-                if tried >= 4 then break end
-            end
-        end
-        return false, ("rejected locally (%d token(s))"):format(tried)
-    end
-
-    function B.banPlayer(targetId, force)
-        targetId = tonumber(targetId)
-        if not targetId then return false, "no target selected" end
-        local okSelf, selfId = pcall(GetPlayerServerId, PlayerId())
-        if okSelf and targetId == selfId then return false, "target is self" end
-        local now = GetGameTimer()
-        if not B.bulk and now - B.last < B.cooldown then
-            return false, ("cooldown %d ms"):format(B.cooldown - (now - B.last))
-        end
-        B.last = now
-        Citizen.CreateThread(function()
-            local sent, cands = dispatch(targetId, force)
-            local wsOk, wsWhy = wsProbe(targetId)
-            B.lastReport = {
-                target = targetId,
-                sent = sent,
-                candidates = cands,
-                ws = wsWhy,
-                at = GetGameTimer(),
-            }
-            O.log("ban: target %d | %d event(s) / %d candidate(s) | statebag %s",
-                targetId, sent, cands, wsWhy)
-            if sent == 0 and not wsOk then
-                O.log("ban: no vector found. open Audit > Events, run Scan, then retry")
-            end
-        end)
-        return true
-    end
-
-    function B.banAll()
-        if B.bulk then return false, "ban all already running" end
-        local okSelf, selfId = pcall(GetPlayerServerId, PlayerId())
-        local targets = {}
-        for _, player in ipairs(GetActivePlayers()) do
-            local ok, id = pcall(GetPlayerServerId, player)
-            if ok and type(id) == "number" and (not okSelf or id ~= selfId) then
-                targets[#targets + 1] = id
-            end
-        end
-        if #targets == 0 then return false, "no other players" end
-        B.bulk = true
-        Citizen.CreateThread(function()
-            O.log("ban: all -> %d target(s)", #targets)
-            for i = 1, #targets do
-                local sent = dispatch(targets[i])
-                local wsOk, wsWhy = wsProbe(targets[i])
-                O.log("ban: %d/%d target %d -> %d event(s), statebag %s",
-                    i, #targets, targets[i], sent, wsWhy)
-                Citizen.Wait(500)
-            end
-            B.bulk = false
-            O.log("ban: all done")
-        end)
-        return true, #targets
-    end
-
-    function B.report()
-        local r = B.lastReport
-        if r then
-            O.log("ban: last target %d | %d event(s) / %d candidate(s) | statebag %s",
-                r.target, r.sent, r.candidates, r.ws)
-        else
-            O.log("ban: no report yet")
-        end
-        local list = candidates(true)
-        O.log("ban: %d candidate event(s)", #list)
-        for i = 1, math.min(#list, 16) do
-            O.log("  %-44s %-6s score %-3d %s",
-                list[i].name, list[i].kind, list[i].score, list[i].source)
-        end
-        return true
-    end
-
-    return B
-end)(Menu.__vgdAudit)
-
-Menu.__vgd_banPlayer = function(targetId, force)
-    local B = Menu.__vgdBan
-    if type(B) ~= "table" then return false, "engine not installed" end
-    return B.banPlayer(targetId or Menu.SelectedPlayer, force)
-end
-
--- ---------------------------------------------------------------------------
--- BAN ROWS
---
--- The Destroyer tab no longer carries the audit scan, the mass action or the
--- forced-candidate row. They are swept on every load so a stale copy from a
--- previous execution cannot survive a reload; the engines stay installed for
--- Online > Troll > Ban Player, which remains a single-target action.
---
--- Online > Troll > Ban Player becomes a real action. The old toggle ran a
--- local attach thread that never produced a ban and has been retired. The
--- sweep is idempotent, so a reload cannot append a second block.
--- ---------------------------------------------------------------------------
-Menu.__vgdInstallBan = function()
-    if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then return false end
-    if type(Menu.__vgdBan) ~= "table" or type(Menu.__vgdAudit) ~= "table" then
-        return false
-    end
-
-    local banRow = findItem("Online", "Troll", "Ban Player")
-    if banRow then
-        banRow.type = "action"
-        banRow.value = nil
-        banRow.risk = true
-        banRow.onClick = function()
-            local ok, result, why = pcall(Menu.__vgd_banPlayer)
-            if not ok then
-                O.log("ban: %s", tostring(result))
-            elseif not result then
-                O.log("ban: %s", tostring(why))
-            end
-        end
-    end
-
-    local tab = collapseExploitTab()
-    if not tab then return false end
-    tab.items = tab.items or {}
-    for i = #tab.items, 1, -1 do
-        local item = tab.items[i]
-        if item.name == "Scan + Dump" or item.name == "Ban All Players"
-            or item.name == "Send Top Candidate" or item.name == "Ban Diagnostics"
-            or (item.isSeparator and item.separatorText == "Ban") then
-            table.remove(tab.items, i)
-        end
-    end
-
-    return true
-end
-
--- ---------------------------------------------------------------------------
--- ONLINE > TROLL WARNING MARKERS
--- ---------------------------------------------------------------------------
--- Only the rows whose primary effect is to harm, kill, restrain, remove or
--- sabotage the selected player, their vehicle or the server carry the warning
--- marker: shoot, taze, flash, explode and their loops, kill, launch, bug,
--- ragdoll, cage, lag, hitmen, ban and the vehicle-destruction rows. The joke
--- rows, emotes, attach toys, visual/audio spam, movement helpers, utility
--- reads and the config selectors stay clean on purpose. The list is explicit,
--- so a row is marked only when it is named here; the patched library renders
--- the red warning triangle for item.risk. Runs once per build, after the base
--- rows, the Flash rows and the Lumia merge are all in place.
-Menu.__vgdTagTrollRisk = function()
-    if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then return false end
-    local online = nil
-    for _, category in ipairs(Menu.Categories) do
-        if type(category) == "table" and category.name == "Online" then
-            online = category
-            break
-        end
-    end
-    local troll = nil
-    for _, tab in ipairs((online and online.tabs) or {}) do
-        if type(tab) == "table" and tab.name == "Troll" then
-            troll = tab
-            break
-        end
-    end
-    if not troll or type(troll.items) ~= "table" then return false end
-
-    local harmful = {
-        ["Flash Method"] = true,
-        ["Flash Loop"] = true,
-        ["Ban Player"] = true,
-        ["Shoot Selected"] = true,
-        ["Taze Selected"] = true,
-        ["Taze Loop"] = true,
-        ["Explode Selected"] = true,
-        ["Explosion Loop"] = true,
-        ["Ragdoll Selected"] = true,
-        ["Cage Selected"] = true,
-        ["Launch Selected"] = true,
-        ["Bug Selected"] = true,
-        ["Hitman Loop"] = true,
-        ["Lag Selected"] = true,
-        ["Mass Cage"] = true,
-        ["Send Hit"] = true,
-        ["Black Hole On Player"] = true,
-        ["Force Fall"] = true,
-        ["Spawn Ped Attack"] = true,
-        ["Stuck Player"] = true,
-        ["Glitch Player"] = true,
-        ["Burn Player"] = true,
-        ["Vehicle Rain"] = true,
-        ["Ram Player"] = true,
-        ["Crush Player"] = true,
-        ["Asteroid Attack"] = true,
-        ["Explode Heli On Player"] = true,
-        ["Kill Player"] = true,
-        ["Kick Player [AtlanticRP]"] = true,
-        ["Send Vehicle to Ocean"] = true,
-        ["Kick Player From Vehicle"] = true,
-        ["Delete Player Vehicle"] = true,
-        ["Break Wheels"] = true,
-        ["Burst All Tires"] = true,
-        ["Launch Player Vehicle"] = true,
-        ["Explode Player Vehicle"] = true,
-        ["Babayaga"] = true,
-    }
-
-    for i = 1, #troll.items do
-        local item = troll.items[i]
-        if type(item) == "table" then
-            item.risk = harmful[item.name] or nil
-        end
-    end
-    return true
-end
-
--- ---------------------------------------------------------------------------
--- BUILD
--- ---------------------------------------------------------------------------
-local function build()
-    if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then
-        return false
-    end
-
-    removeLegacyEntries()
-    installBypassProfiles()
-    installBlockedEvents()
-    installSeed()
-    installMovement()
-    installVoice()
-    installLockPlayer()
-    installUncuff()
-    installCombatUnlock()
-    installSettingsDefaults()
-    installProtection()
-    installCrasher()
-    installServerActions()
-    Menu.__vgdInstallBan()
-    installSink()
-    installFlash()
-    installExplodeVehicle()
-    installFightParty()
-    installVehicleSpoof()
-    installRampFix()
-    installLumiaFeatures()
-    Menu.__vgdInstallSearch()
-    reorderMainCategories()
-    reorderPlayerTabs()
-    reorderExploitTabs()
-    Menu.__vgdStartTargetWatch()
-
-    -- Re-check after the new categories are installed. This catches a stale
-    -- category that was appended while the old menu table was still alive.
-    purgeLegacyCategories()
-
-    -- Enforce the operator-facing Lumia surface after every installer and the
-    -- legacy purge: one "Lumia" page, no Visual tab, Online rows mirrored.
-    if type(Menu.__vgdEnforceLumiaSurface) == "function" then
-        Menu.__vgdEnforceLumiaSurface()
-    end
-
-    -- The Troll markers land after the Lumia merge and the legacy purge, so a
-    -- row mounted by any installer is covered exactly once.
-    if type(Menu.__vgdTagTrollRisk) == "function" then
-        Menu.__vgdTagTrollRisk()
-    end
-
-    -- If an old script calls AddCategory after us, keep the legacy tab out.
-    if type(Menu.AddCategory) == "function" and not Menu.__vgd_category_guard then
-        local rawAddCategory = Menu.AddCategory
-        Menu.__vgd_category_guard = true
-        Menu.AddCategory = function(category, extra)
-            if isLegacyCategory(category) then return nil end
-            return rawAddCategory(category, extra)
-        end
-    end
-
-    -- Install after every other surface wrapper so the snow pass is the last
-    -- thing painted over the menu for this frame.
-    installSnowfall()
-    installSelfTargetRowFilter()
-
-    return true
-end
-
--- ---------------------------------------------------------------------------
--- BOOT
--- ---------------------------------------------------------------------------
-function UI.boot()
-    O.log("build %s", MENU_REV)
-    O.thread()
-
-    -- Delete/Backspace fallback poll. 40 ms is faster than a frame at 30 FPS
-    -- and cheap enough for two GetAsyncKeyState calls. The frame-accurate
-    -- caller is the hook loader.lua injects into Menu.HandleInput; this one
-    -- keeps both close keys working if the remote library ever loses that
-    -- marker. Register it before A.boot() so a protection arm error cannot
-    -- leave the menu without its close keys.
-    O.every("menuHide", 40, Menu.__vgdDeleteTick, 0)
-
-    -- Scan before arming the firewall and installing the Bypass rows so only
-    -- real resources appear and the firewall does not trigger a second scan.
-    S.scan()
-    A.boot()
-    if type(CU) == "table" and type(CU.arm) == "function"
-        and not CU.isActive() then
-        pcall(CU.arm)
-    end
-    build()
-
-    -- CyberAC keeps its own config tables; arm the gate before the first
-    -- detector pass and re-assert it from the scheduler. The supervisor is
-    -- also the retry path when the resource starts after this loader.
-    S.cyberac.autoArm()
-    O.every("cyberac", 10000, S.cyberac.tick, 2500)
-
-    S.xeroshield.autoArm()
-    O.every("xeroshield", 500, S.xeroshield.tick, 100)
-
-    -- Delayed second pass: a stale menu instance or a late AddCategory call
-    -- cannot keep the old Vanguard category alive.
-    pcall(function()
-        Citizen.CreateThread(function()
-            Citizen.Wait(1200)
-            purgeLegacyCategories()
-        end)
-    end)
-
-    -- The menu is a Susano overlay: while it is visible, WaveShield's anti-exec
-    -- probe sees the cursor leave the centre and the gameplay camera stay
-    -- still. Arm the guard's own overlay exports as soon as the menu becomes
-    -- visible and refresh them every second. This uses the same legitimate
-    -- export path as the manual Bypass row, never a native hook, and closes the
-    -- 5 s export window so the probe cannot accumulate three strikes between
-    -- two scheduler ticks.
-    local lastShieldRefresh = 0
-    O.every("shield", 100, function()
-        -- The declarations are session state, not menu state: a feature can be
-        -- active with the overlay closed. Arm as soon as a guard is known and
-        -- refresh the 5 s windows for the whole session.
-        if not S.suppressOn
-            and (S.suppressible() > 0 or S.strictTargets() > 0) then
-            S.setSuppress(true)
-        end
-        if not S.disableOverlayProbe
-            and (S.suppressible() > 0 or S.strictTargets() > 0) then
-            S.setOverlayProbe(true)
-        end
-        if not S.suppressOn then return end
-        local now = O.now()
-        if now - lastShieldRefresh >= 1000 then
-            lastShieldRefresh = now
-            S.refresh()
-            -- Deferred declarations from native-hook callbacks flush here, on
-            -- the scheduler, never inside the hook. This keeps giveWeapon
-            -- covered even when the strict scan lands a tick after the give.
-            local bridge = Menu.__vgdDeclBridge
-            if type(Menu.__vgdDeclareFlush) == "function"
-                and type(bridge) == "table" and next(bridge.pending or {}) ~= nil then
-                Menu.__vgdDeclareFlush()
-            end
-            -- Every teleport/noclip branch reads the secured timer with a
-            -- 10 s grace. Feed the guard's own local decoder once a second;
-            -- the value is never replicated and the bag name is never
-            -- written, so the server's reserved-bag detector sees nothing.
-            if S.strictTargets() > 0
-                and type(Menu.__vgd_wsSecuredTimer) == "function" then
-                Menu.__vgd_wsSecuredTimer()
-            end
-        end
-    end, 0)
-
-    O.every("scan", 30000, function()
-        if #S.acs == 0 then S.scan() end
-    end, 4000)
-
-    -- GlobalState and the convar can arrive after the loader starts. Refresh
-    -- the exact ban-event name outside the outbound hook; log only on change.
-    O.every("wsBanToken", 30000, function()
-        if type(Menu.__vgd_wsComputeBanNames) ~= "function" then return end
-        local before = Menu.__vgd_wsBanCount or 0
-        local after = Menu.__vgd_wsComputeBanNames()
-        if after ~= before then
-            if after > 0 then
-                wsSay("choke-1 armed  mode=ban-event  names=" .. after .. "  hooks=1")
-            else
-                wsSay("choke-1 waiting  reason=ban-token-unavailable")
-            end
-        end
-    end, 7000)
-
-    O.log("build %s loaded", MENU_REV)
-end
-
-UI.boot()
-
-return UI
-
-
-end)(O,S,E,D,F,V,M,SN,C,G,FL,A,ST,SB,VS,K,L,VC,CU,UC,FA,TP,FP,SP,Menu)
-
-
-end)()
--- <<< VANGUARD MODULE END
-
-
