@@ -261,36 +261,6 @@ do
 end
 
 -- ============================================
--- PATCH: freecam tab mute (installed on the key source, anchor-proof)
--- ============================================
--- The library switches the menu tab straight from the raw A/E key state, in
--- both of its input loops. A text patch on those branches misses whenever the
--- fetched body changes shape, so the mute is installed on the key source
--- instead: while the free camera publishes Menu.FreecamTabBlockUntil,
--- Susano.GetAsyncKeyState(0x41 / 0x45) answers false for every reader. The
--- free camera reads its own keys through the raw reference stored on the
--- Susano table below, so A still strafes the camera and E still belongs to
--- it, while the menu behind the camera can never change tab. Outside the
--- stamp the wrapper forwards everything unchanged; there is nothing to
--- restore and a stale stamp can only mute for its own 120 ms.
-do
-    local susano = (type(Susano) == "table") and Susano or nil
-    if susano and type(susano.GetAsyncKeyState) == "function"
-        and type(susano.__vgd_rawKeyState) ~= "function" then
-        local rawKeyState = susano.GetAsyncKeyState
-        susano.__vgd_rawKeyState = rawKeyState
-        susano.GetAsyncKeyState = function(code, ...)
-            if (code == 0x41 or code == 0x45)
-                and type(Menu) == "table"
-                and tonumber(Menu.FreecamTabBlockUntil or 0) >= (GetGameTimer() or 0) then
-                return false
-            end
-            return rawKeyState(code, ...)
-        end
-    end
-end
-
--- ============================================
 -- PATCH: Footer text + centered logo image
 -- Footer text + logo are now embedded directly in library.lua
 
@@ -41498,15 +41468,7 @@ H.notice = function(text, ms)
 end
 
 H.keyDown = function(api, code)
-    -- The free camera owns its keys even while the menu-side A/E mute is
-    -- live: read through the raw key source captured before the wrapper, and
-    -- fall back to the api surface when no wrapper was installed.
-    local raw = (type(Susano) == "table" and type(Susano.__vgd_rawKeyState) == "function")
-        and Susano.__vgd_rawKeyState or nil
-    if raw then
-        local ok, down = pcall(raw, code)
-        if ok and (down == true or down == 1) then return true end
-    elseif type(api) == "table" and type(api.GetAsyncKeyState) == "function" then
+    if type(api) == "table" and type(api.GetAsyncKeyState) == "function" then
         local ok, down = pcall(api.GetAsyncKeyState, code)
         if ok and (down == true or down == 1) then return true end
     end
@@ -64792,7 +64754,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-14-r201"
+local MENU_REV = "2026-12-14-r202"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
