@@ -4226,9 +4226,10 @@ Menu.Categories = {
             { name = "Babayaga", type = "toggle", value = false, risk = true, targetBound = true, onClick = function(value)
                 Menu.ActionBabayaga(value)
             end },
-            { name = "Launch Player", type = "selector", options = {"Explosion", "Vehicle", "Attach"}, selected = 1, onClick = function(index, option)
+            { name = "Launch Player", type = "selector", options = {"Air", "Skyhook"}, selected = 1, onClick = function(index, option)
                 Menu.LaunchMethod = index
-                Menu.ActionLaunch(index)
+                Menu.LaunchMode = (index == 2) and "skyhook" or "air"
+                Menu.ActionLaunch(Menu.LaunchMode)
             end },
             { name = "Explosion Loop", type = "toggle", value = false, risk = true, targetBound = true, onClick = function(value)
                 Menu.ActionExplosionLoop(value)
@@ -6990,6 +6991,13 @@ local function ToggleThrowVehicle(enable)
             end
             updateThrowCalibration()
             local playerPed = PlayerPedId()
+            -- The free camera owns its keys. While it is armed, the grab
+            -- release (E and the layout's cover key) belongs to the camera:
+            -- a stray press must never kick, grab or mount a car under the
+            -- operator. The armed flag is published by the freecam module.
+            local freecamOn = type(Menu) == "table"
+                and type(Menu.__vgd_freecamArmed) == "function"
+                and Menu.__vgd_freecamArmed() == true
 
             if kickStage > 0 then
                 -- The occupied-car grab owns the frame until the car is free:
@@ -7045,7 +7053,7 @@ local function ToggleThrowVehicle(enable)
                         throwHeld(entity, playerPed, direction)
                     end
                 end
-            else
+            elseif not freecamOn then
                 do
                     local camPos = GetGameplayCamCoord()
                     local camRot = GetGameplayCamRot(2)
@@ -7111,7 +7119,8 @@ local function ToggleThrowVehicle(enable)
                             outlinedAt = now
                         end
 
-                        if IsControlJustReleased(0, GRAB_KEY) then
+                    if not freecamOn
+                        and IsControlJustReleased(0, GRAB_KEY) then
                             -- Re-scan with the cache bypassed: an occupant can
                             -- enter between two cached scans. An occupied car
                             -- cannot be attached while the occupant's client
@@ -7134,6 +7143,8 @@ local function ToggleThrowVehicle(enable)
                         clearOutline()
                     end
                 end
+            else
+                clearOutline()
             end
         end
 
@@ -13034,8 +13045,6 @@ local cam_rot = vector3(0, 0, 0)
 local original_pos = vector3(0, 0, 0)
 local freecam_just_started = false
 local last_click_time = 0
-local freecam_mode = 1
-local freecam_max_mode = 2
 
 local FreecamOptions = {"Teleport", "Warp Vehicle", "Shoot Bullet", "Kick Vehicle", "Fuck Vehicle", "Steal Vehicle", "Delete Vehicle"}
 local FreecamSelectedOption = 1
@@ -19269,32 +19278,92 @@ function Menu.ActionRagdoll()
     end
 end
 
--- Launch: lift a remote player with a networked no-damage explosion burst.
+-- Launch Player: the victim must move on THEIR screen, not only in this
+-- client's world. A velocity write, a force write or a burst of explosions
+-- aimed at a ped another machine owns is simulated locally and discarded on
+-- replication; the old burst never left this client, which is exactly what
+-- the recorded victim behaves like. The one primitive the engine carries
+-- across machines is an attachment: this client attaches the victim ped to a
+-- networked parent, the attachment state replicates, and the victim
+-- physically rides the parent until the detach.
 --
--- An explosion's radial impulse on a ped scales with damageScale, so a
--- damageScale of 0 is silent AND motionless: it throws nothing. A positive
--- damageScale is required to actually move the ped. To keep the victim unhurt
--- the 9th ADD_EXPLOSION argument, noDamage, is set true: the tag blast force
--- still applies while health is left untouched. The blast is sent inaudible
--- (no sound), invisible (no blast), placed just below the ped centre of mass
--- so the push reads upward, and repeated while the live feet are re-read so
--- the impulses stack into a real launch.
+-- The attachment itself is filtered by the receiving client. Electron's
+-- antiPedAttachments opens the channel only while one of our player peds is
+-- within 5 m of the victim (it takes two scan ticks to arm); WaveShield's
+-- checkEntityPools does the same within 10 m on a 2500 ms tick. The engine
+-- therefore places the operator body next to the victim, holds it there for
+-- the window, sends the attachment, and restores the body exactly like the
+-- proven corpus loop: same seat or same anchor, declared teleport window,
+-- hidden body, idempotent cleanup. On a WaveShield profile the wait covers a
+-- full 2500 ms tick.
 --
--- Method selects the blast tag:
---   1 Explosion -> ROCKET (4)   2 Vehicle -> CAR (7)   3 Attach -> TANKSHELL (5)
--- Self lifts the local ped with APPLY_FORCE_TO_ENTITY + SET_ENTITY_VELOCITY.
+-- Two parents, one pipeline. Neither sends an event, an explosion, a force
+-- or a velocity write, and neither touches health:
 --
--- ADD_EXPLOSION 0xE3AD2BDBAEE269AC:
---   (x,y,z float, type int, damageScale float, isAudible BOOL,
---    isInvisible BOOL, cameraShake float, noDamage BOOL)
-Menu.LaunchCooldownMs = 900
-Menu.LaunchLastAt     = 0
-Menu.LaunchSelfSpeed  = 58.0
-Menu.LaunchBlasts     = 14
-Menu.LaunchGapMs      = 25
+--   "air"      No entity is created. The nearest networked vehicle already
+--              20-110 m above the victim, within 350 m and moving slower
+--              than 55 m/s, is the parent. The ped is attached 6 m out and
+--              4 m above it, ridden for 1.4 s, released: the victim drops
+--              from altitude on their own screen, outside Cyber's 2 m carry
+--              radius on both axes. Fails closed when the sky is empty -
+--              Skyhook handles that case, a fake candidate never does.
+--   "skyhook"  One visible, frozen mission vehicle is spawned 65 m above the
+--              victim and the ped is attached 3 m out and 2.4 m below it in
+--              the same tick, before Cyber's spawn limiter can delete the
+--              anchor (deletion is the limiter's response, not a ban). If
+--              the deletion wins the race the ped falls from spawn altitude
+--              anyway; if the spawn is refused the engine says so and stops.
+--              Ten second cooldown to stay quiet under Electron's spawn rate
+--              limiter.
+--
+-- Self launch stays local: the local ped is ours, the server simulates our
+-- own velocity, so APPLY_FORCE + SET_ENTITY_VELOCITY replicate natively.
+--
+-- Residual risk: the victim's client must honour the attachment (closed by
+-- proximity), the detach fall flags are the game's own, Cyber may delete the
+-- anchor after a successful attach (the launch survives it), and Xero's
+-- Advanced Entity Protection is the one config-gated spawn check that can ban
+-- on a nil-script entity; it is named, not modelled, because the same check
+-- already covers every menu-spawned vehicle. Cyber's Main1 keeps a lifetime
+-- violation counter per player: an instant attach jump can add a sample, so
+-- four jumped launches in one session can reach its ban - the climb cap and
+-- the mid-ride abort keep a sustained ascent out of the band, but the initial
+-- displacement itself is the unremovable part. Cyber's Main3 also grounds a
+-- falling ped on their own client, so the drop is cancelled under that module
+-- while the lift itself still lands.
+Menu.LaunchCooldownMs       = 1500
+Menu.LaunchAnchorCooldownMs = 10000
+Menu.LaunchLastAt           = 0
+Menu.LaunchAnchorLastAt     = 0
+Menu.LaunchSelfSpeed        = 58.0
+Menu.LaunchAirRange         = 350.0
+Menu.LaunchAirMinHeight     = 20.0
+Menu.LaunchAirMaxHeight     = 110.0
+Menu.LaunchAirLead          = 55.0
+Menu.LaunchAirMaxSpeed      = 55.0
+Menu.LaunchAirMaxClimb      = 12.0
+Menu.LaunchRideAbortClimb   = 18.0
+Menu.LaunchAirOffsetX       = 0.0
+Menu.LaunchAirOffsetY       = 6.0
+Menu.LaunchAirOffsetZ       = 4.0
+Menu.LaunchSkyLift          = 65.0
+Menu.LaunchSkyOffsetX       = 0.0
+Menu.LaunchSkyOffsetY       = 3.0
+Menu.LaunchSkyOffsetZ       = -2.4
+Menu.LaunchSkyModel         = "maverick"
+Menu.LaunchHoldMs           = 1400
+Menu.LaunchSkyHoldMs        = 1100
+Menu.LaunchNearDistance     = 2.8
+Menu.LaunchSanitizeMs       = 600
+Menu.LaunchSanitizeSlowMs   = 2800
+Menu.LaunchMode             = nil
+Menu.LaunchBusy             = false
 
 local LAUNCH_EXPLOSION = 0xE3AD2BDBAEE269AC
-local LAUNCH_TYPES = { 4, 7, 5 }
+
+local function _launchExists(ent)
+    return ent and ent ~= 0 and DoesEntityExist(ent) == true
+end
 
 local function _launchSelf()
     local ped = PlayerPedId()
@@ -19323,46 +19392,365 @@ local function _launchBlastOnce(ped, exType)
         c.x, c.y, c.z + 0.2, exType, 5.0, false, true, 0.0, true))
 end
 
-local function _launchBurst(ped, exType)
-    local sent = false
-    local blasts = math.max(1, tonumber(Menu.LaunchBlasts) or 14)
-    local gap = math.max(0, tonumber(Menu.LaunchGapMs) or 25)
-    for _ = 1, blasts do
-        if not DoesEntityExist(ped) then break end
-        if _launchBlastOnce(ped, exType) then sent = true end
-        Wait(gap + math.random(0, 8))
+-- The operator body has to stand inside the victim's attachment window while
+-- the attach is sent. Teleport runs on the same declared window every row
+-- uses; the position is re-read every time so a walking victim never leaves
+-- the 5 m Electron radius.
+local function _launchBodyNear(body, ped)
+    if not _launchExists(body) or not _launchExists(ped) then return false end
+    local dist = tonumber(Menu.LaunchNearDistance) or 2.8
+    local ok, spot = pcall(GetOffsetFromEntityInWorldCoords, ped, 0.0, -dist, 0.0)
+    if not ok or not spot then
+        local okC, pc = pcall(GetEntityCoords, ped)
+        if not okC or not pc then return false end
+        spot = pc
     end
-    return sent
+    pcall(SetEntityCoords, body, spot.x, spot.y, spot.z,
+        false, false, false, false)
+    return true
 end
 
-function Menu.ActionLaunch(method)
-    method = tonumber(method) or Menu.LaunchMethod or 1
+local function _launchFarFrom(body, ped, maxDist)
+    if not _launchExists(body) or not _launchExists(ped) then return true end
+    local okA, bc = pcall(GetEntityCoords, body)
+    local okB, pc = pcall(GetEntityCoords, ped)
+    if not (okA and okB and bc and pc) then return false end
+    local dx, dy = bc.x - pc.x, bc.y - pc.y
+    return (dx * dx + dy * dy) > (maxDist * maxDist)
+end
+
+-- The whole replicated primitive. Attach zone 0, no rotation, collision off
+-- so the victim cannot clip the parent, isPed true because the child is a
+-- ped, fixed rotation so the parent's heading never spins them.
+local function _launchAttach(ped, parent, ox, oy, oz)
+    return (pcall(AttachEntityToEntity, ped, parent, 0,
+        ox or 0.0, oy or 0.0, oz or 0.0,
+        0.0, 0.0, 0.0,
+        false, false, false, true, 2, true))
+end
+
+local function _launchDropAnchor(veh)
+    if not _launchExists(veh) then return end
+    pcall(NetworkRequestControlOfEntity, veh)
+    pcall(SetEntityAsMissionEntity, veh, true, true)
+    pcall(DeleteVehicle, veh)
+end
+
+-- No-spawn parent: the nearest vehicle already in the air above the victim,
+-- inside the altitude band and the speed/climb caps. Slow and mid-band scores
+-- best. The climb cap keeps the victim's replicated vz out of Cyber Main1's
+-- 22 m/s sample band before the ride even starts.
+local function _launchPickAir(ped)
+    local okP, pc = pcall(GetEntityCoords, ped)
+    if not okP or not pc then return 0 end
+    local okPool, pool = pcall(GetGamePool, "CVehicle")
+    if not okPool or type(pool) ~= "table" then return 0 end
+    local range  = tonumber(Menu.LaunchAirRange) or 350.0
+    local minH   = tonumber(Menu.LaunchAirMinHeight) or 20.0
+    local maxH   = tonumber(Menu.LaunchAirMaxHeight) or 110.0
+    local lead   = tonumber(Menu.LaunchAirLead) or 55.0
+    local maxSpd = tonumber(Menu.LaunchAirMaxSpeed) or 55.0
+    local maxClb = tonumber(Menu.LaunchAirMaxClimb) or 12.0
+    local best, bestScore = 0, math.huge
+    for i = 1, math.min(#pool, 4096) do
+        local veh = pool[i]
+        if _launchExists(veh) then
+            local okAir, inAir = pcall(IsEntityInAir, veh)
+            if okAir and inAir == true then
+                local okC, vc = pcall(GetEntityCoords, veh)
+                local okS, speed = pcall(GetEntitySpeed, veh)
+                local okV, vel = pcall(GetEntityVelocity, veh)
+                if okC and vc and okV and vel and (not okS or speed <= maxSpd)
+                    and math.abs(vel.z) <= maxClb then
+                    local dz = vc.z - pc.z
+                    if dz >= minH and dz <= maxH then
+                        local dx, dy = vc.x - pc.x, vc.y - pc.y
+                        local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+                        if dist <= range then
+                            local score = dist + math.abs(dz - lead) * 1.5
+                            if score < bestScore then
+                                best, bestScore = veh, score
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- Cyber Main1 accumulates upward-velocity samples on every client and bans at
+-- four, so a parent that starts climbing mid-ride ends it before the band.
+local function _launchAnchorClimbing(parent)
+    if not _launchExists(parent) then return false end
+    local ok, vel = pcall(GetEntityVelocity, parent)
+    if not ok or type(vel) ~= "vector3" then return false end
+    return vel.z > (tonumber(Menu.LaunchRideAbortClimb) or 18.0)
+end
+
+-- Spawned parent: one frozen mission vehicle, registered on the network and
+-- returned with its net id published. Any failure deletes the half-built
+-- anchor before returning 0, so a refused spawn leaves nothing behind.
+local function _launchSpawnAnchor(x, y, z)
+    local hash = GetHashKey(Menu.LaunchSkyModel)
+    local veh = CreateVehicle(hash, x, y, z, 0.0, true, true)
+    if not _launchExists(veh) then return 0 end
+    pcall(SetEntityAsMissionEntity, veh, true, true)
+    pcall(FreezeEntityPosition, veh, true)
+    local netId = 0
+    if type(Menu.EnsureNetworked) == "function" then
+        netId = Menu.EnsureNetworked(veh, { attempts = 4, waitMs = 10 }) or 0
+    end
+    if netId <= 0 then
+        _launchDropAnchor(veh)
+        return 0
+    end
+    return veh
+end
+
+-- The engine. Runs on its own thread, restores the body on every path, and
+-- reports one honest outcome. Returns true when the launch was dispatched.
+function Menu.NetworkLaunchPed(ped, mode, opts)
+    if type(mode) == "number" then
+        mode = (mode == 2) and "skyhook" or "air"
+    elseif type(mode) ~= "string" then
+        mode = Menu.LaunchMode or "air"
+    end
+    mode = string.lower(tostring(mode))
+    if mode ~= "air" and mode ~= "skyhook" then mode = "auto" end
+
+    opts = (type(opts) == "table") and opts or nil
+    local silent = opts ~= nil and opts.silent == true
+
+    if not _launchExists(ped) then return false end
+    local me = PlayerPedId()
+    if not _launchExists(me) or ped == me then return false end
+    if IsPedDeadOrDying(ped, true) then return false end
+    if IsPedInAnyVehicle(ped, false) then
+        Menu.VgdNotify("Target must be on foot")
+        return false
+    end
+    if Menu.LaunchBusy then return false end
+
+    local stamp = GetGameTimer()
+    if stamp - (Menu.LaunchLastAt or 0) < (Menu.LaunchCooldownMs or 1500) then
+        return false
+    end
+    Menu.LaunchLastAt = stamp
+
+    -- Busy covers the model preload as well: a second click during the load
+    -- must not start a parallel session.
+    Menu.LaunchBusy = true
+    local canSky = false
+    if mode ~= "air" then
+        local hash = GetHashKey(Menu.LaunchSkyModel)
+        RequestModel(hash)
+        local deadline = GetGameTimer() + 4000
+        while not HasModelLoaded(hash) and GetGameTimer() < deadline do
+            Wait(10)
+        end
+        canSky = HasModelLoaded(hash) == true
+        if not canSky and mode == "skyhook" then
+            Menu.LaunchBusy = false
+            Menu.VgdNotify("Launch model unavailable")
+            return false
+        end
+    end
+
+    local base = GetEntityCoords(me)
+    local start = { x = base.x, y = base.y, z = base.z }
+    local startVeh, startSeat = 0, nil
+    local seatVeh = GetVehiclePedIsIn(me, false)
+    if seatVeh and seatVeh ~= 0 and DoesEntityExist(seatVeh) then
+        for seat = -1, 15 do
+            if GetPedInVehicleSeat(seatVeh, seat) == me then
+                startVeh, startSeat = seatVeh, seat
+                break
+            end
+        end
+    end
+
+    if type(Menu.MarkTeleportIntent) == "function" then
+        pcall(Menu.MarkTeleportIntent, 8000)
+    end
+    if type(Menu.__vgd_wsSecuredTimer) == "function" then
+        pcall(Menu.__vgd_wsSecuredTimer)
+    end
+    if type(Menu.Declare) == "function" then
+        pcall(Menu.Declare, "hasTeleported")
+    end
+    -- Every launch path funnels through this engine, so the report window is
+    -- armed here instead of depending on the caller (the freecam arms it for
+    -- its own session; the Online rows used to arm it per-row).
+    if type(Menu.__vgdArmBlockAC) == "function" then
+        pcall(Menu.__vgdArmBlockAC, 12000)
+    end
+    Menu.__vgdLfTeleporting = true
+
+    local waveProfile = (Menu.BypassProfile == "waveshield")
+    local sanitizeMs = waveProfile
+        and (tonumber(Menu.LaunchSanitizeSlowMs) or 2800)
+        or (tonumber(Menu.LaunchSanitizeMs) or 600)
+
+    local function finish()
+        Menu.LaunchBusy = false
+        Menu.__vgdLfTeleporting = false
+        local body = PlayerPedId()
+        -- A body that died and respawned mid-run is a different ped at a
+        -- different place; only the same body is restored.
+        if not _launchExists(body) or body ~= me then return end
+        pcall(ClearPedTasksImmediately, body)
+        if startVeh ~= 0 and DoesEntityExist(startVeh) then
+            pcall(SetPedIntoVehicle, body, startVeh, startSeat)
+        else
+            pcall(SetEntityCoordsNoOffset, body,
+                start.x, start.y, start.z, false, false, false)
+        end
+        pcall(SetEntityVisible, body, true, false)
+    end
+
+    local result, detail = "failed", nil
+    local function ride(outcome)
+        result, detail = outcome, nil
+    end
+    local function fail(reason)
+        result, detail = "failed", reason
+    end
+
+    Citizen.CreateThread(function()
+        local ok, err = pcall(function()
+            local body = PlayerPedId()
+            if not _launchExists(body) then return fail("Body lost") end
+            if body ~= me then return fail("Body respawned") end
+            pcall(SetEntityVisible, body, false, false)
+            pcall(ClearPedTasksImmediately, body)
+
+            -- Open the victim's attachment window first, then wait it out.
+            _launchBodyNear(body, ped)
+            Wait(sanitizeMs)
+            if not _launchExists(body) or body ~= me then return fail("Body respawned") end
+            if IsPedDeadOrDying(body, true) then return fail("Body died") end
+            if not _launchExists(ped) then return fail("Target lost") end
+            if IsPedDeadOrDying(ped, true) then return fail("Target died") end
+            if IsPedInAnyVehicle(ped, false) then return fail("Target entered a vehicle") end
+            if _launchFarFrom(body, ped, 3.0) then
+                _launchBodyNear(body, ped)
+                Wait(350)
+            end
+
+            local useAir = (mode == "air")
+            local parent = 0
+            if mode ~= "skyhook" then
+                parent = _launchPickAir(ped)
+                if mode == "auto" then useAir = parent ~= 0 end
+            end
+
+            if useAir then
+                if not _launchExists(parent) then
+                    return fail("No airborne vehicle in range")
+                end
+                if not _launchAttach(ped, parent,
+                        Menu.LaunchAirOffsetX, Menu.LaunchAirOffsetY,
+                        Menu.LaunchAirOffsetZ) then
+                    return fail("Attach refused")
+                end
+                local holdEnd = GetGameTimer() + (tonumber(Menu.LaunchHoldMs) or 1400)
+                while GetGameTimer() < holdEnd do
+                    Wait(350)
+                    if not _launchExists(ped) then break end
+                    if _launchAnchorClimbing(parent) then break end
+                    _launchBodyNear(body, ped)
+                end
+                if _launchExists(ped) then
+                    pcall(DetachEntity, ped, true, true)
+                end
+                return ride("sent")
+            end
+
+            if not canSky then return fail("No launch anchor available") end
+            if GetGameTimer() - (Menu.LaunchAnchorLastAt or 0)
+                < (Menu.LaunchAnchorCooldownMs or 10000) then
+                return fail("Launch cooling down")
+            end
+            Menu.LaunchAnchorLastAt = GetGameTimer()
+
+            local okC, pc = pcall(GetEntityCoords, ped)
+            if not okC or not pc then return fail("Target lost") end
+            parent = _launchSpawnAnchor(pc.x, pc.y,
+                pc.z + (tonumber(Menu.LaunchSkyLift) or 65.0))
+            if parent == 0 then return fail("Server refused the anchor") end
+
+            if not _launchAttach(ped, parent,
+                    Menu.LaunchSkyOffsetX, Menu.LaunchSkyOffsetY,
+                    Menu.LaunchSkyOffsetZ) then
+                _launchDropAnchor(parent)
+                return fail("Attach refused")
+            end
+
+            local holdEnd = GetGameTimer() + (tonumber(Menu.LaunchSkyHoldMs) or 1100)
+            while GetGameTimer() < holdEnd do
+                Wait(350)
+                if not _launchExists(ped) then break end
+                if _launchAnchorClimbing(parent) then break end
+                _launchBodyNear(body, ped)
+            end
+            if _launchExists(ped) then
+                pcall(DetachEntity, ped, true, true)
+            end
+            _launchDropAnchor(parent)
+            ride("sent")
+        end)
+        if not ok then
+            print(("[Launch] %s"):format(tostring(err)))
+            fail("Internal error")
+        end
+        finish()
+        if result == "sent" then
+            if not silent then Menu.VgdNotify("Launch sent") end
+        else
+            Menu.VgdNotify("Launch failed: " .. tostring(detail or "unknown"))
+        end
+    end)
+
+    return true
+end
+
+function Menu.ActionLaunch(mode)
+    if type(mode) == "number" then
+        mode = (mode == 2) and "skyhook" or "air"
+    elseif type(mode) ~= "string" then
+        mode = Menu.LaunchMode or "air"
+    end
     local selected = tonumber(Menu.SelectedPlayer)
     if not selected then return end
 
-    local stamp = GetGameTimer()
-    if stamp - (Menu.LaunchLastAt or 0) < (Menu.LaunchCooldownMs or 900) then return end
-    Menu.LaunchLastAt = stamp
-
     local myServer = GetPlayerServerId(PlayerId())
     if selected == myServer then
+        local stamp = GetGameTimer()
+        if stamp - (Menu.LaunchLastAt or 0) < (Menu.LaunchCooldownMs or 1500) then return end
+        Menu.LaunchLastAt = stamp
         CreateThread(function() pcall(_launchSelf) end)
         return
     end
-    local exType = LAUNCH_TYPES[method] or LAUNCH_TYPES[1]
+
+    -- The engine owns its own cooldown and thread; this only resolves the
+    -- selected server id to a ped.
     CreateThread(function()
         local clientId = GetPlayerFromServerId(selected)
         if not clientId or clientId == -1 then return end
         local targetPed = GetPlayerPed(clientId)
         if not targetPed or not DoesEntityExist(targetPed) then return end
-        pcall(_launchBurst, targetPed, exType)
+        pcall(Menu.NetworkLaunchPed, targetPed, mode)
     end)
 end
 
--- Persistent lift: the same damageScale 0 blast at the selected player's live
--- feet on an interval, so the victim keeps climbing instead of one pop. It reads
--- the selection every tick and stops on toggle-off or a token bump, so no
--- runaway thread is possible.
+-- Persistent lift: the same no-damage ROCKET blast at the selected player's
+-- live feet on an interval, so the victim keeps climbing instead of one pop.
+-- It reads the selection every tick and stops on toggle-off or a token bump,
+-- so no runaway thread is possible. Kept separate from Launch Player on
+-- purpose: this row is the loud local effect, Launch Player is the networked
+-- carry engine above.
 function Menu.ActionExplosionLoop(enabled)
     Menu.ExplosionLoopActive = enabled and true or false
     Menu.ExplosionLoopToken = (Menu.ExplosionLoopToken or 0) + 1
@@ -19377,7 +19765,7 @@ function Menu.ActionExplosionLoop(enabled)
                 if clientId and clientId ~= -1 then ped = GetPlayerPed(clientId) end
             end
             if ped and ped ~= 0 and DoesEntityExist(ped) then
-                pcall(_launchBlastOnce, ped, LAUNCH_TYPES[tonumber(Menu.LaunchMethod) or 1] or LAUNCH_TYPES[1])
+                pcall(_launchBlastOnce, ped, 4)
             end
             Wait(150)
         end
@@ -19466,7 +19854,8 @@ Actions.launchItem = FindItem("Online", "Troll", "Launch Player")
 if Actions.launchItem then
     Actions.launchItem.onClick = function(index, option)
         Menu.LaunchMethod = index
-        Menu.ActionLaunch(index)
+        Menu.LaunchMode = (index == 2) and "skyhook" or "air"
+        Menu.ActionLaunch(Menu.LaunchMode)
     end
 end
 
@@ -40724,7 +41113,11 @@ local FA = (function(O,S,B)
 --   entity are created. Rocket and throw actions use the game's projectile
 --   path because the visible effect is the feature; the explosion rate limit
 --   on a commercial guard is a named residual. Spawn actions create local
---   mission vehicles/props, never a networked entity.
+--   mission vehicles/props, never a networked entity. Launch Player is the
+--   one deliberate exception: its carry parent has to replicate for the
+--   victim to move, so it rides an existing airborne vehicle or one frozen
+--   mission vehicle with its own cooldown, and the base engine owns the
+--   cleanup.
 --
 --   Vehicle actions reproduce the base Online > Vehicle > Kick mechanic, the
 --   sequence that lands live: the body sits in as a passenger, request-control
@@ -40772,6 +41165,15 @@ local FA = (function(O,S,B)
 --     victim ped on its own. No custom event or entity is created.
 --   * Spawn rows create local mission vehicles/props, never a networked
 --     entity; nearby clients do not see them.
+--   * Launch Player carries the victim on a networked parent: an existing
+--     airborne vehicle (no spawn) or one frozen mission vehicle spawned
+--     above the target (Skyhook, 10 s cooldown). Cyber's spawn limiter and
+--     WaveShield's magneto pass may delete that anchor after a successful
+--     attach - the victim falls anyway, the launch survives. Xero's Advanced
+--     Entity Protection is the config-gated spawn check that can ban on a
+--     nil-script entity; it is named, not modelled. The attach itself is
+--     filtered by the victim's client unless the operator body stands inside
+--     the receiver's proximity window, which the engine holds open.
 --   * An unmodelled camera reader on a guard absent from the corpus can still
 --     sample the native path.
 -- ============================================================================
@@ -40849,15 +41251,15 @@ C.SHOOT_LOFT  = 8.0
 -- active player within ACTION_RANGE around the camera. The all-player
 -- duplicate rows are retired; the mode lives on the manual row.
 C.ACTION_RANGE  = 300.0
--- Carousel: selection rows are one class larger than the old 19.5/30
--- geometry. The column slides between rows, the selected row grows and
--- brightens as it reaches the centre, and its neighbours step down. The
--- ease is fast on purpose: at 60 Hz one wheel step covers 40 % of the row
--- in the first frame and is within 1 % of the target inside 150 ms, so a
--- spin reads as consecutive hits instead of a queue.
-C.CAR_LINE      = 38.0
-C.CAR_SIZE_MAX  = 26.0
-C.CAR_SIZE_MIN  = 18.5
+-- Carousel: the column is a quiet hint over the world, not a marquee. Rows
+-- are small and low-alpha, only the centred label brightens, and the choice
+-- is marked by one hairline accent underline - no pill, no box, no halo.
+-- The ease is fast on purpose: at 60 Hz one wheel step covers 40 % of the
+-- row in the first frame and is within 1 % of the target inside 150 ms, so
+-- a spin reads as consecutive hits instead of a queue.
+C.CAR_LINE      = 30.0
+C.CAR_SIZE_MAX  = 17.5
+C.CAR_SIZE_MIN  = 12.5
 C.CAR_EASE      = 32.0
 C.CAR_SNAP      = 1.75
 C.CAR_VISIBLE   = 2.6
@@ -41012,7 +41414,6 @@ FA.keyUp = false
 FA.keyDown = false
 FA.keyLeft = false
 FA.keyRight = false
-FA.keyE = false
 FA.scrollArmed = true
 FA.nextFocus = 0
 FA.nextCollision = 0
@@ -43749,10 +44150,10 @@ end
 -- Ownership is only granted through a seat, so the seat is taken for the
 -- handoff and released immediately: the body is back on its anchor before the
 -- link goes live, and from then on only the chassis follows the camera. No
--- key can mount or dismount the operator through the link (INPUT_ENTER is
--- blocked for the whole session); releasing or launching only touches the
--- car. An occupied car takes a free passenger seat, so nobody is kicked; a
--- full car answers "No Free Seat" and stays put.
+-- key mounts, dismounts or launches through the link: it ends with the
+-- session or when another car is linked. An occupied car takes a free
+-- passenger seat, so nobody is kicked; a full car answers "No Free Seat"
+-- and stays put.
 H.startTow = function(veh)
     if not veh or veh == 0 or not DoesEntityExist(veh) then return end
     if FA.tow == veh or FA.towReq == veh then return end
@@ -43781,11 +44182,11 @@ H.startTow = function(veh)
         FA.towReq = 0
         FA.tow = veh
         if FA.seatVeh == veh then H.endDance() end
-        H.toast("Tow linked  |  E launches")
+        H.toast("Tow linked")
     end)
 end
 
-H.tickTow = function(now, ePressed)
+H.tickTow = function(now)
     local veh = FA.tow
     if veh == 0 then return end
     if not DoesEntityExist(veh) then
@@ -43800,13 +44201,6 @@ H.tickTow = function(now, ePressed)
         false, false, false)
     pcall(SetEntityVelocity, veh, 0.0, 0.0, 0.0)
     pcall(SetEntityHeading, veh, FA.yaw)
-    if ePressed then
-        pcall(ApplyForceToEntity, veh, 3,
-            dir.x * 150.0, dir.y * 150.0, dir.z * 150.0 + 30.0,
-            0.0, 0.0, 0.0, 0, false, true, true, false, true)
-        H.clearTow()
-        H.toast("Vehicle launched")
-    end
 end
 
 H.clearTow = function()
@@ -44082,15 +44476,12 @@ D.run.tp_to = function(action)
     end
 end
 
--- Launch Player: the exact Online > Troll > Glitch Player mechanism, aimed.
--- The launch is a physical attachment: the operator's body is teleported to
--- the target, attached with a 150 X constraint fifteen times and detached, and
--- the solver carries the remote ped through the constraint before the detach.
--- A local velocity or force write on a ped the server owns is discarded on
--- replication; the attach pair is simulated on this client, which is what
--- actually sends the target. The shared LF.LaunchTargetPed hides and restores
--- the body and declares the teleport; the freecam stands its body hold down
--- for the loop and schedules the recall. The camera never moves.
+-- Launch Player: dispatch into the shared networked engine. The launcher
+-- teleports the operator body next to the target, holds the receiving AC's
+-- attachment window open, attaches the victim to a networked parent, rides it
+-- and restores the body; the freecam stands its body hold down for the window
+-- and schedules the recall. The engine reports its own outcome, so the
+-- dispatch toast is the only one this row owns. The camera never moves.
 D.run.launch_player = function()
     local launcher = type(Menu) == "table" and Menu.__vgdLaunchPed or nil
     if type(launcher) ~= "function" then
@@ -44106,14 +44497,14 @@ D.run.launch_player = function()
     H.releaseHeldPed()
     H.releaseHeldVehicle()
     -- The launcher teleports the operator's body to the target for the attach
-    -- loop. Stand the body hold down for the full window and pull the body
-    -- back just after the loop; maintainBody re-arms the recall while the
-    -- body keeps being moved.
+    -- window. Stand the body hold down for the full window and pull the body
+    -- back just after; maintainBody re-arms the recall while the body keeps
+    -- being moved.
     local launchAt = O.now()
     FA.holdSuppressUntil = launchAt + 12000
     FA.recallAt = launchAt + 6000
 
-    local ok, started = pcall(launcher, ped)
+    local ok, started = pcall(launcher, ped, "auto", { silent = true })
     if ok and started ~= false then
         H.toast("Launch sent")
     else
@@ -44642,6 +45033,10 @@ FA.isActive = function()
     return FA.active
 end
 
+FA.isArmed = function()
+    return (FA.active or FA.pending) and true or false
+end
+
 -- Two surfaces own each freecam slider (Exploit and Lumia > Freecam). Without
 -- a mirror the stale row wins at arm time, because H.syncMenu applies every
 -- row with that name in category order. One write keeps both rows on the value
@@ -44846,18 +45241,17 @@ H.render = function(now)
     -- Palette. The accent follows the live menu theme; the White theme is
     -- achromatic, so there the freecam keeps its own lens blue instead of
     -- repainting the same white it exists to replace. Shoulders cool toward a
-    -- slate carrying 28 % of the accent, the centre row sits on ice platinum,
-    -- and the value segment wears the accent itself. Nothing is cached, so a
-    -- theme switch recolours the HUD on the next frame.
+    -- slate carrying 28 % of the accent, the centre label lifts toward a soft
+    -- platinum, and the value segment wears the accent itself. Every draw is
+    -- one faint pass: no halo, no doubling. Nothing is cached, so a theme
+    -- switch recolours the HUD on the next frame.
     local ar, ag, ab = H.accentRgb()
     local farR, farG, farB = ar + (0.560 - ar) * 0.72,
         ag + (0.620 - ag) * 0.72, ab + (0.710 - ab) * 0.72
-    local nearR, nearG, nearB = ar + (0.985 - ar) * 0.96,
-        ag + (0.990 - ag) * 0.96, ab + (0.995 - ab) * 0.96
+    local nearR, nearG, nearB = ar + (0.900 - ar) * 0.88,
+        ag + (0.915 - ag) * 0.88, ab + (0.940 - ab) * 0.88
     local valR, valG, valB = ar + (0.990 - ar) * 0.40,
         ag + (0.985 - ag) * 0.40, ab + (0.970 - ab) * 0.40
-    local haloR, haloG, haloB = ar + (1.0 - ar) * 0.18,
-        ag + (1.0 - ag) * 0.18, ab + (1.0 - ab) * 0.18
     local titleR, titleG, titleB = ar + (1.0 - ar) * 0.32,
         ag + (1.0 - ag) * 0.32, ab + (1.0 - ab) * 0.32
     local subR, subG, subB = 0.620 + (ar - 0.620) * 0.15,
@@ -44865,27 +45259,21 @@ H.render = function(now)
     local toastR, toastG, toastB = ar + (0.970 - ar) * 0.60,
         ag + (0.975 - ag) * 0.60, ab + (0.990 - ab) * 0.60
 
-    local function centered(text, y, textSize, alpha, weight, cr, cg, cb)
+    local function centered(text, y, textSize, alpha, cr, cg, cb)
         local width = H.measure(text, textSize)
         local x = (w - width) * 0.5
         local r = cr or 1.0
         local g = cg or r
         local b = cb or r
         H.text(x, y, text, textSize, r, g, b, alpha)
-        if weight then
-            local off = math.min(0.8, math.max(0.45, 0.5 * s))
-            local side = alpha * weight
-            H.text(x - off, y, text, textSize, haloR, haloG, haloB, side)
-            H.text(x + off, y, text, textSize, haloR, haloG, haloB, side)
-        end
     end
 
     if FA.pending then
         local y = h - 104.0 * s
-        centered("LINKING CAMERA", y, 19.5 * s, 0.95, true,
+        centered("LINKING CAMERA", y, 14.0 * s, 0.78,
             titleR, titleG, titleB)
-        centered("WAITING FOR THE DECLARATION", y + 28.0 * s, 13.5 * s, 0.45,
-            nil, subR, subG, subB)
+        centered("WAITING FOR THE DECLARATION", y + 22.0 * s, 10.5 * s, 0.36,
+            subR, subG, subB)
         return
     end
 
@@ -44923,36 +45311,26 @@ H.render = function(now)
         FA.carAt = now
     end
 
-    -- Selection pill: two accent fills and a hairline rail behind the centred
-    -- row. It is the only new geometry and it stays inside the row's own
-    -- pitch, so the text keeps its outline-free look over any terrain.
-    local function drawPill(textWidth, y, textSize, strength)
+    -- Selection underline: one hairline accent stroke under the centred row.
+    -- No pill and no halo: the overlay has to read as a hint over the world,
+    -- so only the moving line marks the choice.
+    local function drawUnderline(textWidth, y, textSize, strength)
         if strength <= 0.01 then return end
         if type(Susano) ~= "table" or type(Susano.DrawRectFilled) ~= "function" then
             return
         end
-        local padX, padY = 17.0 * s, 5.5 * s
-        local pw = textWidth + padX * 2.0
-        local ph = textSize + padY * 2.0
-        local px = (w - pw) * 0.5
-        local py = y - padY
-        local radius = ph * 0.5
-        pcall(Susano.DrawRectFilled, px - 7.0 * s, py - 4.0 * s,
-            pw + 14.0 * s, ph + 8.0 * s, ar, ag, ab,
-            0.035 * strength, radius + 4.0 * s)
-        pcall(Susano.DrawRectFilled, px, py, pw, ph,
-            ar, ag, ab, 0.075 * strength, radius)
-        local railW = math.min(pw * 0.56, 132.0 * s)
-        pcall(Susano.DrawRectFilled, px + (pw - railW) * 0.5,
-            py + ph - 1.6 * s, railW, 1.6 * s, ar, ag, ab,
-            0.55 * strength, 0.8 * s)
+        local width = math.min(textWidth * 0.62, 120.0 * s)
+        pcall(Susano.DrawRectFilled, (w - width) * 0.5,
+            y + textSize + 2.0 * s, width, 1.2 * s, ar, ag, ab,
+            0.34 * strength, 0.6 * s)
     end
 
     -- One row, painted as name plus value. The name carries the distance
     -- ramp; the value keeps the accent so the setting reads as a different
-    -- token from the action it belongs to. The selected row still draws the
-    -- two weighted copies, now in the accent halo instead of white.
-    local function drawRow(label, y, textSize, alpha, weight, t, pillStrength)
+    -- token from the action it belongs to. One text pass per segment: the
+    -- old halo copies are gone with the pill, so nothing doubles the glyphs
+    -- against the world.
+    local function drawRow(label, y, textSize, alpha, t, underlineStrength)
         local split = label:find(" <", 1, true)
         local name = split and label:sub(1, split - 1) or label
         local value = split and label:sub(split) or nil
@@ -44960,24 +45338,12 @@ H.render = function(now)
         local valueW = value and H.measure(value, textSize) or 0.0
         local total = nameW + valueW
         local x = (w - total) * 0.5
-        if pillStrength then drawPill(total, y, textSize, pillStrength) end
+        if underlineStrength then
+            drawUnderline(total, y, textSize, underlineStrength)
+        end
         local tr = farR + (nearR - farR) * t
         local tg = farG + (nearG - farG) * t
         local tb = farB + (nearB - farB) * t
-        -- Halo first, centre on top: the two weighted copies read as an
-        -- accent fringe behind the platinum core instead of repainting it.
-        if weight then
-            local off = math.min(0.8, math.max(0.45, 0.5 * s))
-            local side = alpha * weight
-            H.text(x - off, y, name, textSize, haloR, haloG, haloB, side)
-            if value then
-                H.text(x + nameW - off, y, value, textSize, haloR, haloG, haloB, side)
-            end
-            H.text(x + off, y, name, textSize, haloR, haloG, haloB, side)
-            if value then
-                H.text(x + nameW + off, y, value, textSize, haloR, haloG, haloB, side)
-            end
-        end
         H.text(x, y, name, textSize, tr, tg, tb, alpha)
         if value then
             H.text(x + nameW, y, value, textSize, valR, valG, valB, alpha)
@@ -44993,9 +45359,8 @@ H.render = function(now)
         local ad = math.abs(d)
         if ad <= C.CAR_VISIBLE then
             local fade = math.max(0.0, 1.0 - ad / 2.9)
-            local alpha = 0.30 + 0.70 * (fade ^ 1.4)
+            local alpha = 0.14 + 0.46 * (fade ^ 1.7)
             local grow = math.max(0.0, 1.0 - ad / 2.0) ^ 1.3
-            local bold = math.max(0.0, 1.0 - ad / 1.2) ^ 2
             local textSize = C.CAR_SIZE_MIN
                 + (C.CAR_SIZE_MAX - C.CAR_SIZE_MIN) * grow
             local label = D.actions[i].label
@@ -45012,7 +45377,7 @@ H.render = function(now)
                 pill = pill * pill
             end
             drawRow(label, centerY + d * line, textSize * s,
-                alpha, bold > 0.04 and bold or nil, fade ^ 1.2, pill)
+                alpha, fade ^ 1.2, pill)
         end
     end
 
@@ -45020,8 +45385,8 @@ H.render = function(now)
     local carded = type(noticeStyle) == "table"
         and type(noticeStyle.push) == "function"
     if not carded and FA.toastText and now < FA.toastUntil then
-        centered(FA.toastText, centerY - line * 3.02, 15.0 * s, 0.92,
-            nil, toastR, toastG, toastB)
+        centered(FA.toastText, centerY - line * 2.6, 12.0 * s, 0.78,
+            toastR, toastG, toastB)
     end
 end
 
@@ -45054,13 +45419,13 @@ H.renderNotice = function(now)
         if age < 120 then alpha = age / 120 end
         if remaining < 250 then alpha = math.min(alpha, remaining / 250) end
         if alpha > 0.01 then
-            centered(FA.noticeText, h * 0.075, 14.0 * s, 0.97 * alpha,
+            centered(FA.noticeText, h * 0.075, 11.5 * s, 0.88 * alpha,
                 nr, ng, nb)
         end
     end
 
     if FA.toastText and now < FA.toastUntil and not FA.active then
-        centered(FA.toastText, h - 54.0 * s, 13.0 * s, 0.92,
+        centered(FA.toastText, h - 54.0 * s, 11.0 * s, 0.80,
             toastR, toastG, toastB)
     end
 end
@@ -45101,10 +45466,6 @@ H.tick = function(now, dt)
     local rightKey = H.keyDown(api, C.VK_RIGHT)
     local rightPressed = rightKey and not FA.keyRight
     FA.keyRight = rightKey
-
-    local eKey = H.keyDown(api, C.VK_E)
-    local ePressed = eKey and not FA.keyE
-    FA.keyE = eKey
 
     if not FA.active then
         if f6Pressed and not H.menuOpen() then pcall(FA.arm) end
@@ -45261,7 +45622,7 @@ H.tick = function(now, dt)
     end
 
     if FA.tow ~= 0 then
-        H.tickTow(now, ePressed and not open)
+        H.tickTow(now)
     end
 end
 
@@ -45291,6 +45652,7 @@ end
 if type(Menu) == "table" then
     Menu.__vgd_freecamTick = H.tick
     Menu.__vgd_freecamStatus = FA.status
+    Menu.__vgd_freecamArmed = FA.isArmed
 end
 
 if type(Menu) == "table" and not Menu.__vgd_freecamRenderV3 then
@@ -61730,112 +62092,23 @@ local function installLumiaFeatures()
         return true
     end
 
-    -- Physical launch: the only path that transfers a real impulse to a ped
-    -- another client owns. A local velocity or force write on a server-owned
-    -- ped is discarded on replication; the attach constraint pair is simulated
-    -- on this client, so the solver carries the remote ped through the
-    -- constraint before the detach. Fifteen attaches at 150 on X, fifty
-    -- milliseconds on each side, body teleported to the target for each pass,
-    -- exactly the proven corpus loop. The body is hidden, restored into its
-    -- seat or anchored where it started, and the teleport rides the same
-    -- declared window every teleport row opens. The loop runs on its own
-    -- thread so the menu tick and the freecam never block.
-    function LF.LaunchTargetPed(ped)
+    -- Launch: delegate to the base networked engine. The old local constraint
+    -- loop (fifteen AttachEntityToEntityPhysically passes, 150 on X) never
+    -- replicated: a constraint pair is simulated on this client and discarded
+    -- on the machine that owns the ped. The base engine attaches the victim to
+    -- a networked parent instead, holds the operator body inside the receiver's
+    -- attachment window, restores the body and cleans the anchor. The engine
+    -- owns its own thread, cooldowns and outcome toast.
+    function LF.LaunchTargetPed(ped, mode, opts)
         if not LFIsPed(ped) then return false end
         local me = PlayerPedId()
         if not LFIsPed(me) or ped == me then return false end
-        if X.launching then return false end
-
-        if type(IsPedInAnyVehicle) == "function" then
-            local okVeh, inVeh = pcall(IsPedInAnyVehicle, ped, false)
-            if okVeh and inVeh == true then
-                LFNotify("Target must be on foot", LF_COLORS.blue)
-                return false
-            end
+        local engine = type(Menu) == "table" and Menu.NetworkLaunchPed or nil
+        if type(engine) ~= "function" then return false end
+        if type(mode) ~= "string" then
+            mode = (type(Menu) == "table" and Menu.LaunchMode) or "auto"
         end
-
-        local anchor = GetEntityCoords(me)
-        local start = { x = anchor.x, y = anchor.y, z = anchor.z }
-        local startVeh, startSeat = 0, nil
-        local veh = GetVehiclePedIsIn(me, false)
-        if veh and veh ~= 0 and DoesEntityExist(veh) then
-            for seat = -1, 15 do
-                if GetPedInVehicleSeat(veh, seat) == me then
-                    startVeh, startSeat = veh, seat
-                    break
-                end
-            end
-        end
-
-        X.launching = true
-        if type(Menu) == "table" then
-            if type(Menu.MarkTeleportIntent) == "function" then
-                pcall(Menu.MarkTeleportIntent, 8000)
-            end
-            if type(Menu.__vgd_wsSecuredTimer) == "function" then
-                pcall(Menu.__vgd_wsSecuredTimer)
-            end
-            if type(Menu.Declare) == "function" then
-                pcall(Menu.Declare, "hasTeleported")
-            end
-            Menu.__vgdLfTeleporting = true
-        end
-
-        local function finish()
-            X.launching = false
-            if type(Menu) == "table" then Menu.__vgdLfTeleporting = false end
-            local body = PlayerPedId()
-            if not LFIsPed(body) then return end
-            -- A body that died and respawned mid-loop is a different ped at a
-            -- different place: touching it here would be a teleport outside
-            -- the declared window. Only the same body gets restored.
-            if body ~= me then return end
-            pcall(ClearPedTasksImmediately, body)
-            if startVeh ~= 0 and DoesEntityExist(startVeh) then
-                pcall(SetPedIntoVehicle, body, startVeh, startSeat)
-            else
-                pcall(SetEntityCoordsNoOffset, body,
-                    start.x, start.y, start.z, false, false, false)
-            end
-            pcall(SetEntityVisible, body, true, false)
-        end
-
-        local function run()
-            local ok, err = pcall(function()
-                local body = PlayerPedId()
-                if not LFIsPed(body) then return end
-                pcall(SetEntityVisible, body, false, false)
-                pcall(ClearPedTasksImmediately, body)
-                Wait(100)
-                for i = 1, 15 do
-                    if not LFIsPed(ped) or not LFIsPed(body) then break end
-                    local coords = GetEntityCoords(ped)
-                    pcall(SetEntityCoords, body,
-                        coords.x, coords.y, coords.z,
-                        false, false, false, false)
-                    Wait(50)
-                    pcall(AttachEntityToEntityPhysically, body, ped, 0,
-                        0.0, 0.0, 0.0, 150.0, 0.0, 0.0,
-                        0.0, 0.0, 0.0, 1, false, false, 1, 2)
-                    Wait(50)
-                    pcall(DetachEntity, body, true, true)
-                    Wait(100)
-                end
-                Wait(250)
-                if LFIsPed(ped) then
-                    pcall(SetPedToRagdoll, ped, 6000, 6000, 0, true, true, false)
-                    LF.ParachuteGlitch(ped)
-                end
-            end)
-            if not ok and type(O) == "table" and type(O.log) == "function" then
-                O.log("launch: %s", tostring(err))
-            end
-            finish()
-        end
-
-        Citizen.CreateThread(run)
-        LFNotify("Launch sent", LF_COLORS.green)
-        return true
+        return engine(ped, mode, opts) ~= false
     end
 
     function LF.GlitchTarget()
@@ -61846,7 +62119,7 @@ local function installLumiaFeatures()
 
     -- The freecam action lives in an earlier part of the loader and cannot
     -- reach this chunk-local function. Expose the same launcher so its aimed
-    -- row runs the identical mechanism.
+    -- row runs the identical networked engine.
     if type(Menu) == "table" then
         Menu.__vgdLaunchPed = LF.LaunchTargetPed
     end
@@ -62798,7 +63071,7 @@ local function installLumiaFeatures()
             LFRunMenuAction("ActionCagePlayer", true)
         end))
         Add(onlineTab, Action("Launch Selected", function()
-            LFRunMenuAction("ActionLaunch", true, 1)
+            LFRunMenuAction("ActionLaunch", true, "auto")
         end))
         Add(onlineTab, Action("Bug Selected", function()
             LFRunMenuAction("ActionBugPlayer", true)
@@ -64422,7 +64695,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-14-r189"
+local MENU_REV = "2026-12-14-r190"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
