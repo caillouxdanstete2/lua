@@ -41386,16 +41386,15 @@ C.SHOOT_LOFT  = 8.0
 -- active player within ACTION_RANGE around the camera. The all-player
 -- duplicate rows are retired; the mode lives on the manual row.
 C.ACTION_RANGE  = 300.0
--- Carousel: the column is a quiet hint over the world, not a marquee. Small
--- crisp type rides a soft ink scrim so it stays readable on any terrain,
--- only the centred label brightens, and the choice is marked by one hairline
--- accent underline. No pill, no box, no halo.
+-- Carousel: a plain white column over the world. One dark shadow pass under
+-- every glyph carries contrast over sand, snow and bloom; the only colour is
+-- the value segment (<Manual>, <Ocean>). No box, no scrim, no underline.
 -- The ease is fast on purpose: at 60 Hz one wheel step covers 40 % of the
 -- row in the first frame and is within 1 % of the target inside 150 ms, so
 -- a spin reads as consecutive hits instead of a queue.
 C.CAR_LINE      = 30.0
-C.CAR_SIZE_MAX  = 16.5
-C.CAR_SIZE_MIN  = 12.0
+C.CAR_SIZE_MAX  = 17.5
+C.CAR_SIZE_MIN  = 12.5
 C.CAR_EASE      = 32.0
 C.CAR_SNAP      = 1.75
 C.CAR_VISIBLE   = 2.6
@@ -45367,9 +45366,9 @@ H.crosshair = function(w, h)
 end
 
 H.render = function(now)
-    -- Whole-HUD fade: the column and its scrim ease in when the camera arms
-    -- and ease out on disarm instead of popping off the frame. A boot that
-    -- never armed stays at zero and returns before touching a single draw.
+    -- Whole-HUD fade: the column eases in when the camera arms and eases out
+    -- on disarm instead of popping off the frame. A boot that never armed
+    -- stays at zero and returns before touching a single draw.
     local fdt = (now - (FA.hudAt or now)) / 1000.0
     FA.hudAt = now
     fdt = math.min(0.1, math.max(0.0, fdt))
@@ -45386,15 +45385,12 @@ H.render = function(now)
     local s = math.max(0.8, math.min(1.6, h / 1080.0))
     local line = C.CAR_LINE * s
 
-    -- Palette. The accent follows the live menu theme; the White theme is
-    -- achromatic, so there the freecam keeps its own lens blue instead of
-    -- repainting the same white it exists to replace. Shoulders sit in a
-    -- silver slate that keeps the distance ramp readable, the centre label
-    -- lifts to warm platinum, the value segment wears the accent itself, and
-    -- the scrim under the column is ink tinted with a whisper of the accent.
-    -- One pass per segment: no halo, no doubling. The accent is cached and
-    -- eased, so a theme switch blends the whole HUD across ~150 ms instead
-    -- of recolouring it in one hard frame.
+    -- Palette. One accent only, and it lives on the value segment
+    -- (<Manual>, <Ocean>); every other glyph is plain white with a dark
+    -- shadow pass behind it. That shadow is the whole contrast system: no
+    -- box, no scrim, no outline pass per glyph. The accent is cached and
+    -- eased so a theme switch blends the value colour across ~150 ms
+    -- instead of snapping.
     local ar, ag, ab = H.accentRgb()
     if FA.palR == nil then
         FA.palR, FA.palG, FA.palB = ar, ag, ab
@@ -45408,20 +45404,9 @@ H.render = function(now)
     FA.palG = FA.palG + (ag - FA.palG) * pk
     FA.palB = FA.palB + (ab - FA.palB) * pk
     ar, ag, ab = FA.palR, FA.palG, FA.palB
-    local farR, farG, farB = ar + (0.680 - ar) * 0.62,
-        ag + (0.720 - ag) * 0.62, ab + (0.790 - ab) * 0.62
-    local nearR, nearG, nearB = ar + (0.962 - ar) * 0.88,
-        ag + (0.968 - ag) * 0.88, ab + (0.988 - ab) * 0.88
-    local valR, valG, valB = ar + (0.995 - ar) * 0.55,
-        ag + (0.990 - ag) * 0.55, ab + (0.975 - ab) * 0.55
-    local titleR, titleG, titleB = ar + (1.0 - ar) * 0.32,
-        ag + (1.0 - ag) * 0.32, ab + (1.0 - ab) * 0.32
-    local subR, subG, subB = 0.620 + (ar - 0.620) * 0.15,
-        0.680 + (ag - 0.680) * 0.15, 0.770 + (ab - 0.770) * 0.15
-    local toastR, toastG, toastB = ar + (0.970 - ar) * 0.60,
-        ag + (0.975 - ag) * 0.60, ab + (0.990 - ab) * 0.60
-    local scrR, scrG, scrB = 0.030 + ar * 0.10,
-        0.034 + ag * 0.10, 0.048 + ab * 0.12
+    local valR, valG, valB = ar + (1.0 - ar) * 0.30,
+        ag + (1.0 - ag) * 0.30, ab + (1.0 - ab) * 0.15
+    local shR, shG, shB = 0.015, 0.020, 0.030
 
     local function centered(text, y, textSize, alpha, cr, cg, cb)
         local width = H.measure(text, textSize)
@@ -45429,15 +45414,19 @@ H.render = function(now)
         local r = cr or 1.0
         local g = cg or r
         local b = cb or r
+        if alpha > 0.01 then
+            H.text(x + 1.2 * s, y + 1.2 * s, text, textSize,
+                shR, shG, shB, alpha * 0.55)
+        end
         H.text(x, y, text, textSize, r, g, b, alpha)
     end
 
     if FA.pending then
         local y = h - 104.0 * s
         centered("LINKING CAMERA", y, 13.5 * s, 0.88 * hudFade,
-            titleR, titleG, titleB)
+            1.0, 1.0, 1.0)
         centered("WAITING FOR THE DECLARATION", y + 22.0 * s, 10.5 * s,
-            0.42 * hudFade, subR, subG, subB)
+            0.50 * hudFade, 1.0, 1.0, 1.0)
         return
     end
 
@@ -45475,26 +45464,10 @@ H.render = function(now)
         FA.carAt = now
     end
 
-    -- Selection underline: one hairline accent stroke under the centred row.
-    -- With the scrim carrying contrast, the line is the only accent geometry:
-    -- short, centred, bright enough to lead the eye without blinking.
-    local function drawUnderline(textWidth, y, textSize, strength)
-        if strength <= 0.01 then return end
-        if type(Susano) ~= "table" or type(Susano.DrawRectFilled) ~= "function" then
-            return
-        end
-        local width = math.min(textWidth * 0.46, 96.0 * s)
-        pcall(Susano.DrawRectFilled, (w - width) * 0.5,
-            y + textSize + 2.2 * s, width, 1.4 * s, ar, ag, ab,
-            0.72 * strength, 0.7 * s)
-    end
-
-    -- One row, painted as name plus value. The name carries the distance
-    -- ramp; the value keeps the accent so the setting reads as a different
-    -- token from the action it belongs to. One text pass per segment: the
-    -- old halo copies are gone with the pill, so nothing doubles the glyphs
-    -- against the world.
-    local function drawRow(label, y, textSize, alpha, t, underlineStrength)
+    -- One row: the name in plain white, the value in the accent, both riding
+    -- a single hard shadow pass for contrast. Nothing doubles the glyphs
+    -- beyond that one shadow, and there is no geometry behind the column.
+    local function drawRow(label, y, textSize, alpha)
         local split = label:find(" <", 1, true)
         local name = split and label:sub(1, split - 1) or label
         local value = split and label:sub(split) or nil
@@ -45502,13 +45475,16 @@ H.render = function(now)
         local valueW = value and H.measure(value, textSize) or 0.0
         local total = nameW + valueW
         local x = (w - total) * 0.5
-        if underlineStrength then
-            drawUnderline(total, y, textSize, underlineStrength)
+        local sx = 1.2 * s
+        local shadow = alpha * 0.55
+        if shadow > 0.01 then
+            H.text(x + sx, y + sx, name, textSize, shR, shG, shB, shadow)
+            if value then
+                H.text(x + nameW + sx, y + sx, value, textSize,
+                    shR, shG, shB, shadow)
+            end
         end
-        local tr = farR + (nearR - farR) * t
-        local tg = farG + (nearG - farG) * t
-        local tb = farB + (nearB - farB) * t
-        H.text(x, y, name, textSize, tr, tg, tb, alpha)
+        H.text(x, y, name, textSize, 1.0, 1.0, 1.0, alpha)
         if value then
             H.text(x + nameW, y, value, textSize, valR, valG, valB, alpha)
         end
@@ -45518,10 +45494,6 @@ H.render = function(now)
     local centerY = h - 48.0 * s - 2.0 * line
     FA.scroll = math.floor(pos + 0.5)
 
-    -- First pass: resolve every visible row (label, size, alpha, width) so
-    -- the scrim fits the real column before any text lands.
-    local rows, maxW = {}, 0.0
-    local bestRow, bestAd = nil, math.huge
     for i = 1, count do
         local d = (i - pos) % count
         if d > count * 0.5 then d = d - count end
@@ -45539,69 +45511,17 @@ H.render = function(now)
             end
             local textSize = (C.CAR_SIZE_MIN
                 + (C.CAR_SIZE_MAX - C.CAR_SIZE_MIN) * grow) * s
-            local width = H.measure(label, textSize)
-            if width > maxW then maxW = width end
-            rows[#rows + 1] = {
-                y = centerY + d * line,
-                size = textSize,
-                alpha = 0.30 + 0.64 * (fade ^ 1.5),
-                t = fade ^ 1.2,
-                label = label,
-            }
-            if ad < bestAd then
-                bestAd, bestRow = ad, #rows
-            end
+            drawRow(label, centerY + d * line, textSize,
+                (0.28 + 0.67 * (fade ^ 1.6)) * hudFade)
         end
-    end
-
-    -- The underline belongs to the row closest to centre and rides that row
-    -- through the glide at reduced strength: one line that travels and
-    -- settles, instead of a line that blinks off between two rows.
-    if bestRow then
-        rows[bestRow].underline = math.max(0.0, 1.0 - bestAd)
-    end
-
-    -- Soft ink scrim behind the column: a feathered pad plus a tighter core,
-    -- both rounded to the column height. It is what keeps small type readable
-    -- over bright terrain without turning the overlay into a card; the theme
-    -- accent runs through the ink so the shade never reads as dead grey. The
-    -- width eases toward the widest visible row instead of snapping, so the
-    -- scrim breathes with the glide rather than twitching per frame.
-    if type(Susano) == "table" and type(Susano.DrawRectFilled) == "function" then
-        local scrimTarget = math.min(w * 0.6, maxW + 56.0 * s)
-        if FA.scrimW == nil then
-            FA.scrimW = scrimTarget
-            FA.scrimAt = now
-        end
-        local scrimDt = (now - (FA.scrimAt or now)) / 1000.0
-        scrimDt = math.min(0.1, math.max(0.0, scrimDt))
-        FA.scrimAt = now
-        FA.scrimW = FA.scrimW
-            + (scrimTarget - FA.scrimW) * (1.0 - math.exp(-14.0 * scrimDt))
-        local scrimW = FA.scrimW
-        local scrimH = 4.0 * line + 26.0 * s
-        local scrimX = (w - scrimW) * 0.5
-        local scrimY = centerY - 2.0 * line - 7.0 * s
-        pcall(Susano.DrawRectFilled, scrimX - 12.0 * s, scrimY - 7.0 * s,
-            scrimW + 24.0 * s, scrimH + 14.0 * s,
-            scrR, scrG, scrB, 0.10 * hudFade, (scrimH + 14.0 * s) * 0.5)
-        pcall(Susano.DrawRectFilled, scrimX, scrimY,
-            scrimW, scrimH, scrR, scrG, scrB, 0.30 * hudFade, scrimH * 0.5)
-    end
-
-    for i = 1, #rows do
-        local row = rows[i]
-        local strength = row.underline and (row.underline * hudFade) or nil
-        drawRow(row.label, row.y, row.size, row.alpha * hudFade, row.t,
-            strength)
     end
 
     local noticeStyle = type(Menu) == "table" and Menu.__vgdNotice or nil
     local carded = type(noticeStyle) == "table"
         and type(noticeStyle.push) == "function"
     if not carded and FA.toastText and now < FA.toastUntil then
-        centered(FA.toastText, centerY - line * 2.6, 12.5 * s, 0.88 * hudFade,
-            toastR, toastG, toastB)
+        centered(FA.toastText, centerY - line * 2.6, 12.5 * s,
+            0.90 * hudFade, 1.0, 1.0, 1.0)
     end
 end
 
@@ -45616,15 +45536,17 @@ H.renderNotice = function(now)
     local w, h = H.screenSize()
     local s = math.max(0.8, math.min(1.6, h / 1080.0))
 
-    local ar, ag, ab = H.accentRgb()
-    local nr, ng, nb = ar + (0.972 - ar) * 0.96,
-        ag + (0.978 - ag) * 0.96, ab + (0.992 - ab) * 0.96
-    local toastR, toastG, toastB = ar + (0.970 - ar) * 0.60,
-        ag + (0.975 - ag) * 0.60, ab + (0.990 - ab) * 0.60
+    local nr, ng, nb = 0.980, 0.982, 0.988
+    local shR, shG, shB = 0.015, 0.020, 0.030
 
     local function centered(text, y, textSize, alpha, cr, cg, cb)
         local width = H.measure(text, textSize)
-        H.text((w - width) * 0.5, y, text, textSize, cr, cg, cb, alpha)
+        local x = (w - width) * 0.5
+        if alpha > 0.01 then
+            H.text(x + 1.2 * s, y + 1.2 * s, text, textSize,
+                shR, shG, shB, alpha * 0.55)
+        end
+        H.text(x, y, text, textSize, cr, cg, cb, alpha)
     end
 
     if FA.noticeText and now < FA.noticeUntil then
@@ -45640,8 +45562,8 @@ H.renderNotice = function(now)
     end
 
     if FA.toastText and now < FA.toastUntil and not FA.active then
-        centered(FA.toastText, h - 54.0 * s, 12.0 * s, 0.86,
-            toastR, toastG, toastB)
+        centered(FA.toastText, h - 54.0 * s, 12.0 * s, 0.90,
+            1.0, 1.0, 1.0)
     end
 end
 
@@ -64912,7 +64834,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-14-r192"
+local MENU_REV = "2026-12-14-r193"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
