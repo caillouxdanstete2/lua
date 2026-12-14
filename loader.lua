@@ -4265,12 +4265,12 @@ Menu.Categories = {
             { name = "Babayaga", type = "toggle", value = false, risk = true, targetBound = true, onClick = function(value)
                 Menu.ActionBabayaga(value)
             end },
-            { name = "Launch Player", type = "selector", options = {"Auto", "Air", "Skyhook"}, selected = 1, onClick = function(index, option)
-                local mode = (index == 2 and "air") or (index == 3 and "skyhook") or "auto"
-                Menu.LaunchMethod = index
-                Menu.LaunchMode = mode
-                Menu.ActionLaunch(mode)
-            end },
+{ name = "Launch Player", type = "selector", options = {"Soft", "Normal", "Hard"}, selected = 2, onClick = function(index, option)
+local mode = (index == 1 and "soft") or (index == 3 and "hard") or "normal"
+Menu.LaunchMethod = index
+Menu.LaunchMode = mode
+Menu.ActionLaunch(mode)
+end },
             { name = "Explosion Loop", type = "toggle", value = false, risk = true, targetBound = true, onClick = function(value)
                 Menu.ActionExplosionLoop(value)
             end },
@@ -19316,127 +19316,101 @@ function Menu.ActionRagdoll()
     end
 end
 
--- Launch Player: the victim must move on THEIR screen, not only in this
--- client's world. A velocity write, a force write or a burst of explosions
--- aimed at a ped another machine owns is simulated locally and discarded on
--- replication; the old burst never left this client, which is exactly what
--- the recorded victim behaves like. The one primitive the engine carries
--- across machines is an attachment: this client attaches the victim ped to a
--- networked parent, the attachment state replicates, and the victim
--- physically rides the parent until the detach.
+-- Launch Player: lift the victim with a networked vehicle explosion.
 --
--- The attachment itself is filtered by the receiving client. Electron's
--- antiPedAttachments opens the channel only while one of our player peds is
--- within 5 m of the victim (it takes two scan ticks to arm); WaveShield's
--- checkEntityPools does the same within 10 m on a 2500 ms tick. The engine
--- therefore places the operator body next to the victim, holds it there for
--- the window, sends the attachment, and restores the body exactly like the
--- proven corpus loop: same seat or same anchor, declared teleport window,
--- hidden body, idempotent cleanup.
+-- The original client-side row stacked no-damage ADD_EXPLOSION blasts at the
+-- victim's feet. Every one of those blasts was simulated on this machine and
+-- discarded on replication: the operator saw the victim fly, the victim saw
+-- nothing. The blast is the right mechanism; the fix is to make the blast a
+-- NETWORKED one.
 --
--- Window rule: with NO profile the wait is the universal 2800 ms, which
--- covers every known receiver cadence including WaveShield's 2500 ms tick.
--- A profile names one guard, so a known non-WaveShield profile shortens the
--- wait to its fast tick (600 ms); the WaveShield profile keeps 2800. No
--- server-specific tuning happens outside that one choice.
+-- NETWORK_EXPLODE_VEHICLE on a vehicle this client owns produces a real
+-- CExplosionEvent. The event carries the vehicle's network id, the server
+-- routes it to every client in scope, and each receiving client applies the
+-- blast impulse locally. A player ped is owned by that player's own client, so
+-- that client is exactly the machine that must apply the force - and it does,
+-- because the explosion is a game event, not a script write. The borrowed
+-- vehicle is placed under the victim's feet before the blast, so the impulse
+-- points up: the victim is launched on their own screen, replicated to
+-- everyone.
 --
--- The ride is a loop, not one shot: the first attach is sent twice 300 ms
--- apart (the receiver can withhold the event while its sanitizer is still
--- closed), then re-pinned every 350 ms while the body stays beside the victim
--- so the victim's own movement controller cannot break the ride. Every attach
--- call is the same idempotent state: same parent, same offset, no new entity,
--- event or string.
+-- The vehicle is BORROWED from the world population (the sink module's exact
+-- filter): no CreateVehicle, no mission flag, no deletion. The explosion owns
+-- the vehicle's fate; WaveShield deletes destroyed bodies itself when
+-- DeleteVehicleOnDestroy is on, and other servers keep the wreck like any
+-- other exploded car. Nothing this client spawns or deletes ever reaches the
+-- server, and no new entity, event or string is produced.
 --
--- Auto ladder, tried in order until one lands:
+-- Event safety, the one surface that matters here:
+--   * WaveShield's explosionEvent module returns immediately when the event
+--     carries a non-zero vehicle network id; a real vehicle explosion is
+--     never inspected.
+--   * Cyber bans silent, invisible or damageScale>1 explosions. The blast is
+--     sent audible, visible, at native damage scale: none of the three
+--     conditions match. A configuration that does not whitelist type 7 (car)
+--     cancels the routing - that costs the movement, never a ban.
+--   * Electron cancels type 7 before inspection on servers where antiExplosion
+--     is enabled without a car whitelist; the same event is punish-free there
+--     (ownerNetId is this ped, the vehicle entity exists). Its silent and
+--     invisible punishers never match the flags sent.
+--   * The operator never stays inside the blast radius: every blast is gated
+--     on the live operator-victim distance, before placement and again right
+--     before the native.
 --
---   1. "air"     No entity is created. The nearest networked vehicle already
---                20-110 m above the victim, within 350 m, slower than
---                55 m/s and climbing slower than 12 m/s, is the parent. The
---                ped is attached 6 m out and 4 m above it, ridden for 1.4 s,
---                released: the victim drops from altitude on their own
---                screen, outside Cyber's 2 m carry radius on both axes.
---   2. "skyhook" One visible, frozen mission vehicle is spawned 65 m above
---                the victim and the ped is attached 3 m out and 2.4 m below
---                it in the same tick, before Cyber's spawn limiter can delete
---                the anchor (deletion is the limiter's response, not a ban).
---                Ten second cooldown. In Auto a refused spawn or a refused
---                attach falls through to tier 3 instead of failing; only the
---                explicit Skyhook row reports it.
---   3. "ground"  Universal floor: the nearest parked vehicle within 30 m,
---                on the ground, slower than 5 m/s. The ped is attached 6 m
---                out and 8 m above it, ridden for 1.2 s, released. A car is
---                present on every populated server and nothing is created, so
---                this tier works on a random server with no profile at all.
+-- The victim takes real explosion damage; the original noDamage flag only
+-- existed because a local blast could carry it, and a network blast cannot.
+-- Depth is the dial: the chassis sits LaunchBlastDepthZ under the victim's
+-- feet, far enough to keep the blast mostly behind the launch.
 --
--- Auto is the default mode everywhere (row, Lumia row, freecam, legacy
--- numeric callers). Air and Skyhook stay selectable for an explicit choice
--- and fail closed on their own tier. Self launch stays local: the local ped
--- is ours, the server simulates our own velocity, so APPLY_FORCE +
--- SET_ENTITY_VELOCITY replicate natively.
+-- Modes size the burst, they do not change the mechanism:
+--   "soft" = 1 blast, "normal" = 2 blasts, "hard" = 3 blasts.
+-- Every blast re-reads the live victim position, borrows a fresh vehicle and
+-- waits for its position to replicate before the blast, so a victim that is
+-- already in the air is hit under the current feet, not the old ones. A
+-- decimal or numeric mode maps to the same three sizes for legacy callers.
+-- A run reports "sent" once at least one blast went out and stops early when
+-- the world runs out of borrowable vehicles.
 --
--- Residual risk: the victim's client must honour the attachment (closed by
--- proximity), a receiver whose server forces sanitization on with no client
--- toggle cannot be opened from here, the detach fall flags are the game's
--- own, Cyber may delete the anchor after a successful attach (the launch
--- survives it), and Xero's Advanced Entity Protection is the one config-gated
--- spawn check that can ban on a nil-script entity; it is named, not modelled,
--- because the same check already covers every menu-spawned vehicle. Cyber's
--- Main1 keeps a lifetime violation counter per player: an instant attach jump
--- can add a sample, so four jumped launches in one session can reach its ban -
--- the climb cap and the mid-ride abort keep a sustained ascent out of the
--- band, but the initial displacement itself is the unremovable part. Cyber's
--- Main3 also grounds a falling ped on their own client, so the drop is
--- cancelled under that module while the lift itself still lands.
-Menu.LaunchCooldownMs       = 1500
-Menu.LaunchAnchorCooldownMs = 10000
-Menu.LaunchLastAt           = -1000000
-Menu.LaunchAnchorLastAt     = -1000000
-Menu.LaunchSelfSpeed        = 58.0
-Menu.LaunchAirRange         = 350.0
-Menu.LaunchAirMinHeight     = 20.0
-Menu.LaunchAirMaxHeight     = 110.0
-Menu.LaunchAirLead          = 55.0
-Menu.LaunchAirMaxSpeed      = 55.0
-Menu.LaunchAirMaxClimb      = 12.0
-Menu.LaunchRideAbortClimb   = 18.0
-Menu.LaunchAirOffsetX       = 0.0
-Menu.LaunchAirOffsetY       = 6.0
-Menu.LaunchAirOffsetZ       = 4.0
-Menu.LaunchSkyLift          = 65.0
-Menu.LaunchSkyOffsetX       = 0.0
-Menu.LaunchSkyOffsetY       = 3.0
-Menu.LaunchSkyOffsetZ       = -2.4
-Menu.LaunchSkyModel         = "maverick"
-Menu.LaunchGroundRange      = 60.0
-Menu.LaunchGroundMaxSpeed   = 8.0
-Menu.LaunchGroundOffsetX    = 0.0
-Menu.LaunchGroundOffsetY    = 6.0
-Menu.LaunchGroundOffsetZ    = 8.0
-Menu.LaunchGroundHoldMs     = 1200
-Menu.LaunchHandOffsetX      = 0.0
-Menu.LaunchHandOffsetY      = 0.0
-Menu.LaunchHandOffsetZ      = 2.2
-Menu.LaunchHandHoldMs       = 900
-Menu.LaunchHoldMs           = 1400
-Menu.LaunchSkyHoldMs        = 1100
-Menu.LaunchNearDistance     = 2.8
-Menu.LaunchRepinMs          = 350
-Menu.LaunchResendMs         = 300
-Menu.LaunchSanitizeMs       = 2800
-Menu.LaunchSanitizeTunedMs  = 600
-Menu.LaunchMode             = nil
-Menu.LaunchBusy             = false
+-- Residual risk: a server whose explosion routing cancels type 7 (Electron
+-- with antiExplosion on and no car whitelist, Cyber without type 7 in its
+-- whitelist) sees the event dropped, so the victim does not move there; the
+-- operator is never blamed. The borrowed car is warp-visible to clients in
+-- scope for the settle window before the blast. The victim lands in ragdoll
+-- and may die from the blast at close depth - "soft" is the gentlest dial.
+Menu.LaunchCooldownMs      = 1500
+Menu.LaunchLastAt          = -1000000
+Menu.LaunchSelfSpeed       = 58.0
+Menu.LaunchReachMax        = 300.0
+Menu.LaunchBorrowRadius    = 120.0
+Menu.LaunchBlastDepthZ     = 3.0
+Menu.LaunchBlastSafeDist   = 12.0
+Menu.LaunchPlaceSettleMs   = 300
+Menu.LaunchBlastGapMs      = 450
+Menu.LaunchControlTries    = 6
+Menu.LaunchControlWaitMs   = 90
+Menu.LaunchPickTries       = 3
+Menu.LaunchBlasts          = 2
+Menu.LaunchMode            = nil
+Menu.LaunchBusy            = false
 
 -- The launch primitives live on one table instead of a dozen top-level
 -- locals: the main chunk already sits near Lua's 200-local register limit and
 -- every extra `local function` pushed it over. Fields on one local behave the
 -- same at runtime and cost one register instead of twelve.
 local LAUNCH = {}
+-- Kept only for the local Explosion Loop row below; the launch engine never
+-- sends a scripted blast.
 LAUNCH.explosion = 0xE3AD2BDBAEE269AC
+LAUNCH.blastModes = { soft = 1, normal = 2, hard = 3 }
 
 -- Natives in the Susano sandbox may answer 0/1 instead of false/true: a
 -- strict `== true` here read every live entity as missing and turned the
--- whole launch engine into "Target invalid" on a real ped.
+-- whole launch engine into "Target invalid" on a real ped. Every boolean
+-- native in this engine goes through the same tolerance.
+function LAUNCH.truthy(value)
+    return value == true or value == 1
+end
+
 function LAUNCH.exists(ent)
     if not ent or ent == 0 then return false end
     local ok, value = pcall(DoesEntityExist, ent)
@@ -19445,14 +19419,14 @@ end
 
 function LAUNCH.self()
     local ped = PlayerPedId()
-    if not ped or ped == 0 or not DoesEntityExist(ped) then return end
-    if IsPedInAnyVehicle(ped, false) then return end
+    if not ped or ped == 0 or not LAUNCH.exists(ped) then return end
+    if LAUNCH.truthy(IsPedInAnyVehicle(ped, false)) then return end
     ClearPedTasksImmediately(ped)
     StealthAcquire("speed")
     pcall(function()
         local speed = Menu.LaunchSelfSpeed or 58.0
         for _ = 1, 8 do
-            if not DoesEntityExist(ped) then break end
+            if not LAUNCH.exists(ped) then break end
             ApplyForceToEntity(ped, 1, 0.0, 0.0, speed * 160.0,
                 0.0, 0.0, 0.0, 0, false, true, true, false, true)
             SetEntityVelocity(ped, 0.0, 0.0, speed)
@@ -19463,472 +19437,254 @@ function LAUNCH.self()
 end
 
 function LAUNCH.blastOnce(ped, exType)
-    if not DoesEntityExist(ped) then return false end
+    if not LAUNCH.exists(ped) then return false end
     local c = GetEntityCoords(ped)
     if not c then return false end
     return (pcall(Citizen.InvokeNative, LAUNCH.explosion,
         c.x, c.y, c.z + 0.2, exType, 5.0, false, true, 0.0, true))
 end
 
--- The operator body has to stand inside the victim's attachment window while
--- the attach is sent. Teleport runs on the same declared window every row
--- uses; the position is re-read every time so a walking victim never leaves
--- the 5 m Electron radius.
-function LAUNCH.bodyNear(body, ped)
-    if not LAUNCH.exists(body) or not LAUNCH.exists(ped) then return false end
-    local dist = tonumber(Menu.LaunchNearDistance) or 2.8
-    local ok, spot = pcall(GetOffsetFromEntityInWorldCoords, ped, 0.0, -dist, 0.0)
-    if not ok or not spot then
-        local okC, pc = pcall(GetEntityCoords, ped)
-        if not okC or not pc then return false end
-        spot = pc
-    end
-    pcall(SetEntityCoords, body, spot.x, spot.y, spot.z,
-        false, false, false, false)
-    return true
-end
-
-function LAUNCH.farFrom(body, ped, maxDist)
-    if not LAUNCH.exists(body) or not LAUNCH.exists(ped) then return true end
-    local okA, bc = pcall(GetEntityCoords, body)
-    local okB, pc = pcall(GetEntityCoords, ped)
-    if not (okA and okB and bc and pc) then return false end
-    local dx, dy = bc.x - pc.x, bc.y - pc.y
-    return (dx * dx + dy * dy) > (maxDist * maxDist)
-end
-
--- The whole replicated primitive. Attach zone 0, no rotation, collision off
--- so the victim cannot clip the parent, isPed true because the child is a
--- ped, fixed rotation so the parent's heading never spins them.
-function LAUNCH.attach(ped, parent, ox, oy, oz)
-    return (pcall(AttachEntityToEntity, ped, parent, 0,
-        ox or 0.0, oy or 0.0, oz or 0.0,
-        0.0, 0.0, 0.0,
-        false, false, false, true, 2, true))
-end
-
-function LAUNCH.dropAnchor(veh)
-    if not LAUNCH.exists(veh) then return end
-    pcall(NetworkRequestControlOfEntity, veh)
-    pcall(SetEntityAsMissionEntity, veh, true, true)
-    pcall(DeleteVehicle, veh)
-end
-
--- No-spawn parent: the nearest vehicle already in the air above the victim,
--- inside the altitude band and the speed/climb caps. Slow and mid-band scores
--- best. The climb cap keeps the victim's replicated vz out of Cyber Main1's
--- 22 m/s sample band before the ride even starts.
-function LAUNCH.pickAir(ped)
-    local okP, pc = pcall(GetEntityCoords, ped)
-    if not okP or not pc then return 0 end
+-- Borrowable candidates around the victim, nearest first. The filter is the
+-- sink module's: a live, unoccupied, non-mission world vehicle from the
+-- normal population, not a plane, heli, boat or train, not the operator's
+-- ride and not the operator's last vehicle. Nothing is created.
+function LAUNCH.candidates(me, center)
     local okPool, pool = pcall(GetGamePool, "CVehicle")
-    if not okPool or type(pool) ~= "table" then return 0 end
-    local range  = tonumber(Menu.LaunchAirRange) or 350.0
-    local minH   = tonumber(Menu.LaunchAirMinHeight) or 20.0
-    local maxH   = tonumber(Menu.LaunchAirMaxHeight) or 110.0
-    local lead   = tonumber(Menu.LaunchAirLead) or 55.0
-    local maxSpd = tonumber(Menu.LaunchAirMaxSpeed) or 55.0
-    local maxClb = tonumber(Menu.LaunchAirMaxClimb) or 12.0
-    local best, bestScore = 0, math.huge
+    if not okPool or type(pool) ~= "table" then return {} end
+
+    local exclude = {}
+    local okOp, opVeh = pcall(GetVehiclePedIsIn, me, false)
+    if okOp and type(opVeh) == "number" and opVeh ~= 0 then exclude[opVeh] = true end
+    local okLast, last = pcall(GetPlayersLastVehicle)
+    if okLast and type(last) == "number" and last ~= 0 then exclude[last] = true end
+
+    local radius = tonumber(Menu.LaunchBorrowRadius) or 120.0
+    local list = {}
+    local seen = {}
     for i = 1, math.min(#pool, 4096) do
         local veh = pool[i]
-        if LAUNCH.exists(veh) then
-            local okAir, inAir = pcall(IsEntityInAir, veh)
-            if okAir and (inAir == true or inAir == 1) then
+        if type(veh) == "number" and veh ~= 0 and not seen[veh] then
+            seen[veh] = true
+            local usable = not exclude[veh] and LAUNCH.exists(veh)
+            if usable and GetEntityType(veh) ~= 2 then usable = false end
+            if usable then
+                local health = GetEntityHealth(veh)
+                if type(health) ~= "number" or health <= 0 then usable = false end
+            end
+            if usable and LAUNCH.truthy(IsEntityAMissionEntity(veh)) then
+                usable = false
+            end
+            if usable then
+                local pop = GetEntityPopulationType(veh)
+                if type(pop) ~= "number" or pop < 1 or pop > 5 then
+                    usable = false
+                end
+            end
+            if usable then
+                if not LAUNCH.truthy(IsVehicleSeatFree(veh, -1)) then
+                    usable = false
+                end
+                local driver = GetPedInVehicleSeat(veh, -1)
+                if driver and driver ~= 0 then usable = false end
+            end
+            if usable then
+                local model = GetEntityModel(veh)
+                if LAUNCH.truthy(IsThisModelAPlane(model))
+                    or LAUNCH.truthy(IsThisModelAHeli(model))
+                    or LAUNCH.truthy(IsThisModelABoat(model))
+                    or LAUNCH.truthy(IsThisModelATrain(model)) then
+                    usable = false
+                end
+            end
+            if usable then
                 local okC, vc = pcall(GetEntityCoords, veh)
-                local okS, speed = pcall(GetEntitySpeed, veh)
-                local okV, vel = pcall(GetEntityVelocity, veh)
-                if okC and vc and okV and vel and (not okS or speed <= maxSpd)
-                    and math.abs(vel.z) <= maxClb then
-                    local dz = vc.z - pc.z
-                    if dz >= minH and dz <= maxH then
-                        local dx, dy = vc.x - pc.x, vc.y - pc.y
-                        local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
-                        if dist <= range then
-                            local score = dist + math.abs(dz - lead) * 1.5
-                            if score < bestScore then
-                                best, bestScore = veh, score
-                            end
-                        end
+                if okC and vc then
+                    local dx, dy, dz = vc.x - center.x, vc.y - center.y, vc.z - center.z
+                    local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+                    if dist <= radius then
+                        list[#list + 1] = { veh = veh, dist = dist }
                     end
                 end
             end
         end
     end
-    return best
+    table.sort(list, function(a, b) return a.dist < b.dist end)
+    return list
 end
 
--- Cyber Main1 accumulates upward-velocity samples on every client and bans at
--- four, so a parent that starts climbing mid-ride ends it before the band.
-function LAUNCH.climbing(parent)
-    if not LAUNCH.exists(parent) then return false end
-    local ok, vel = pcall(GetEntityVelocity, parent)
-    if not ok or not vel then return false end
-    local vz = vel.z
-    if type(vz) ~= "number" then return false end
-    return vz > (tonumber(Menu.LaunchRideAbortClimb) or 18.0)
+-- Bounded control handoff. A world vehicle is normally unowned, so the first
+-- request is granted; a busy or scripted car keeps refusing and the caller
+-- moves to the next candidate.
+function LAUNCH.hasControl(veh)
+    local ok, control = pcall(NetworkHasControlOfEntity, veh)
+    return ok and (control == true or control == 1)
 end
 
--- Spawned parent: one frozen mission vehicle, registered on the network and
--- returned with its net id published. Any failure deletes the half-built
--- anchor before returning 0, so a refused spawn leaves nothing behind.
-function LAUNCH.spawnAnchor(x, y, z)
-    local hash = GetHashKey(Menu.LaunchSkyModel)
-    local veh = CreateVehicle(hash, x, y, z, 0.0, true, true)
-    if not LAUNCH.exists(veh) then return 0 end
-    pcall(SetEntityAsMissionEntity, veh, true, true)
-    pcall(FreezeEntityPosition, veh, true)
-    local netId = 0
-    if type(Menu.EnsureNetworked) == "function" then
-        netId = Menu.EnsureNetworked(veh, { attempts = 4, waitMs = 10 }) or 0
+function LAUNCH.takeControl(veh)
+    local tries = tonumber(Menu.LaunchControlTries) or 6
+    local waitMs = tonumber(Menu.LaunchControlWaitMs) or 90
+    for _ = 1, tries do
+        if LAUNCH.hasControl(veh) then return true end
+        pcall(NetworkRequestControlOfEntity, veh)
+        Wait(waitMs)
     end
-    if netId <= 0 then
-        LAUNCH.dropAnchor(veh)
-        return 0
-    end
-    return veh
+    return LAUNCH.hasControl(veh)
 end
 
--- Universal floor: the nearest parked vehicle around the victim. No entity is
--- created and nothing guard-specific is touched, so this tier lands on a
--- random server with no profile. Range and speed caps keep it on a stationary
--- car, and airborne vehicles are left to the air tier.
-function LAUNCH.pickGround(ped)
-    local okP, pc = pcall(GetEntityCoords, ped)
-    if not okP or not pc then return 0 end
-    local okPool, pool = pcall(GetGamePool, "CVehicle")
-    if not okPool or type(pool) ~= "table" then return 0 end
-    local range  = tonumber(Menu.LaunchGroundRange) or 30.0
-    local maxSpd = tonumber(Menu.LaunchGroundMaxSpeed) or 5.0
-    local best, bestDist = 0, math.huge
-    for i = 1, math.min(#pool, 4096) do
-        local veh = pool[i]
-        if LAUNCH.exists(veh) then
-            local okC, vc = pcall(GetEntityCoords, veh)
-            if okC and vc then
-                local dx, dy, dz = vc.x - pc.x, vc.y - pc.y, vc.z - pc.z
-                local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
-                if dist <= range then
-                    local okS, speed = pcall(GetEntitySpeed, veh)
-                    local okAir, inAir = pcall(IsEntityInAir, veh)
-                    if (not okS or speed <= maxSpd)
-                        and not (okAir and (inAir == true or inAir == 1))
-                        and dist < bestDist then
-                        best, bestDist = veh, dist
-                    end
-                end
-            end
-        end
-    end
-    return best
+-- Placement. Collision off so the chassis ignores the terrain it is now
+-- inside, position written under the victim's feet, velocity zeroed. The new
+-- transform replicates from this client because control was just granted; the
+-- caller waits out the settle window so the receivers hold the car at the
+-- blast point before the event references it.
+function LAUNCH.placeUnder(veh, coords, depth)
+    pcall(SetEntityCollision, veh, false, false)
+    pcall(SetEntityCoordsNoOffset, veh,
+        coords.x, coords.y, coords.z - (depth or 3.0),
+        false, false, false)
+    pcall(SetEntityVelocity, veh, 0.0, 0.0, 0.0)
 end
 
--- First contact: the body is snapped into the receiver's radius, the attach
--- is sent, and 300 ms later both the snap and the attach are repeated. A
--- sanitizing receiver can withhold the first event while its channel is still
--- closed; the duplicate is the same attachment state, not a new artifact.
-function LAUNCH.sendAttach(ped, body, parent, ox, oy, oz)
-    LAUNCH.bodyNear(body, ped)
-    if not LAUNCH.attach(ped, parent, ox, oy, oz) then return false end
-    Wait(tonumber(Menu.LaunchResendMs) or 300)
-    -- The operator ped can itself be the parent (the hand floor). Snapping the
-    -- body against a victim that is already pinned to it would drag the pair
-    -- through the world, so the second snap only exists when the parent is
-    -- something the body is not tied to.
-    if parent ~= body then LAUNCH.bodyNear(body, ped) end
-    LAUNCH.attach(ped, parent, ox, oy, oz)
-    return true
-end
-
--- The ride itself. Re-pins the same attachment every 350 ms while the body
--- stays beside the victim, so the victim's own movement controller cannot
--- break it and the receiver's proximity channel never closes. The timer is
--- elapsed-based, never a fixed deadline, so a game-timer wrap cannot extend
--- or cut the hold.
-function LAUNCH.hold(ped, body, parent, ox, oy, oz, holdMs)
-    local t0 = GetGameTimer()
-    local hold = tonumber(holdMs) or 1400
-    local step = tonumber(Menu.LaunchRepinMs) or 350
-    while GetGameTimer() - t0 < hold do
-        Wait(step)
-        if not LAUNCH.exists(ped) then return end
-        if not LAUNCH.exists(parent) then return end
-        if LAUNCH.climbing(parent) then return end
-        -- Snap first, pin second: the re-pin must be sent while the body is
-        -- already inside the receiver's radius, never a step behind it. When
-        -- the operator is the parent, the body is the anchor and must stay put.
-        if parent ~= body then LAUNCH.bodyNear(body, ped) end
-        LAUNCH.attach(ped, parent, ox, oy, oz)
-    end
-end
-
--- The engine. Runs on its own thread, restores the body on every path, and
--- reports one honest outcome. Returns true when the launch was dispatched.
+-- The engine. Runs on its own thread; nothing is written on the victim ped or
+-- on the operator ped, no entity is created or deleted, and the outcome toast
+-- is the only thing this row owns.
 function Menu.NetworkLaunchPed(ped, mode, opts)
+    local blasts = tonumber(Menu.LaunchBlasts) or 2
     if type(mode) == "number" then
-        mode = ({ "auto", "air", "skyhook" })[mode] or "auto"
-    elseif type(mode) ~= "string" then
-        mode = Menu.LaunchMode or "auto"
+        blasts = math.max(1, math.min(3, math.floor(mode)))
+    elseif type(mode) == "string" then
+        local named = LAUNCH.blastModes[string.lower(mode)]
+        if named then blasts = named end
+    elseif type(Menu.LaunchMode) == "string" then
+        local named = LAUNCH.blastModes[string.lower(Menu.LaunchMode)]
+        if named then blasts = named end
     end
-    mode = string.lower(tostring(mode))
-    if mode ~= "air" and mode ~= "skyhook" then mode = "auto" end
 
     opts = (type(opts) == "table") and opts or nil
     local silent = opts ~= nil and opts.silent == true
 
-    if not LAUNCH.exists(ped) then return false, "Target invalid" end
-    local me = PlayerPedId()
-    if not LAUNCH.exists(me) or ped == me then return false, "Target invalid" end
-    if IsPedDeadOrDying(ped, true) then return false, "Target dead" end
-    if IsPedInAnyVehicle(ped, false) then
-        Menu.VgdNotify("Target must be on foot")
-        return false, "Target in vehicle"
+    -- Every preflight refusal names itself. The freecam passes silent and
+    -- raises its own toast from the returned reason; every other caller sees
+    -- the same reason on the menu toast.
+    local function refuse(reason)
+        if not silent then
+            Menu.VgdNotify("Launch failed: " .. tostring(reason))
+        end
+        return false, reason
     end
-    if Menu.LaunchBusy then return false, "Launch busy" end
+
+    if not LAUNCH.exists(ped) then return refuse("Target invalid") end
+    local me = PlayerPedId()
+    if not LAUNCH.exists(me) or ped == me then return refuse("Target invalid") end
+    if LAUNCH.truthy(IsPedDeadOrDying(ped, true)) then
+        return refuse("Target dead")
+    end
+    if LAUNCH.truthy(IsPedInAnyVehicle(ped, false)) then
+        return refuse("Target in vehicle")
+    end
+    if Menu.LaunchBusy then return refuse("Launch busy") end
 
     local stamp = GetGameTimer()
     if stamp - (Menu.LaunchLastAt or 0) < (Menu.LaunchCooldownMs or 1500) then
-        return false, "Launch cooling down"
+        return refuse("Launch cooling down")
     end
     Menu.LaunchLastAt = stamp
 
-    -- Busy covers the model preload as well: a second click during the load
-    -- must not start a parallel session. The preload itself runs inside the
-    -- dispatched thread, so the caller (menu tick, freecam tick) never blocks
-    -- on model streaming.
+    local okC, pc = pcall(GetEntityCoords, ped)
+    local okM, mc = pcall(GetEntityCoords, me)
+    if not okC or not pc or not okM or not mc then
+        return refuse("Target invalid")
+    end
+    local reach = tonumber(Menu.LaunchReachMax) or 300.0
+    local safe = tonumber(Menu.LaunchBlastSafeDist) or 12.0
+    local dx, dy, dz = pc.x - mc.x, pc.y - mc.y, pc.z - mc.z
+    local gapDist = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if gapDist > reach then return refuse("Target too far") end
+    if gapDist < safe then return refuse("Operator too close") end
+
+    local depth = tonumber(Menu.LaunchBlastDepthZ) or 3.0
+    local settle = tonumber(Menu.LaunchPlaceSettleMs) or 300
+    local gap = tonumber(Menu.LaunchBlastGapMs) or 450
+    local pickTries = math.max(1, tonumber(Menu.LaunchPickTries) or 3)
+
     Menu.LaunchBusy = true
-
-    local base = GetEntityCoords(me)
-    local start = { x = base.x, y = base.y, z = base.z }
-    local startVeh, startSeat = 0, nil
-    local seatVeh = GetVehiclePedIsIn(me, false)
-    if seatVeh and seatVeh ~= 0 and DoesEntityExist(seatVeh) then
-        for seat = -1, 15 do
-            if GetPedInVehicleSeat(seatVeh, seat) == me then
-                startVeh, startSeat = seatVeh, seat
-                break
-            end
-        end
-    end
-
-    if type(Menu.MarkTeleportIntent) == "function" then
-        pcall(Menu.MarkTeleportIntent, 12000)
-    end
-    if type(Menu.__vgd_wsSecuredTimer) == "function" then
-        pcall(Menu.__vgd_wsSecuredTimer)
-    end
-    if type(Menu.Declare) == "function" then
-        pcall(Menu.Declare, "hasTeleported")
-    end
-    -- Every launch path funnels through this engine, so the report window is
-    -- armed here instead of depending on the caller (the freecam arms it for
-    -- its own session; the Online rows used to arm it per-row).
-    if type(Menu.__vgdArmBlockAC) == "function" then
-        pcall(Menu.__vgdArmBlockAC, 12000)
-    end
-    Menu.__vgdLfTeleporting = true
-
-    -- One window rule, no per-server tuning: with no profile the wait is the
-    -- universal 2800 ms, which covers every known receiver cadence including
-    -- WaveShield's 2500 ms tick; a known non-WaveShield profile names a fast
-    -- guard and may shorten it.
-    local profileKey = Menu.BypassProfile
-    local sanitizeMs
-    if type(profileKey) == "string" and profileKey ~= ""
-        and profileKey ~= "waveshield" then
-        sanitizeMs = tonumber(Menu.LaunchSanitizeTunedMs) or 600
-    else
-        sanitizeMs = tonumber(Menu.LaunchSanitizeMs) or 2800
-    end
-
-    local frozen = false
-    local function finish()
-        Menu.LaunchBusy = false
-        Menu.__vgdLfTeleporting = false
-        local body = PlayerPedId()
-        -- A body that died and respawned mid-run is a different ped at a
-        -- different place; only the same body is restored.
-        if not LAUNCH.exists(body) or body ~= me then return end
-        if frozen then pcall(FreezeEntityPosition, body, false) end
-        pcall(ClearPedTasksImmediately, body)
-        if startVeh ~= 0 and DoesEntityExist(startVeh) then
-            pcall(SetPedIntoVehicle, body, startVeh, startSeat)
-        else
-            pcall(SetEntityCoordsNoOffset, body,
-                start.x, start.y, start.z, false, false, false)
-        end
-        pcall(SetEntityVisible, body, true, false)
-    end
-
-    local result, detail = "failed", nil
-    local function ride(outcome)
-        result, detail = outcome, nil
-    end
-    local function fail(reason)
-        result, detail = "failed", reason
-    end
-
     Citizen.CreateThread(function()
+        local sent = 0
+        local failure = nil
+        local function stop(reason)
+            if not failure then failure = reason end
+        end
+
         local ok, err = pcall(function()
-            local body = PlayerPedId()
-            if not LAUNCH.exists(body) then return fail("Body lost") end
-            if body ~= me then return fail("Body respawned") end
-            pcall(SetEntityVisible, body, false, false)
-            pcall(ClearPedTasksImmediately, body)
+            for blastIndex = 1, blasts do
+                if blastIndex > 1 then Wait(gap) end
 
-            -- Model streaming happens here, on the engine thread, so the menu
-            -- or freecam tick that dispatched this never stalls. A streaming
-            -- failure only costs the skyhook tier; Auto simply never offers it.
-            local canSky = false
-            if mode ~= "air" then
-                local warmed = pcall(function()
-                    local hash = GetHashKey(Menu.LaunchSkyModel)
-                    RequestModel(hash)
-                    local pre0 = GetGameTimer()
-                    while not HasModelLoaded(hash)
-                        and GetGameTimer() - pre0 < 4000 do
-                        Wait(10)
+                if not LAUNCH.exists(ped) then stop("Target lost") break end
+                if LAUNCH.truthy(IsPedDeadOrDying(ped, true)) then
+                    stop("Target died") break
+                end
+                if LAUNCH.truthy(IsPedInAnyVehicle(ped, false)) then
+                    stop("Target entered a vehicle") break
+                end
+
+                -- Live feet: the original burst re-read the target every
+                -- blast, and so does this one.
+                local okPos, c = pcall(GetEntityCoords, ped)
+                if not okPos or not c then stop("Target invalid") break end
+                local okMe, m = pcall(GetEntityCoords, me)
+                if not okMe or not m then stop("Body lost") break end
+                local adx, ady, adz = c.x - m.x, c.y - m.y, c.z - m.z
+                if math.sqrt(adx * adx + ady * ady + adz * adz) < safe then
+                    stop("Operator too close") break
+                end
+
+                -- Borrow: nearest controllable world vehicle.
+                local list = LAUNCH.candidates(me, c)
+                if #list == 0 then stop("No vehicle near the target") break end
+                local veh = 0
+                for i = 1, math.min(#list, pickTries) do
+                    if LAUNCH.takeControl(list[i].veh) then
+                        veh = list[i].veh
+                        break
                     end
-                    local okL, loaded = pcall(HasModelLoaded, hash)
-                    canSky = okL and (loaded == true or loaded == 1)
-                end)
-                if not warmed then canSky = false end
-                if not canSky and mode == "skyhook" then
-                    return fail("Launch model unavailable")
                 end
-            end
+                if veh == 0 then stop("Vehicle control refused") break end
 
-            -- Open the victim's attachment window first, then wait it out.
-            LAUNCH.bodyNear(body, ped)
-            Wait(sanitizeMs)
-            if not LAUNCH.exists(body) or body ~= me then return fail("Body respawned") end
-            if IsPedDeadOrDying(body, true) then return fail("Body died") end
-            if not LAUNCH.exists(ped) then return fail("Target lost") end
-            if IsPedDeadOrDying(ped, true) then return fail("Target died") end
-            if IsPedInAnyVehicle(ped, false) then return fail("Target entered a vehicle") end
-            if LAUNCH.farFrom(body, ped, 3.0) then
-                LAUNCH.bodyNear(body, ped)
-                Wait(350)
-            end
+                LAUNCH.placeUnder(veh, c, depth)
+                Wait(settle)
+                if not LAUNCH.exists(veh) then stop("Vehicle lost") break end
+                if not LAUNCH.exists(ped) then stop("Target lost") break end
 
-            -- One full attempt: double send, ride, release. True only when the
-            -- victim came out of the hold still tied to a live parent, so a
-            -- parent the server deleted mid-ride is a failed tier, not a
-            -- phantom success.
-            local function attempt(parent, ox, oy, oz, holdMs)
-                if not LAUNCH.exists(parent) then return false, "No anchor" end
-                if not LAUNCH.sendAttach(ped, body, parent, ox, oy, oz) then
-                    return false, "Attach refused"
+                -- The victim can walk between placement and blast. Re-check
+                -- the operator envelope against the current feet and the
+                -- live operator position before the event leaves this machine.
+                local okPos2, c2 = pcall(GetEntityCoords, ped)
+                if not okPos2 or not c2 then stop("Target invalid") break end
+                local okMe2, m2 = pcall(GetEntityCoords, me)
+                if not okMe2 or not m2 then stop("Body lost") break end
+                local bdx, bdy, bdz = c2.x - m2.x, c2.y - m2.y, c2.z - m2.z
+                if math.sqrt(bdx * bdx + bdy * bdy + bdz * bdz) < safe then
+                    stop("Operator too close") break
                 end
-                if not LAUNCH.exists(ped) or not LAUNCH.exists(parent) then
-                    return false, "Anchor lost"
+
+                -- The blast: audible and visible on purpose. Cyber bans the
+                -- other two flag combinations and Electron punishes them.
+                pcall(SetEntityCollision, veh, true, true)
+                if not pcall(NetworkExplodeVehicle, veh, true, false, false) then
+                    stop("Blast refused") break
                 end
-                LAUNCH.hold(ped, body, parent, ox, oy, oz, holdMs)
-                local held = LAUNCH.exists(ped) and LAUNCH.exists(parent)
-                if LAUNCH.exists(ped) then pcall(DetachEntity, ped, true, true) end
-                return held, held and nil or "Anchor lost"
+                sent = sent + 1
             end
-
-            -- Tier 1: an existing airborne vehicle. No spawn, no config.
-            local function airTier()
-                local parent = LAUNCH.pickAir(ped)
-                if parent == 0 then return false, "No airborne vehicle in range" end
-                return attempt(parent,
-                    Menu.LaunchAirOffsetX, Menu.LaunchAirOffsetY,
-                    Menu.LaunchAirOffsetZ, tonumber(Menu.LaunchHoldMs) or 1400)
-            end
-
-            -- Tier 2: one spawned anchor. The cooldown stamps only when the
-            -- spawn actually rode, so a refused spawn never burns the retry.
-            local function skyTier()
-                if not canSky then return false, "Launch model unavailable" end
-                if GetGameTimer() - (Menu.LaunchAnchorLastAt or 0)
-                    < (Menu.LaunchAnchorCooldownMs or 10000) then
-                    return false, "Launch cooling down"
-                end
-                local okC, pc = pcall(GetEntityCoords, ped)
-                if not okC or not pc then return false, "Target lost" end
-                local parent = LAUNCH.spawnAnchor(pc.x, pc.y,
-                    pc.z + (tonumber(Menu.LaunchSkyLift) or 65.0))
-                if parent == 0 then return false, "Server refused the anchor" end
-                local held, why = attempt(parent,
-                    Menu.LaunchSkyOffsetX, Menu.LaunchSkyOffsetY,
-                    Menu.LaunchSkyOffsetZ, tonumber(Menu.LaunchSkyHoldMs) or 1100)
-                LAUNCH.dropAnchor(parent)
-                if held then Menu.LaunchAnchorLastAt = GetGameTimer() end
-                return held, why
-            end
-
-            -- Tier 3: a parked car around the victim. Nothing is created, so
-            -- this lands on any populated server with a profile unset.
-            local function groundTier()
-                local parent = LAUNCH.pickGround(ped)
-                if parent == 0 then return false, "No launch anchor available" end
-                return attempt(parent,
-                    Menu.LaunchGroundOffsetX, Menu.LaunchGroundOffsetY,
-                    Menu.LaunchGroundOffsetZ,
-                    tonumber(Menu.LaunchGroundHoldMs) or 1200)
-            end
-
-            -- Tier 4, the zero-dependency floor: the operator body is already
-            -- inside the receiver window next to the victim. Attaching the
-            -- victim to it creates no entity, no event and no server write,
-            -- and the 2.2 m lift stays under Cyber Main3's 3 m trigger.
-            local function handTier()
-                if not LAUNCH.exists(body) or body ~= me then
-                    return false, "Body lost"
-                end
-                if not LAUNCH.exists(ped) then return false, "Target lost" end
-                pcall(FreezeEntityPosition, body, true)
-                frozen = true
-                local held, why = attempt(body,
-                    Menu.LaunchHandOffsetX, Menu.LaunchHandOffsetY,
-                    Menu.LaunchHandOffsetZ,
-                    tonumber(Menu.LaunchHandHoldMs) or 900)
-                if LAUNCH.exists(body) then
-                    pcall(FreezeEntityPosition, body, false)
-                end
-                frozen = false
-                return held, why
-            end
-
-            if mode == "air" then
-                local held, why = airTier()
-                if held then return ride("sent") end
-                return fail(why or "No airborne vehicle in range")
-            end
-            if mode == "skyhook" then
-                local held, why = skyTier()
-                if held then return ride("sent") end
-                return fail(why or "No launch anchor available")
-            end
-
-            -- Auto: every refusal falls through to the next tier, and Auto
-            -- only reports failure once the hand floor itself has refused.
-            local r1, r2, r3, r4
-            local held
-            held, r1 = airTier()
-            if held then return ride("sent") end
-            if not LAUNCH.exists(ped) then return fail("Target lost") end
-            held, r2 = skyTier()
-            if held then return ride("sent") end
-            if not LAUNCH.exists(ped) then return fail("Target lost") end
-            held, r3 = groundTier()
-            if held then return ride("sent") end
-            if not LAUNCH.exists(ped) then return fail("Target lost") end
-            held, r4 = handTier()
-            if held then return ride("sent") end
-            fail(r4 or r3 or r2 or r1 or "No launch anchor available")
         end)
+
         if not ok then
             print(("[Launch] %s"):format(tostring(err)))
-            fail("Internal error")
+            stop("Internal error")
         end
-        finish()
-        if result == "sent" then
+        Menu.LaunchBusy = false
+        if sent > 0 then
             if not silent then Menu.VgdNotify("Launch sent") end
         else
-            Menu.VgdNotify("Launch failed: " .. tostring(detail or "unknown"))
+            Menu.VgdNotify("Launch failed: " .. tostring(failure or "No vehicle near the target"))
         end
     end)
 
@@ -19936,11 +19692,6 @@ function Menu.NetworkLaunchPed(ped, mode, opts)
 end
 
 function Menu.ActionLaunch(mode)
-    if type(mode) == "number" then
-        mode = ({ "auto", "air", "skyhook" })[mode] or "auto"
-    elseif type(mode) ~= "string" then
-        mode = Menu.LaunchMode or "auto"
-    end
     local selected = tonumber(Menu.SelectedPlayer)
     if not selected then return end
 
@@ -19968,8 +19719,8 @@ end
 -- live feet on an interval, so the victim keeps climbing instead of one pop.
 -- It reads the selection every tick and stops on toggle-off or a token bump,
 -- so no runaway thread is possible. Kept separate from Launch Player on
--- purpose: this row is the loud local effect, Launch Player is the networked
--- carry engine above.
+-- purpose: this row is the loud local effect, Launch Player is the network
+-- blast engine above.
 function Menu.ActionExplosionLoop(enabled)
     Menu.ExplosionLoopActive = enabled and true or false
     Menu.ExplosionLoopToken = (Menu.ExplosionLoopToken or 0) + 1
@@ -20071,12 +19822,12 @@ end
 -- rebuild that copies the row spec. Kept as a second safety net.
 Actions.launchItem = FindItem("Online", "Troll", "Launch Player")
 if Actions.launchItem then
-    Actions.launchItem.onClick = function(index, option)
-        local mode = (index == 2 and "air") or (index == 3 and "skyhook") or "auto"
-        Menu.LaunchMethod = index
-        Menu.LaunchMode = mode
-        Menu.ActionLaunch(mode)
-    end
+Actions.launchItem.onClick = function(index, option)
+local mode = (index == 1 and "soft") or (index == 3 and "hard") or "normal"
+Menu.LaunchMethod = index
+Menu.LaunchMode = mode
+Menu.ActionLaunch(mode)
+end
 end
 
 -- [REMOVED] Actions.pedArmedItem handler (menu item deleted)
@@ -41334,10 +41085,10 @@ local FA = (function(O,S,B)
 --   path because the visible effect is the feature; the explosion rate limit
 --   on a commercial guard is a named residual. Spawn actions create local
 --   mission vehicles/props, never a networked entity. Launch Player is the
---   one deliberate exception: its carry parent has to replicate for the
---   victim to move, so it rides an existing airborne vehicle, one frozen
---   mission vehicle with its own cooldown, or the nearest parked car as the
---   universal no-spawn floor; the base engine owns the cleanup.
+--   one deliberate exception: it borrows an existing world vehicle, places it
+--   under the victim and sends a networked vehicle explosion, so the victim's
+--   own client applies the impulse; nothing is spawned and the base engine
+--   owns the whole burst.
 --
 --   Vehicle actions reproduce the base Online > Vehicle > Kick mechanic, the
 --   sequence that lands live: the body sits in as a passenger, request-control
@@ -41385,18 +41136,14 @@ local FA = (function(O,S,B)
 --     victim ped on its own. No custom event or entity is created.
 --   * Spawn rows create local mission vehicles/props, never a networked
 --     entity; nearby clients do not see them.
---   * Launch Player carries the victim on a networked parent: an existing
---     airborne vehicle, the nearest parked car (no spawn, universal floor),
---     or one frozen mission vehicle spawned above the target (Skyhook, 10 s
---     cooldown, auto falls through when the server refuses it). With no
---     profile the attachment window is the universal 2800 ms; Cyber's spawn
---     limiter and WaveShield's magneto pass may delete a spawned anchor after
---     a successful attach - the victim falls anyway, the launch survives.
---     Xero's Advanced Entity Protection is the config-gated spawn check that
---     can ban on a nil-script entity; it is named, not modelled. The attach
---     itself is filtered by the victim's client unless the operator body
---     stands inside the receiver's proximity window, which the engine holds
---     open and re-pins for the whole ride.
+--   * Launch Player sends a networked blast: one world vehicle is borrowed
+--     (never created), placed under the victim's feet and exploded with
+--     NetworkExplodeVehicle, so the victim's own client applies the impulse
+--     and the launch replicates. The event carries the vehicle id, which
+--     WaveShield skips by design and which Cyber/Electron only punish on
+--     silent, invisible or damage-scale-tampered blasts - the flags sent are
+--     audible and visible at native scale. A server that cancels type 7
+--     routing costs the movement, never a ban.
 --   * An unmodelled camera reader on a guard absent from the corpus can still
 --     sample the native path.
 -- ============================================================================
@@ -44725,12 +44472,11 @@ D.run.tp_to = function(action)
     end
 end
 
--- Launch Player: dispatch into the shared networked engine. The launcher
--- teleports the operator body next to the target, holds the receiving AC's
--- attachment window open, attaches the victim to a networked parent, rides it
--- and restores the body; the freecam stands its body hold down for the window
--- and schedules the recall. The engine reports its own outcome, so the
--- dispatch toast is the only one this row owns. The camera never moves.
+-- Launch Player: dispatch into the shared network-blast engine. The engine
+-- borrows a world vehicle, places it under the aimed player and sends one
+-- NetworkExplodeVehicle per blast; nothing is spawned, the operator body is
+-- never moved and the camera stays where it is. The engine reports its own
+-- outcome, so the dispatch toast is the only one this row owns.
 D.run.launch_player = function()
     local launcher = type(Menu) == "table" and Menu.__vgdLaunchPed or nil
     if type(launcher) ~= "function" then
@@ -44740,18 +44486,8 @@ D.run.launch_player = function()
     local ped = H.requirePlayer()
     if not ped then return end
 
-    local arm = type(Menu) == "table" and Menu.__vgdArmBlockAC or nil
-    if type(arm) == "function" then pcall(arm, 12000) end
-
     H.releaseHeldPed()
     H.releaseHeldVehicle()
-    -- The launcher teleports the operator's body to the target for the attach
-    -- window. Stand the body hold down for the full window and pull the body
-    -- back just after; maintainBody re-arms the recall while the body keeps
-    -- being moved.
-    local launchAt = O.now()
-    FA.holdSuppressUntil = launchAt + 12000
-    FA.recallAt = launchAt + 6000
 
     local ok, started, reason = pcall(launcher, ped, "auto", { silent = true })
     if ok and started ~= false then
@@ -62420,14 +62156,13 @@ local function installLumiaFeatures()
         return true
     end
 
-    -- Launch: delegate to the base networked engine. The old local constraint
-    -- loop (fifteen AttachEntityToEntityPhysically passes, 150 on X) never
-    -- replicated: a constraint pair is simulated on this client and discarded
-    -- on the machine that owns the ped. The base engine attaches the victim to
-    -- a networked parent instead, holds the operator body inside the receiver's
-    -- attachment window, restores the body and cleans the anchor. The engine
-    -- owns its own thread, cooldowns and outcome toast.
-    function LF.LaunchTargetPed(ped, mode, opts)
+-- Launch: delegate to the base network-blast engine. Every local approach
+-- (velocity writes, constraint loops, attachments to a local parent) is
+-- simulated on this client and discarded on the machine that owns the ped.
+-- The base engine borrows a world vehicle, places it under the victim and
+-- sends a networked vehicle explosion, so the victim's own client applies
+-- the impulse. The engine owns its own thread, cooldowns and outcome toast.
+function LF.LaunchTargetPed(ped, mode, opts)
         if not LFIsPed(ped) then return false end
         local me = PlayerPedId()
         if not LFIsPed(me) or ped == me then return false end
@@ -65025,7 +64760,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-14-r198"
+local MENU_REV = "2026-12-14-r199"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
