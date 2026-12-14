@@ -40735,10 +40735,13 @@ local FA = (function(O,S,B)
 --   baseline. Remove Pilot and Steal are the same kick without and with
 --   keeping the seat. Explode kicks a present pilot with the same sequence and
 --   sends NetworkExplodeVehicle after the body is back out. Shoot Vehicles
---   takes the car on the ray, else the closest existing car around the hit
---   point, then re-seats the owned chassis just in front of the camera and
---   writes one impulse along the view line: no camera write, no velocity
---   overwrite, and no spawn fallback when the list is empty.
+--   never spawns: it fires the existing chassis nearest to the aim with one
+--   ballistic velocity write along the view line, taken from a free passenger
+--   seat when the car is occupied so the pilot is never kicked. Tow takes the
+--   seat only for the ownership handoff, releases the body immediately, and
+--   then follows the camera; the link goes live only after the handoff, so no
+--   frame writes a chassis this client does not own yet, and no key mounts or
+--   dismounts the operator.
 --
 -- Cleanup
 --   Stop order is fixed: abort jobs, return the borrowed Crush selection,
@@ -40754,9 +40757,13 @@ local FA = (function(O,S,B)
 --     real vehicle state changes. They replicate like a normal carjack and the
 --     server sees the seat change; only the AC's event filter is avoided, not
 --     the state itself.
---   * Direct vehicle writes are only made while the body occupies the driver
---     seat. The car keeps the state the action wrote after the seat is
---     released; the server may resync a transform it does not accept.
+--   * Direct vehicle writes are made while the seat owns the car. Shoot writes
+--     from the seat and releases it on the same handoff; Tow keeps the
+--     ownership the handoff granted and writes the chassis after the body is
+--     back out. Ownership surviving that release is the unverified part: if a
+--     live build resyncs the towed car back, the handoff model is wrong and
+--     the row goes back to the seated-and-returned shape. A full car is
+--     refused rather than carjacked by the lock path.
 --   * Explode uses NetworkExplodeVehicle exactly like the base menu does (the
 --     event carries the vehicle id); this module never sends a raw
 --     ADD_EXPLOSION blast.
@@ -40830,6 +40837,13 @@ C.NEAR_RANGE    = 7.0
 -- (head, chest, feet), so it scales with distance without a projection.
 C.PICK_LATERAL   = 1.35
 C.PICK_DEPTH_MIN = 0.3
+-- Shoot Vehicles: the shot is one ballistic velocity write along the view
+-- line, made while the seat owns the chassis. The speed reads as fired, not
+-- teleported, and the loft keeps a level aim climbing instead of skimming the
+-- road. No coordinate write is made before the shot, so the car leaves from
+-- where it already is.
+C.SHOOT_SPEED = 36.0
+C.SHOOT_LOFT  = 8.0
 -- Combat rows (Punch, Tazer, Fall, Shoot, Rocket) carry one shared target mode:
 -- Manual acts on the aimed player, Automatic runs the same effect on every
 -- active player within ACTION_RANGE around the camera. The all-player
@@ -40837,13 +40851,21 @@ C.PICK_DEPTH_MIN = 0.3
 C.ACTION_RANGE  = 300.0
 -- Carousel: selection rows are one class larger than the old 19.5/30
 -- geometry. The column slides between rows, the selected row grows and
--- brightens as it reaches the centre, and its neighbours step down.
+-- brightens as it reaches the centre, and its neighbours step down. The
+-- ease is fast on purpose: at 60 Hz one wheel step covers 40 % of the row
+-- in the first frame and is within 1 % of the target inside 150 ms, so a
+-- spin reads as consecutive hits instead of a queue.
 C.CAR_LINE      = 38.0
 C.CAR_SIZE_MAX  = 26.0
 C.CAR_SIZE_MIN  = 18.5
-C.CAR_EASE      = 18.0
+C.CAR_EASE      = 32.0
 C.CAR_SNAP      = 1.75
 C.CAR_VISIBLE   = 2.6
+-- Wheel input is edge-gated, not timer-gated: one notch counts once and the
+-- next notch arms as soon as the axis falls back under the release edge, so
+-- a fast wheel never loses a row to a cooldown.
+C.SCROLL_ARM     = 0.35
+C.SCROLL_RELEASE = 0.2
 C.SPEED_MIN     = 1.0
 C.SPEED_MAX     = 10.0
 C.SPEED_STEP    = 1.0
@@ -40872,16 +40894,19 @@ C.KEY_CONTROL = {
 
 -- Full movement, look, attack, vehicle-attack and weapon-wheel set. 24/25
 -- are re-asserted every frame even while the menu is open so a click on the
--- action carousel can never reach the equipped weapon.
+-- action carousel can never reach the equipped weapon. 23 is INPUT_ENTER:
+-- the camera owns the body, so no key may seat or unseat the operator mid
+-- session - every vehicle action seats the ped through SetPedIntoVehicle and
+-- returns it through H.endDance, never through the game's enter/exit path.
 C.SCRIPT_CONTROLS = {
-    1, 2, 14, 15, 16, 17, 21, 22, 24, 25,
+    1, 2, 14, 15, 16, 17, 21, 22, 23, 24, 25,
     30, 31, 32, 33, 34, 35, 36, 37, 38, 44, 45,
     68, 69, 70, 91, 92,
     99, 100, 115, 116, 140, 141, 142,
     241, 242, 257, 261, 262, 263, 264,
 }
 C.NATIVE_CONTROLS = {
-    14, 15, 16, 17, 21, 22, 24, 25,
+    14, 15, 16, 17, 21, 22, 23, 24, 25,
     30, 31, 32, 33, 34, 35, 36, 37, 38, 44, 45,
     68, 69, 70, 91, 92,
     99, 100, 115, 116, 140, 141, 142,
@@ -40988,7 +41013,7 @@ FA.keyDown = false
 FA.keyLeft = false
 FA.keyRight = false
 FA.keyE = false
-FA.lastScroll = 0
+FA.scrollArmed = true
 FA.nextFocus = 0
 FA.nextCollision = 0
 FA.nextListen = 0
@@ -41176,6 +41201,26 @@ H.measure = function(str, size)
         if ok and type(value) == "number" and value > 0 then return value end
     end
     return #tostring(str) * size * 0.52
+end
+
+-- Freecam accent. The carousel and the notices follow the live menu theme
+-- when that theme carries a colour: Cyan and Noel recolour the HUD, White does
+-- not, because its accent is the same white the freecam is leaving behind.
+-- An achromatic (or missing) theme resolves to the freecam's own lens blue.
+-- Nothing is cached, so a theme switch is picked up on the next frame.
+H.accentRgb = function()
+    local accent = type(Menu) == "table" and Menu.Colors and Menu.Colors.SelectedBg or nil
+    local r = type(accent) == "table" and tonumber(accent.r) or nil
+    local g = type(accent) == "table" and tonumber(accent.g) or nil
+    local b = type(accent) == "table" and tonumber(accent.b) or nil
+    if not (r and g and b) then return 0.500, 0.720, 0.880 end
+    r, g, b = r / 255.0, g / 255.0, b / 255.0
+    local high = math.max(r, g, b)
+    local low = math.min(r, g, b)
+    if high > 0.92 and (high - low) < 0.07 then
+        return 0.500, 0.720, 0.880
+    end
+    return r, g, b
 end
 
 H.inVehicle = function(ped)
@@ -42401,18 +42446,23 @@ H.setCam = function(api)
     return true
 end
 
-H.handleScroll = function(now)
+H.handleScroll = function()
     -- Carousel = mouse wheel only. Controls 174/175 are the arrow keys: the
     -- inline mode selector owns Left/Right, so they must never move the list.
     local delta = H.controlAxis(0, 14) - H.controlAxis(0, 15)
-    local up = delta > 0.35
-    local down = delta < -0.35
-    if not up and not down then return end
-    if now - FA.lastScroll < 90 then return end
-    FA.lastScroll = now
+    local magnitude = math.abs(delta)
+    if magnitude < C.SCROLL_RELEASE then
+        -- The axis fell back to rest: the next notch is armed. This is the
+        -- only debounce, so one notch can never step twice and a fast wheel
+        -- can never lose a row to a cooldown window.
+        FA.scrollArmed = true
+        return
+    end
+    if magnitude < C.SCROLL_ARM or not FA.scrollArmed then return end
+    FA.scrollArmed = false
     local count = #D.actions
     if count == 0 then return end
-    if up then
+    if delta > 0 then
         FA.action = FA.action % count + 1
     else
         FA.action = (FA.action - 2) % count + 1
@@ -42820,6 +42870,88 @@ H.pickVehicle = function()
     return 0
 end
 
+-- Shoot Vehicles never spawns the thing it fires: it walks the existing
+-- CVehicle pool and keeps the chassis closest to what the reticle is pointing
+-- at. When the probe reached a surface the metric is the distance to that hit
+-- point; when it reached nothing (sky) the metric is the lateral distance to
+-- the view line, so aiming anywhere on screen is a valid click. The
+-- operator's own car, the live Tow link, a pending Tow handoff and a car
+-- already held by a seat session are never candidates. No ray-entity shortcut
+-- is trusted beyond the same filter: the nearest car wins even when the
+-- reticle is not on it.
+H.pickShootVehicle = function()
+    local aim, entity, hit = H.rayAim()
+    local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
+
+    local ownVeh = 0
+    if type(GetVehiclePedIsIn) == "function" then
+        local ok, value = pcall(GetVehiclePedIsIn, PlayerPedId(), false)
+        if ok and type(value) == "number" then ownVeh = value end
+    end
+
+    local function usable(veh)
+        if type(veh) ~= "number" or veh == 0 or not DoesEntityExist(veh) then
+            return false
+        end
+        if veh == ownVeh or veh == FA.bodyVeh then return false end
+        if veh == FA.seatVeh or veh == FA.tow or veh == FA.towReq then return false end
+        if type(GetEntityType) == "function" then
+            local ok, kind = pcall(GetEntityType, veh)
+            if ok and kind ~= 2 then return false end
+        end
+        return true
+    end
+
+    if entity ~= 0 and usable(entity) then return entity end
+
+    local best, bestScore = 0, nil
+    local function consider(veh)
+        if not usable(veh) then return end
+        local okCoords, coords = pcall(GetEntityCoords, veh)
+        if not okCoords or not coords or type(coords.x) ~= "number" then
+            return
+        end
+        local score
+        if hit then
+            score = O.distance(aim, coords)
+        else
+            local dx, dy, dz = coords.x - FA.x, coords.y - FA.y, coords.z - FA.z
+            local depth = dx * dir.x + dy * dir.y + dz * dir.z
+            if depth <= C.PICK_DEPTH_MIN then return end
+            local lateral2 = dx * dx + dy * dy + dz * dz - depth * depth
+            if lateral2 < 0.0 then lateral2 = 0.0 end
+            -- The depth term is a weak near-tie bias: between two cars within
+            -- roughly a metre of the line the nearer one wins, and a car dead
+            -- on the line still beats one that is visibly off it.
+            score = math.sqrt(lateral2) + depth * 0.001
+        end
+        if not bestScore or score < bestScore then
+            best = veh
+            bestScore = score
+        end
+    end
+
+    if type(GetGamePool) == "function" then
+        local okPool, list = pcall(GetGamePool, "CVehicle")
+        if okPool and type(list) == "table" then
+            for i = 1, #list do consider(list[i]) end
+        end
+    end
+    if best ~= 0 then return best end
+
+    -- Pool unavailable or empty on this build: two native probes, the aim
+    -- point first, then the camera. Same filters, same no-spawn contract.
+    if type(GetClosestVehicle) == "function" then
+        local ok, veh = pcall(GetClosestVehicle, aim.x, aim.y, aim.z,
+            C.PICK_RANGE, 0, 70)
+        if ok and usable(veh) then return veh end
+        local okCam, near = pcall(GetClosestVehicle, FA.x, FA.y, FA.z,
+            C.PICK_RANGE, 0, 70)
+        if okCam and usable(near) then return near end
+    end
+    return 0
+end
+
 H.requirePlayer = function()
     local ped = H.pickPlayer()
     if not ped or ped == 0 or not DoesEntityExist(ped) then
@@ -42875,8 +43007,9 @@ end
 --
 -- The seat is a permission, not a place to stay. H.endDance clears the task,
 -- writes the body back to its spot, and the chassis is restored where the
--- action left it. Freeze and Disable keep the seat for their two-second
--- timers because the ownership is the effect; Tow and Steal hold it by design.
+-- action left it. Freeze keeps the seat for its two-second hold; every other
+-- one-shot row writes its state, takes one replication pass and returns the
+-- body. Tow and Steal hold the seat by design.
 --
 -- Explode kicks a present pilot through the same sequence (single driver
 -- included), returns the body, then sends NetworkExplodeVehicle - the
@@ -43471,6 +43604,12 @@ H.freezeVehicle = function(veh)
         end)
 end
 
+-- Disable P1: the driver door is the target, not the whole car. Door indices
+-- are eDoorId (0 front left, 1 front right, 2 rear left, 3 rear right);
+-- eCarLock 2 is the player-proof lock the Vehicle Lock row writes whole-car.
+local VEH_P1_DOOR = 0
+local VEH_P1_LOCK_STATUS = 2
+
 H.disableVehicle = function(veh)
     H.job(function(gen)
         if not H.alive(gen) or not DoesEntityExist(veh) then return end
@@ -43478,11 +43617,29 @@ H.disableVehicle = function(veh)
             if H.alive(gen) then H.toast("Carjack failed") end
             return
         end
-        -- One owned write per state; both persist after the body leaves the
-        -- seat, so the seat closes on the same tick as Remove Pilot and the
-        -- car stays disabled instead of coming back after two seconds.
+        -- P1 is the driver seat. The front-left door is locked while the
+        -- seat still owns the entity, so the write rides the networked
+        -- vehicle state instead of dying as a foreign RPC. The door is shut
+        -- so one opened before the anchor cannot be used, and the engine and
+        -- the local undriveable flag stop the car. Passenger doors are never
+        -- touched: an entering player is routed to the front passenger seat.
+        -- The per-door lock raises no script state-change event, unlike the
+        -- exclusive-driver flag. Residual: a client whose copy of the
+        -- per-door state has not arrived yet can still reach the seat; the
+        -- lock is present from the 120 ms sync pass on. The lock write is
+        -- the feature, so a refused write answers honestly and leaves the
+        -- car untouched instead of half-managed.
+        local locked = pcall(SetVehicleIndividualDoorsLocked, veh, VEH_P1_DOOR,
+            VEH_P1_LOCK_STATUS)
+        if not locked then
+            H.endDance()
+            if H.alive(gen) then H.toast("Disable failed") end
+            return
+        end
+        pcall(SetVehicleDoorShut, veh, VEH_P1_DOOR, true)
         pcall(SetVehicleEngineOn, veh, false, true, true)
         pcall(SetVehicleUndriveable, veh, true)
+        if H.alive(gen) then H.wait(120) end
         H.endDance()
         H.toast("Vehicle disabled")
     end)
@@ -43554,47 +43711,76 @@ H.launchVehicle = function(veh)
         end)
 end
 
--- Shoot Vehicles: while the seat owns the car, the chassis is re-seated just
--- in front of the camera and one impulse is written along the view line. The
--- camera pose is never written, no velocity is overwritten, and nothing is
--- spawned: an empty pick is answered by H.requireVehicle before this runs.
+-- Shoot Vehicles: the picker hands over an existing chassis and the shot is
+-- one ballistic velocity write along the freecam view line. Nothing is
+-- created and the chassis is not displaced before the shot; the seat only
+-- makes the write real. An occupied car takes a free passenger seat, so the
+-- pilot is never kicked; a full car is the only case that falls back to the
+-- base Kick sequence, and the body returns on the same handoff either way.
 H.shootExistingVehicle = function(veh)
-    local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
-    H.vehicleEffect(veh,
-        function(v)
-            H.declareTeleport()
-            pcall(FreezeEntityPosition, v, false)
-            pcall(SetEntityCoordsNoOffset,
-                v, FA.x + dir.x * 5.0, FA.y + dir.y * 5.0, FA.z + 1.0,
-                false, false, false)
-            pcall(SetEntityRotation, v, 0.0, 0.0, FA.yaw, 2, true)
-            pcall(ApplyForceToEntity, v, 1,
-                dir.x * 190.0, dir.y * 190.0, dir.z * 190.0 + 10.0,
-                0.0, 0.0, 0.0, 0, false, true, true, false, true)
-            H.toast("Vehicle fired")
-        end)
-end
-
--- Tow keeps the body in the driver seat for the whole link: that seat is the
--- ownership. The car follows the camera from H.tickTow; E throws it and the
--- body is put back.
-H.startTow = function(veh)
     if not veh or veh == 0 or not DoesEntityExist(veh) then return end
-    if FA.tow == veh then return end
-    H.clearTow()
+    local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
     H.job(function(gen)
-        if not H.alive(gen) then return end
-        if not H.beginDance(veh, gen) then
-            if H.alive(gen) then H.toast("Tow failed") end
+        if not H.alive(gen) or not DoesEntityExist(veh) then return end
+        local seated = H.beginVehicleLockDance(veh, gen)
+        if not seated and H.alive(gen) then
+            seated = H.beginDance(veh, gen)
+        end
+        if not seated then
+            if H.alive(gen) then H.toast("Shoot failed") end
             return
         end
-        if not H.alive(gen) then
+        if not H.alive(gen) or not DoesEntityExist(veh) then
             H.endDance()
             return
         end
-        H.declareTeleport()
-        FA.tow = veh
+        pcall(FreezeEntityPosition, veh, false)
+        pcall(SetEntityVelocity, veh,
+            dir.x * C.SHOOT_SPEED,
+            dir.y * C.SHOOT_SPEED,
+            dir.z * C.SHOOT_SPEED + C.SHOOT_LOFT)
+        H.toast("Vehicle fired")
+        if H.alive(gen) then H.wait(120) end
+        H.endDance()
+    end)
+end
+
+-- Tow links an existing car to the camera without keeping the body inside it.
+-- Ownership is only granted through a seat, so the seat is taken for the
+-- handoff and released immediately: the body is back on its anchor before the
+-- link goes live, and from then on only the chassis follows the camera. No
+-- key can mount or dismount the operator through the link (INPUT_ENTER is
+-- blocked for the whole session); releasing or launching only touches the
+-- car. An occupied car takes a free passenger seat, so nobody is kicked; a
+-- full car answers "No Free Seat" and stays put.
+H.startTow = function(veh)
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return end
+    if FA.tow == veh or FA.towReq == veh then return end
+    H.clearTow()
+    -- The link goes live only once the seat handed ownership over: a request
+    -- marker the follow tick never reads keeps every pre-handoff frame free of
+    -- position claims on a chassis this client does not own yet.
+    FA.towReq = veh
+    H.job(function(gen)
+        if not H.alive(gen) or FA.towReq ~= veh then return end
+        local seated, why = H.beginVehicleLockDance(veh, gen)
+        if not seated then
+            if FA.towReq == veh then
+                FA.towReq = 0
+                H.toast(why == "seat" and "No Free Seat" or "Tow failed")
+            end
+            return
+        end
+        if not H.alive(gen) or FA.towReq ~= veh then
+            if FA.seatVeh == veh then H.endDance() end
+            return
+        end
+        -- The handoff is over the moment ownership is granted: hand the body
+        -- back before the first follow tick, so nothing about the live link
+        -- is a mount. The car keeps the ownership the seat granted.
         FA.towReq = 0
+        FA.tow = veh
+        if FA.seatVeh == veh then H.endDance() end
         H.toast("Tow linked  |  E launches")
     end)
 end
@@ -43604,7 +43790,7 @@ H.tickTow = function(now, ePressed)
     if veh == 0 then return end
     if not DoesEntityExist(veh) then
         FA.tow = 0
-        H.endDance()
+        if FA.seatVeh == veh then H.endDance() end
         H.toast("Tow target gone")
         return
     end
@@ -43624,10 +43810,12 @@ H.tickTow = function(now, ePressed)
 end
 
 H.clearTow = function()
-    local linked = FA.tow ~= 0
+    local veh = FA.tow
     FA.tow = 0
     FA.towReq = 0
-    if linked then H.endDance() end
+    -- clearTow can land while the handoff dance is still in flight; close it
+    -- if and only if it is the towed car's seat, never another action's.
+    if veh ~= 0 and FA.seatVeh == veh then H.endDance() end
 end
 
 -- ---------------------------------------------------------------------------
@@ -44108,12 +44296,13 @@ end
 D.run.tow = function()
     local veh = H.requireVehicle()
     if not veh then return end
-    if FA.tow == veh then
+    if FA.tow == veh or FA.towReq == veh then
+        local linked = FA.tow == veh
         H.clearTow()
-        H.toast("Tow released")
-    else
-        H.startTow(veh)
+        H.toast(linked and "Tow released" or "Tow cancelled")
+        return
     end
+    H.startTow(veh)
 end
 
 D.run.launch_veh = function()
@@ -44123,8 +44312,11 @@ D.run.launch_veh = function()
 end
 
 D.run.shoot_vehicles = function()
-    local veh = H.requireVehicle()
-    if not veh then return end
+    local veh = H.pickShootVehicle()
+    if not veh or veh == 0 or not DoesEntityExist(veh) then
+        H.toast("No vehicle nearby")
+        return
+    end
     H.shootExistingVehicle(veh)
 end
 
@@ -44298,7 +44490,6 @@ FA.arm = function()
     FA.vehLockFailVeh = 0
     FA.vehLockFailAt = 0
     FA.tow = 0
-    FA.towReq = 0
     if #D.actions > 0 then
         FA.action = math.max(1, math.min(#D.actions, FA.action or 1))
     end
@@ -44407,7 +44598,7 @@ FA.stop = function(reason)
     FA.hoverVeh = 0
     FA.toastText = nil
     FA.toastUntil = 0
-    FA.lastScroll = 0
+    FA.scrollArmed = true
     FA.carPos = nil
     FA.carAt = 0
     FA.bodyVeh = 0
@@ -44650,25 +44841,51 @@ H.render = function(now)
 
     local w, h = H.screenSize()
     local s = math.max(0.8, math.min(1.6, h / 1080.0))
-    local size = C.CAR_SIZE_MAX * s
     local line = C.CAR_LINE * s
 
-    local function centered(text, y, textSize, alpha, weight)
+    -- Palette. The accent follows the live menu theme; the White theme is
+    -- achromatic, so there the freecam keeps its own lens blue instead of
+    -- repainting the same white it exists to replace. Shoulders cool toward a
+    -- slate carrying 28 % of the accent, the centre row sits on ice platinum,
+    -- and the value segment wears the accent itself. Nothing is cached, so a
+    -- theme switch recolours the HUD on the next frame.
+    local ar, ag, ab = H.accentRgb()
+    local farR, farG, farB = ar + (0.560 - ar) * 0.72,
+        ag + (0.620 - ag) * 0.72, ab + (0.710 - ab) * 0.72
+    local nearR, nearG, nearB = ar + (0.985 - ar) * 0.96,
+        ag + (0.990 - ag) * 0.96, ab + (0.995 - ab) * 0.96
+    local valR, valG, valB = ar + (0.990 - ar) * 0.40,
+        ag + (0.985 - ag) * 0.40, ab + (0.970 - ab) * 0.40
+    local haloR, haloG, haloB = ar + (1.0 - ar) * 0.18,
+        ag + (1.0 - ag) * 0.18, ab + (1.0 - ab) * 0.18
+    local titleR, titleG, titleB = ar + (1.0 - ar) * 0.32,
+        ag + (1.0 - ag) * 0.32, ab + (1.0 - ab) * 0.32
+    local subR, subG, subB = 0.620 + (ar - 0.620) * 0.15,
+        0.680 + (ag - 0.680) * 0.15, 0.770 + (ab - 0.770) * 0.15
+    local toastR, toastG, toastB = ar + (0.970 - ar) * 0.60,
+        ag + (0.975 - ag) * 0.60, ab + (0.990 - ab) * 0.60
+
+    local function centered(text, y, textSize, alpha, weight, cr, cg, cb)
         local width = H.measure(text, textSize)
         local x = (w - width) * 0.5
-        H.text(x, y, text, textSize, 1.0, 1.0, 1.0, alpha)
+        local r = cr or 1.0
+        local g = cg or r
+        local b = cb or r
+        H.text(x, y, text, textSize, r, g, b, alpha)
         if weight then
             local off = math.min(0.8, math.max(0.45, 0.5 * s))
             local side = alpha * weight
-            H.text(x - off, y, text, textSize, 1.0, 1.0, 1.0, side)
-            H.text(x + off, y, text, textSize, 1.0, 1.0, 1.0, side)
+            H.text(x - off, y, text, textSize, haloR, haloG, haloB, side)
+            H.text(x + off, y, text, textSize, haloR, haloG, haloB, side)
         end
     end
 
     if FA.pending then
         local y = h - 104.0 * s
-        centered("LINKING CAMERA", y, 19.5 * s, 0.95, true)
-        centered("WAITING FOR THE DECLARATION", y + 28.0 * s, 13.5 * s, 0.42)
+        centered("LINKING CAMERA", y, 19.5 * s, 0.95, true,
+            titleR, titleG, titleB)
+        centered("WAITING FOR THE DECLARATION", y + 28.0 * s, 13.5 * s, 0.45,
+            nil, subR, subG, subB)
         return
     end
 
@@ -44706,6 +44923,67 @@ H.render = function(now)
         FA.carAt = now
     end
 
+    -- Selection pill: two accent fills and a hairline rail behind the centred
+    -- row. It is the only new geometry and it stays inside the row's own
+    -- pitch, so the text keeps its outline-free look over any terrain.
+    local function drawPill(textWidth, y, textSize, strength)
+        if strength <= 0.01 then return end
+        if type(Susano) ~= "table" or type(Susano.DrawRectFilled) ~= "function" then
+            return
+        end
+        local padX, padY = 17.0 * s, 5.5 * s
+        local pw = textWidth + padX * 2.0
+        local ph = textSize + padY * 2.0
+        local px = (w - pw) * 0.5
+        local py = y - padY
+        local radius = ph * 0.5
+        pcall(Susano.DrawRectFilled, px - 7.0 * s, py - 4.0 * s,
+            pw + 14.0 * s, ph + 8.0 * s, ar, ag, ab,
+            0.035 * strength, radius + 4.0 * s)
+        pcall(Susano.DrawRectFilled, px, py, pw, ph,
+            ar, ag, ab, 0.075 * strength, radius)
+        local railW = math.min(pw * 0.56, 132.0 * s)
+        pcall(Susano.DrawRectFilled, px + (pw - railW) * 0.5,
+            py + ph - 1.6 * s, railW, 1.6 * s, ar, ag, ab,
+            0.55 * strength, 0.8 * s)
+    end
+
+    -- One row, painted as name plus value. The name carries the distance
+    -- ramp; the value keeps the accent so the setting reads as a different
+    -- token from the action it belongs to. The selected row still draws the
+    -- two weighted copies, now in the accent halo instead of white.
+    local function drawRow(label, y, textSize, alpha, weight, t, pillStrength)
+        local split = label:find(" <", 1, true)
+        local name = split and label:sub(1, split - 1) or label
+        local value = split and label:sub(split) or nil
+        local nameW = H.measure(name, textSize)
+        local valueW = value and H.measure(value, textSize) or 0.0
+        local total = nameW + valueW
+        local x = (w - total) * 0.5
+        if pillStrength then drawPill(total, y, textSize, pillStrength) end
+        local tr = farR + (nearR - farR) * t
+        local tg = farG + (nearG - farG) * t
+        local tb = farB + (nearB - farB) * t
+        -- Halo first, centre on top: the two weighted copies read as an
+        -- accent fringe behind the platinum core instead of repainting it.
+        if weight then
+            local off = math.min(0.8, math.max(0.45, 0.5 * s))
+            local side = alpha * weight
+            H.text(x - off, y, name, textSize, haloR, haloG, haloB, side)
+            if value then
+                H.text(x + nameW - off, y, value, textSize, haloR, haloG, haloB, side)
+            end
+            H.text(x + off, y, name, textSize, haloR, haloG, haloB, side)
+            if value then
+                H.text(x + nameW + off, y, value, textSize, haloR, haloG, haloB, side)
+            end
+        end
+        H.text(x, y, name, textSize, tr, tg, tb, alpha)
+        if value then
+            H.text(x + nameW, y, value, textSize, valR, valG, valB, alpha)
+        end
+    end
+
     local pos = FA.carPos
     local centerY = h - 48.0 * s - 2.0 * line
     FA.scroll = math.floor(pos + 0.5)
@@ -44728,8 +45006,13 @@ H.render = function(now)
                 label = label .. ((FA.targetMode == "automatic")
                     and " <Automatic>" or " <Manual>")
             end
-            centered(label, centerY + d * line, textSize * s,
-                alpha, bold > 0.04 and bold or nil)
+            local pill = nil
+            if ad < 0.6 then
+                pill = 1.0 - ad / 0.6
+                pill = pill * pill
+            end
+            drawRow(label, centerY + d * line, textSize * s,
+                alpha, bold > 0.04 and bold or nil, fade ^ 1.2, pill)
         end
     end
 
@@ -44737,7 +45020,8 @@ H.render = function(now)
     local carded = type(noticeStyle) == "table"
         and type(noticeStyle.push) == "function"
     if not carded and FA.toastText and now < FA.toastUntil then
-        centered(FA.toastText, centerY - line * 3.02, 15.0 * s, 0.92)
+        centered(FA.toastText, centerY - line * 3.02, 15.0 * s, 0.92,
+            nil, toastR, toastG, toastB)
     end
 end
 
@@ -44752,9 +45036,15 @@ H.renderNotice = function(now)
     local w, h = H.screenSize()
     local s = math.max(0.8, math.min(1.6, h / 1080.0))
 
-    local function centered(text, y, textSize, alpha)
+    local ar, ag, ab = H.accentRgb()
+    local nr, ng, nb = ar + (0.972 - ar) * 0.96,
+        ag + (0.978 - ag) * 0.96, ab + (0.992 - ab) * 0.96
+    local toastR, toastG, toastB = ar + (0.970 - ar) * 0.60,
+        ag + (0.975 - ag) * 0.60, ab + (0.990 - ab) * 0.60
+
+    local function centered(text, y, textSize, alpha, cr, cg, cb)
         local width = H.measure(text, textSize)
-        H.text((w - width) * 0.5, y, text, textSize, 1.0, 1.0, 1.0, alpha)
+        H.text((w - width) * 0.5, y, text, textSize, cr, cg, cb, alpha)
     end
 
     if FA.noticeText and now < FA.noticeUntil then
@@ -44764,12 +45054,14 @@ H.renderNotice = function(now)
         if age < 120 then alpha = age / 120 end
         if remaining < 250 then alpha = math.min(alpha, remaining / 250) end
         if alpha > 0.01 then
-            centered(FA.noticeText, h * 0.075, 14.0 * s, 0.97 * alpha)
+            centered(FA.noticeText, h * 0.075, 14.0 * s, 0.97 * alpha,
+                nr, ng, nb)
         end
     end
 
     if FA.toastText and now < FA.toastUntil and not FA.active then
-        centered(FA.toastText, h - 54.0 * s, 13.0 * s, 0.92)
+        centered(FA.toastText, h - 54.0 * s, 13.0 * s, 0.92,
+            toastR, toastG, toastB)
     end
 end
 
@@ -44940,7 +45232,7 @@ H.tick = function(now, dt)
         H.updateAim(now)
 
         if not FA.actionsDisabled then
-            H.handleScroll(now)
+            H.handleScroll()
             if mousePressed then H.useAction() end
             if upPressed then H.cycleModel(1) end
             if downPressed then H.cycleModel(-1) end
@@ -64130,7 +64422,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-13-r186"
+local MENU_REV = "2026-12-14-r189"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
