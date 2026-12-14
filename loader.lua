@@ -224,8 +224,12 @@ LibraryCode = replacePlain(
 -- missing anchor:
 --   * the held-key repeat and the selection slide are faster, so a flick
 --     crosses a long list instead of a crawl;
---   * A and E no longer switch tabs: they were the library's tab keys, now
---     retired. Page Up / Page Down own the same branches.
+--   * A and E switch tabs exactly like the stock library. The single
+--     exception is the free camera: while its frame loop is armed it
+--     publishes Menu.FreecamTabBlockUntil (a short GetGameTimer stamp), and
+--     the tab branches stay mute until the stamp lapses, so a strafe press
+--     never flips the menu behind the camera. The stamp owns its own expiry
+--     so a dead camera thread can never leave the tab keys dead.
 -- Row geometry stays stock: the size pass belongs to the freecam carousel,
 -- not to the menu rows.
 do
@@ -247,12 +251,12 @@ do
     LibraryCode = replaceAllPlain(
         LibraryCode,
         "elseif (aPressed == true) or (aDown == true and not aWasDown) then",
-        "elseif (Menu.IsKeyJustPressed(0x21) == true) then"
+        "elseif ((Menu.FreecamTabBlockUntil or 0) < GetGameTimer()) and ((aPressed == true) or (aDown == true and not aWasDown)) then"
     )
     LibraryCode = replaceAllPlain(
         LibraryCode,
         "elseif (ePressed == true) or (eDown == true and not eWasDown) then",
-        "elseif (Menu.IsKeyJustPressed(0x22) == true) then"
+        "elseif ((Menu.FreecamTabBlockUntil or 0) < GetGameTimer()) and ((ePressed == true) or (eDown == true and not eWasDown)) then"
     )
 end
 
@@ -4265,11 +4269,9 @@ Menu.Categories = {
             { name = "Babayaga", type = "toggle", value = false, risk = true, targetBound = true, onClick = function(value)
                 Menu.ActionBabayaga(value)
             end },
-{ name = "Launch Player", type = "selector", options = {"Soft", "Normal", "Hard"}, selected = 2, onClick = function(index, option)
-local mode = (index == 1 and "soft") or (index == 3 and "hard") or "normal"
-Menu.LaunchMethod = index
-Menu.LaunchMode = mode
-Menu.ActionLaunch(mode)
+{ name = "Launch Player", type = "selector", options = {"Explosion", "Vehicle", "Attach"}, selected = 1, onClick = function(index, option)
+                Menu.LaunchMethod = index
+                Menu.ActionLaunch(index)
 end },
             { name = "Explosion Loop", type = "toggle", value = false, risk = true, targetBound = true, onClick = function(value)
                 Menu.ActionExplosionLoop(value)
@@ -7038,6 +7040,12 @@ local function ToggleThrowVehicle(enable)
             local freecamOn = type(Menu) == "table"
                 and type(Menu.__vgd_freecamArmed) == "function"
                 and Menu.__vgd_freecamArmed() == true
+            -- A live tow link owns its chassis: the same E release must never
+            -- kick, grab or throw the car that is already following the
+            -- camera. The freecam publishes the tow state next to the flag.
+            local towOwnsCar = type(Menu) == "table"
+                and type(Menu.__vgd_towActive) == "function"
+                and Menu.__vgd_towActive() == true
 
             if kickStage > 0 then
                 -- The occupied-car grab owns the frame until the car is free:
@@ -7080,7 +7088,8 @@ local function ToggleThrowVehicle(enable)
 
                     updateThrowPreview(playerPed, heldEntity)
 
-                    if IsControlJustReleased(0, GRAB_KEY) then
+                    if not freecamOn and not towOwnsCar
+                        and IsControlJustReleased(0, GRAB_KEY) then
                         local camRot = GetGameplayCamRot(2)
                         local direction = RotationToDirection(camRot)
                         local entity = heldEntity
@@ -7093,7 +7102,7 @@ local function ToggleThrowVehicle(enable)
                         throwHeld(entity, playerPed, direction)
                     end
                 end
-            elseif not freecamOn then
+            elseif not freecamOn and not towOwnsCar then
                 do
                     local camPos = GetGameplayCamCoord()
                     local camRot = GetGameplayCamRot(2)
@@ -7160,6 +7169,7 @@ local function ToggleThrowVehicle(enable)
                         end
 
                     if not freecamOn
+                        and not towOwnsCar
                         and IsControlJustReleased(0, GRAB_KEY) then
                             -- Re-scan with the cache bypassed: an occupant can
                             -- enter between two cached scans. An occupied car
@@ -19316,30 +19326,32 @@ function Menu.ActionRagdoll()
     end
 end
 
--- Launch Player: lift the victim with a networked vehicle explosion.
+-- Launch Player: the original blast stack, networked blast by blast.
 --
--- The original client-side row stacked no-damage ADD_EXPLOSION blasts at the
--- victim's feet. Every one of those blasts was simulated on this machine and
--- discarded on replication: the operator saw the victim fly, the victim saw
--- nothing. The blast is the right mechanism; the fix is to make the blast a
--- NETWORKED one.
+-- The old row fired Menu.LaunchBlasts ADD_EXPLOSION blasts (14) at the
+-- victim's live feet, Menu.LaunchGapMs apart (25), behind a 900 ms cooldown.
+-- Every one of those blasts was simulated on this machine and discarded on
+-- replication: the operator saw the victim fly, the victim saw nothing. The
+-- mechanism is unchanged - the same stack, at the same live feet, self branch
+-- included - the only difference is that each blast is now a real event.
 --
 -- NETWORK_EXPLODE_VEHICLE on a vehicle this client owns produces a real
 -- CExplosionEvent. The event carries the vehicle's network id, the server
 -- routes it to every client in scope, and each receiving client applies the
 -- blast impulse locally. A player ped is owned by that player's own client, so
 -- that client is exactly the machine that must apply the force - and it does,
--- because the explosion is a game event, not a script write. The borrowed
--- vehicle is placed under the victim's feet before the blast, so the impulse
--- points up: the victim is launched on their own screen, replicated to
--- everyone.
+-- because the explosion is a game event, not a script write. One world
+-- vehicle is borrowed per blast (the sink module's exact filter: no
+-- CreateVehicle, no mission flag, no deletion), placed under the victim's
+-- live feet, and detonated; the impulse points up and the victim is launched
+-- on their own screen, replicated to everyone.
 --
--- The vehicle is BORROWED from the world population (the sink module's exact
--- filter): no CreateVehicle, no mission flag, no deletion. The explosion owns
--- the vehicle's fate; WaveShield deletes destroyed bodies itself when
--- DeleteVehicleOnDestroy is on, and other servers keep the wreck like any
--- other exploded car. Nothing this client spawns or deletes ever reaches the
--- server, and no new entity, event or string is produced.
+-- The vehicle is BORROWED from the world population: no CreateVehicle, no
+-- mission flag, no deletion. The explosion owns the vehicle's fate;
+-- WaveShield deletes destroyed bodies itself when DeleteVehicleOnDestroy is
+-- on, and other servers keep the wreck like any other exploded car. Nothing
+-- this client spawns or deletes ever reaches the server, and no new entity,
+-- event or string is produced.
 --
 -- Event safety, the one surface that matters here:
 --   * WaveShield's explosionEvent module returns immediately when the event
@@ -19350,47 +19362,40 @@ end
 --     conditions match. A configuration that does not whitelist type 7 (car)
 --     cancels the routing - that costs the movement, never a ban.
 --   * Electron cancels type 7 before inspection on servers where antiExplosion
---     is enabled without a car whitelist; the same event is punish-free there
---     (ownerNetId is this ped, the vehicle entity exists). Its silent and
---     invisible punishers never match the flags sent.
---   * The operator never stays inside the blast radius: every blast is gated
---     on the live operator-victim distance, before placement and again right
---     before the native.
+--     is enabled without a car whitelist. Its malformed-event branch only
+--     cancels, and its spoof branch is satisfied because the event carries the
+--     real borrowed vehicle id and that entity exists server-side. Its silent
+--     and invisible punishers never match the flags sent.
 --
--- The victim takes real explosion damage; the original noDamage flag only
--- existed because a local blast could carry it, and a network blast cannot.
--- Depth is the dial: the chassis sits LaunchBlastDepthZ under the victim's
--- feet, far enough to keep the blast mostly behind the launch.
+-- Timing: the local stack needed no settle because ADD_EXPLOSION is instant.
+-- A networked blast needs its chassis under the victim before the event
+-- leaves this machine, so each blast waits Menu.LaunchPlaceSettleMs with the
+-- borrowed car in place, then the old Menu.LaunchGapMs spacing applies
+-- between blasts. Feet are re-read every blast, so a victim already in the
+-- air is hit under the current feet; when the world runs out of borrowable
+-- cars the stack stops there.
 --
--- Modes size the burst, they do not change the mechanism:
---   "soft" = 1 blast, "normal" = 2 blasts, "hard" = 3 blasts.
--- Every blast re-reads the live victim position, borrows a fresh vehicle and
--- waits for its position to replicate before the blast, so a victim that is
--- already in the air is hit under the current feet, not the old ones. A
--- decimal or numeric mode maps to the same three sizes for legacy callers.
--- A run reports "sent" once at least one blast went out and stops early when
--- the world runs out of borrowable vehicles.
+-- The victim takes real explosion damage, and so does anyone inside the blast
+-- radius - the old noDamage flag only existed because a local blast could
+-- carry it, and a network blast cannot. The operator is not exempt: stand
+-- clear of the victim before pressing.
 --
 -- Residual risk: a server whose explosion routing cancels type 7 (Electron
 -- with antiExplosion on and no car whitelist, Cyber without type 7 in its
 -- whitelist) sees the event dropped, so the victim does not move there; the
 -- operator is never blamed. The borrowed car is warp-visible to clients in
--- scope for the settle window before the blast. The victim lands in ragdoll
--- and may die from the blast at close depth - "soft" is the gentlest dial.
-Menu.LaunchCooldownMs      = 1500
-Menu.LaunchLastAt          = -1000000
+-- scope for the settle window before the blast.
+Menu.LaunchCooldownMs      = 900
+Menu.LaunchLastAt          = 0
 Menu.LaunchSelfSpeed       = 58.0
-Menu.LaunchReachMax        = 300.0
 Menu.LaunchBorrowRadius    = 120.0
 Menu.LaunchBlastDepthZ     = 3.0
-Menu.LaunchBlastSafeDist   = 12.0
 Menu.LaunchPlaceSettleMs   = 300
-Menu.LaunchBlastGapMs      = 450
+Menu.LaunchBlasts          = 14
+Menu.LaunchGapMs           = 25
 Menu.LaunchControlTries    = 6
 Menu.LaunchControlWaitMs   = 90
 Menu.LaunchPickTries       = 3
-Menu.LaunchBlasts          = 2
-Menu.LaunchMode            = nil
 Menu.LaunchBusy            = false
 
 -- The launch primitives live on one table instead of a dozen top-level
@@ -19398,10 +19403,10 @@ Menu.LaunchBusy            = false
 -- every extra `local function` pushed it over. Fields on one local behave the
 -- same at runtime and cost one register instead of twelve.
 local LAUNCH = {}
--- Kept only for the local Explosion Loop row below; the launch engine never
--- sends a scripted blast.
+-- The local blast hash is kept only for the Explosion Loop row and the self
+-- branch's legacy types; the launch engine never sends a scripted blast.
 LAUNCH.explosion = 0xE3AD2BDBAEE269AC
-LAUNCH.blastModes = { soft = 1, normal = 2, hard = 3 }
+LAUNCH.types = { 4, 7, 5 }
 
 -- Natives in the Susano sandbox may answer 0/1 instead of false/true: a
 -- strict `== true` here read every live entity as missing and turned the
@@ -19544,102 +19549,36 @@ function LAUNCH.placeUnder(veh, coords, depth)
     pcall(SetEntityVelocity, veh, 0.0, 0.0, 0.0)
 end
 
--- The engine. Runs on its own thread; nothing is written on the victim ped or
--- on the operator ped, no entity is created or deleted, and the outcome toast
--- is the only thing this row owns.
-function Menu.NetworkLaunchPed(ped, mode, opts)
-    local blasts = tonumber(Menu.LaunchBlasts) or 2
-    if type(mode) == "number" then
-        blasts = math.max(1, math.min(3, math.floor(mode)))
-    elseif type(mode) == "string" then
-        local named = LAUNCH.blastModes[string.lower(mode)]
-        if named then blasts = named end
-    elseif type(Menu.LaunchMode) == "string" then
-        local named = LAUNCH.blastModes[string.lower(Menu.LaunchMode)]
-        if named then blasts = named end
-    end
-
-    opts = (type(opts) == "table") and opts or nil
-    local silent = opts ~= nil and opts.silent == true
-
-    -- Every preflight refusal names itself. The freecam passes silent and
-    -- raises its own toast from the returned reason; every other caller sees
-    -- the same reason on the menu toast.
-    local function refuse(reason)
-        if not silent then
-            Menu.VgdNotify("Launch failed: " .. tostring(reason))
-        end
-        return false, reason
-    end
-
-    if not LAUNCH.exists(ped) then return refuse("Target invalid") end
+-- The burst: the old stack shape, one networked blast per step. Runs on its
+-- own thread, silent on the menu row like the old row was; the return pair
+-- exists for the freecam adapter, which raises its own toast.
+function Menu.NetworkLaunchPed(ped, opts)
+    if not LAUNCH.exists(ped) then return false, "Target invalid" end
     local me = PlayerPedId()
-    if not LAUNCH.exists(me) or ped == me then return refuse("Target invalid") end
-    if LAUNCH.truthy(IsPedDeadOrDying(ped, true)) then
-        return refuse("Target dead")
-    end
-    if LAUNCH.truthy(IsPedInAnyVehicle(ped, false)) then
-        return refuse("Target in vehicle")
-    end
-    if Menu.LaunchBusy then return refuse("Launch busy") end
+    if not LAUNCH.exists(me) or ped == me then return false, "Target invalid" end
+    if Menu.LaunchBusy then return false, "Launch busy" end
 
-    local stamp = GetGameTimer()
-    if stamp - (Menu.LaunchLastAt or 0) < (Menu.LaunchCooldownMs or 1500) then
-        return refuse("Launch cooling down")
-    end
-    Menu.LaunchLastAt = stamp
-
-    local okC, pc = pcall(GetEntityCoords, ped)
-    local okM, mc = pcall(GetEntityCoords, me)
-    if not okC or not pc or not okM or not mc then
-        return refuse("Target invalid")
-    end
-    local reach = tonumber(Menu.LaunchReachMax) or 300.0
-    local safe = tonumber(Menu.LaunchBlastSafeDist) or 12.0
-    local dx, dy, dz = pc.x - mc.x, pc.y - mc.y, pc.z - mc.z
-    local gapDist = math.sqrt(dx * dx + dy * dy + dz * dz)
-    if gapDist > reach then return refuse("Target too far") end
-    if gapDist < safe then return refuse("Operator too close") end
-
+    local blasts = math.max(1, tonumber(Menu.LaunchBlasts) or 14)
+    local gap = math.max(0, tonumber(Menu.LaunchGapMs) or 25)
     local depth = tonumber(Menu.LaunchBlastDepthZ) or 3.0
     local settle = tonumber(Menu.LaunchPlaceSettleMs) or 300
-    local gap = tonumber(Menu.LaunchBlastGapMs) or 450
     local pickTries = math.max(1, tonumber(Menu.LaunchPickTries) or 3)
 
     Menu.LaunchBusy = true
     Citizen.CreateThread(function()
-        local sent = 0
-        local failure = nil
-        local function stop(reason)
-            if not failure then failure = reason end
-        end
-
         local ok, err = pcall(function()
-            for blastIndex = 1, blasts do
-                if blastIndex > 1 then Wait(gap) end
+            for _ = 1, blasts do
+                if not LAUNCH.exists(ped) then break end
+                if LAUNCH.truthy(IsPedDeadOrDying(ped, true)) then break end
 
-                if not LAUNCH.exists(ped) then stop("Target lost") break end
-                if LAUNCH.truthy(IsPedDeadOrDying(ped, true)) then
-                    stop("Target died") break
-                end
-                if LAUNCH.truthy(IsPedInAnyVehicle(ped, false)) then
-                    stop("Target entered a vehicle") break
-                end
-
-                -- Live feet: the original burst re-read the target every
-                -- blast, and so does this one.
+                -- Live feet: the old stack re-read the target every blast,
+                -- and so does this one.
                 local okPos, c = pcall(GetEntityCoords, ped)
-                if not okPos or not c then stop("Target invalid") break end
-                local okMe, m = pcall(GetEntityCoords, me)
-                if not okMe or not m then stop("Body lost") break end
-                local adx, ady, adz = c.x - m.x, c.y - m.y, c.z - m.z
-                if math.sqrt(adx * adx + ady * ady + adz * adz) < safe then
-                    stop("Operator too close") break
-                end
+                if not okPos or not c then break end
 
-                -- Borrow: nearest controllable world vehicle.
+                -- Borrow the nearest controllable world vehicle.
                 local list = LAUNCH.candidates(me, c)
-                if #list == 0 then stop("No vehicle near the target") break end
+                if #list == 0 then break end
                 local veh = 0
                 for i = 1, math.min(#list, pickTries) do
                     if LAUNCH.takeControl(list[i].veh) then
@@ -19647,80 +19586,57 @@ function Menu.NetworkLaunchPed(ped, mode, opts)
                         break
                     end
                 end
-                if veh == 0 then stop("Vehicle control refused") break end
+                if veh == 0 then break end
 
                 LAUNCH.placeUnder(veh, c, depth)
                 Wait(settle)
-                if not LAUNCH.exists(veh) then stop("Vehicle lost") break end
-                if not LAUNCH.exists(ped) then stop("Target lost") break end
-
-                -- The victim can walk between placement and blast. Re-check
-                -- the operator envelope against the current feet and the
-                -- live operator position before the event leaves this machine.
-                local okPos2, c2 = pcall(GetEntityCoords, ped)
-                if not okPos2 or not c2 then stop("Target invalid") break end
-                local okMe2, m2 = pcall(GetEntityCoords, me)
-                if not okMe2 or not m2 then stop("Body lost") break end
-                local bdx, bdy, bdz = c2.x - m2.x, c2.y - m2.y, c2.z - m2.z
-                if math.sqrt(bdx * bdx + bdy * bdy + bdz * bdz) < safe then
-                    stop("Operator too close") break
-                end
+                if not LAUNCH.exists(veh) then break end
+                if not LAUNCH.exists(ped) then break end
 
                 -- The blast: audible and visible on purpose. Cyber bans the
                 -- other two flag combinations and Electron punishes them.
                 pcall(SetEntityCollision, veh, true, true)
                 if not pcall(NetworkExplodeVehicle, veh, true, false, false) then
-                    stop("Blast refused") break
+                    break
                 end
-                sent = sent + 1
+                Wait(gap + math.random(0, 8))
             end
         end)
-
         if not ok then
             print(("[Launch] %s"):format(tostring(err)))
-            stop("Internal error")
         end
         Menu.LaunchBusy = false
-        if sent > 0 then
-            if not silent then Menu.VgdNotify("Launch sent") end
-        else
-            Menu.VgdNotify("Launch failed: " .. tostring(failure or "No vehicle near the target"))
-        end
     end)
 
     return true
 end
 
-function Menu.ActionLaunch(mode)
+function Menu.ActionLaunch(method)
+    method = tonumber(method) or Menu.LaunchMethod or 1
     local selected = tonumber(Menu.SelectedPlayer)
     if not selected then return end
 
+    local stamp = GetGameTimer()
+    if stamp - (Menu.LaunchLastAt or 0) < (Menu.LaunchCooldownMs or 900) then return end
+    Menu.LaunchLastAt = stamp
+
     local myServer = GetPlayerServerId(PlayerId())
     if selected == myServer then
-        local stamp = GetGameTimer()
-        if stamp - (Menu.LaunchLastAt or 0) < (Menu.LaunchCooldownMs or 1500) then return end
-        Menu.LaunchLastAt = stamp
         CreateThread(function() pcall(LAUNCH.self) end)
         return
     end
-
-    -- The engine owns its own cooldown and thread; this only resolves the
-    -- selected server id to a ped.
     CreateThread(function()
         local clientId = GetPlayerFromServerId(selected)
         if not clientId or clientId == -1 then return end
         local targetPed = GetPlayerPed(clientId)
-        if not targetPed or not DoesEntityExist(targetPed) then return end
-        pcall(Menu.NetworkLaunchPed, targetPed, mode)
+        if not targetPed or targetPed == 0 or not LAUNCH.exists(targetPed) then return end
+        pcall(Menu.NetworkLaunchPed, targetPed, { silent = true })
     end)
 end
-
--- Persistent lift: the same no-damage ROCKET blast at the selected player's
--- live feet on an interval, so the victim keeps climbing instead of one pop.
--- It reads the selection every tick and stops on toggle-off or a token bump,
--- so no runaway thread is possible. Kept separate from Launch Player on
--- purpose: this row is the loud local effect, Launch Player is the network
--- blast engine above.
+-- Persistent lift: the same damageScale 0 blast at the selected player's live
+-- feet on an interval, so the victim keeps climbing instead of one pop. It reads
+-- the selection every tick and stops on toggle-off or a token bump, so no
+-- runaway thread is possible.
 function Menu.ActionExplosionLoop(enabled)
     Menu.ExplosionLoopActive = enabled and true or false
     Menu.ExplosionLoopToken = (Menu.ExplosionLoopToken or 0) + 1
@@ -19735,7 +19651,8 @@ function Menu.ActionExplosionLoop(enabled)
                 if clientId and clientId ~= -1 then ped = GetPlayerPed(clientId) end
             end
             if ped and ped ~= 0 and DoesEntityExist(ped) then
-                pcall(LAUNCH.blastOnce, ped, 4)
+                pcall(LAUNCH.blastOnce, ped,
+                    LAUNCH.types[tonumber(Menu.LaunchMethod) or 1] or LAUNCH.types[1])
             end
             Wait(150)
         end
@@ -19823,10 +19740,8 @@ end
 Actions.launchItem = FindItem("Online", "Troll", "Launch Player")
 if Actions.launchItem then
 Actions.launchItem.onClick = function(index, option)
-local mode = (index == 1 and "soft") or (index == 3 and "hard") or "normal"
 Menu.LaunchMethod = index
-Menu.LaunchMode = mode
-Menu.ActionLaunch(mode)
+Menu.ActionLaunch(index)
 end
 end
 
@@ -41136,14 +41051,16 @@ local FA = (function(O,S,B)
 --     victim ped on its own. No custom event or entity is created.
 --   * Spawn rows create local mission vehicles/props, never a networked
 --     entity; nearby clients do not see them.
---   * Launch Player sends a networked blast: one world vehicle is borrowed
---     (never created), placed under the victim's feet and exploded with
---     NetworkExplodeVehicle, so the victim's own client applies the impulse
---     and the launch replicates. The event carries the vehicle id, which
---     WaveShield skips by design and which Cyber/Electron only punish on
---     silent, invisible or damage-scale-tampered blasts - the flags sent are
---     audible and visible at native scale. A server that cancels type 7
---     routing costs the movement, never a ban.
+--   * Launch Player runs the old blast stack on the network: each blast of
+--     the stack borrows one world vehicle (never created), places it under
+--     the victim's live feet and detonates it with NetworkExplodeVehicle, so
+--     the victim's own client applies the impulse and the launch replicates.
+--     The event carries the vehicle id, which WaveShield skips by design and
+--     which Cyber/Electron only punish on silent, invisible or
+--     damage-scale-tampered blasts - the flags sent are audible and visible
+--     at native scale. A server that cancels type 7 routing costs the
+--     movement, never a ban. The blasts deal real damage now; the operator
+--     is not exempt.
 --   * An unmodelled camera reader on a guard absent from the corpus can still
 --     sample the native path.
 -- ============================================================================
@@ -44473,10 +44390,11 @@ D.run.tp_to = function(action)
 end
 
 -- Launch Player: dispatch into the shared network-blast engine. The engine
--- borrows a world vehicle, places it under the aimed player and sends one
--- NetworkExplodeVehicle per blast; nothing is spawned, the operator body is
--- never moved and the camera stays where it is. The engine reports its own
--- outcome, so the dispatch toast is the only one this row owns.
+-- runs the old Launch Player stack with each blast networked: one borrowed
+-- world vehicle per blast, placed under the aimed player's live feet and
+-- detonated; nothing is spawned, the operator body is never moved and the
+-- camera stays where it is. The engine is silent by design, so the dispatch
+-- toast is the only line this row owns.
 D.run.launch_player = function()
     local launcher = type(Menu) == "table" and Menu.__vgdLaunchPed or nil
     if type(launcher) ~= "function" then
@@ -45476,7 +45394,13 @@ H.tick = function(now, dt)
         end
     end
 
-    if type(Menu) == "table" then Menu.PreventResetFrame = true end
+    if type(Menu) == "table" then
+        Menu.PreventResetFrame = true
+        -- Mute the library's A/E tab branches while the free camera lives:
+        -- A strafes the camera and E belongs to nothing else here. The stamp
+        -- lapses on its own the moment this loop stops ticking.
+        Menu.FreecamTabBlockUntil = GetGameTimer() + 120
+    end
 
     H.blockFiring()
     H.maintainBody(now, ped)
@@ -45640,6 +45564,11 @@ if type(Menu) == "table" then
     Menu.__vgd_freecamTick = H.tick
     Menu.__vgd_freecamStatus = FA.status
     Menu.__vgd_freecamArmed = FA.isArmed
+    -- The live tow link owns its chassis: the Throw Vehicle grab must never
+    -- kick, grab or throw the car that is already following the camera.
+    Menu.__vgd_towActive = function()
+        return (FA.tow ~= 0 or FA.towReq ~= 0) and true or false
+    end
 end
 
 if type(Menu) == "table" and not Menu.__vgd_freecamRenderV3 then
@@ -62159,19 +62088,18 @@ local function installLumiaFeatures()
 -- Launch: delegate to the base network-blast engine. Every local approach
 -- (velocity writes, constraint loops, attachments to a local parent) is
 -- simulated on this client and discarded on the machine that owns the ped.
--- The base engine borrows a world vehicle, places it under the victim and
--- sends a networked vehicle explosion, so the victim's own client applies
--- the impulse. The engine owns its own thread, cooldowns and outcome toast.
+-- The base engine runs the old Launch Player stack with each blast networked:
+-- one borrowed world vehicle is placed under the victim and detonated per
+-- blast, so the victim's own client applies the impulse. The engine owns its
+-- own thread; this adapter only hands the aimed ped and the options over.
 function LF.LaunchTargetPed(ped, mode, opts)
-        if not LFIsPed(ped) then return false end
+        if not LFIsPed(ped) then return false, "Target invalid" end
         local me = PlayerPedId()
-        if not LFIsPed(me) or ped == me then return false end
+        if not LFIsPed(me) or ped == me then return false, "Target invalid" end
         local engine = type(Menu) == "table" and Menu.NetworkLaunchPed or nil
-        if type(engine) ~= "function" then return false end
-        if type(mode) ~= "string" then
-            mode = (type(Menu) == "table" and Menu.LaunchMode) or "auto"
-        end
-        local started, reason = engine(ped, mode, opts)
+        if type(engine) ~= "function" then return false, "Launch unavailable" end
+        local ok, started, reason = pcall(engine, ped, opts)
+        if not ok then return false, "Internal error" end
         if started == false then return false, reason end
         return true
     end
@@ -64760,7 +64688,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-14-r199"
+local MENU_REV = "2026-12-14-r200"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
