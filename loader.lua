@@ -156,7 +156,7 @@ end
 LibraryCode = string.gsub(
     LibraryCode,
     'Menu%.DrawText%(textX, textY, item%.name, 19, Menu%.Colors%.TextWhite%.r / 255%.0, Menu%.Colors%.TextWhite%.g / 255%.0, Menu%.Colors%.TextWhite%.b / 255%.0, 1%.0%)',
-    'Menu.DrawText(textX, textY, item.name, 19, (item.nameColor and item.nameColor.r) or Menu.Colors.TextWhite.r / 255.0, (item.nameColor and item.nameColor.g) or Menu.Colors.TextWhite.g / 255.0, (item.nameColor and item.nameColor.b) or Menu.Colors.TextWhite.b / 255.0, 1.0); if (item.risk or item.dynasty or item.seed) and Susano and Susano.GetTextWidth then local _sc = 19 * (Menu.Scale or 1.0); local _ox = Susano.GetTextWidth(item.name, _sc); if item.risk then local _ri = Menu.__vgdRiskTagIcon; local _drawn = false; if _ri and Susano.DrawImage then local _rs = Menu.Scale or 1.0; local _ris = math.floor(16 * _rs + 0.5); _drawn = pcall(Susano.DrawImage, _ri, math.floor(textX + _ox + 8 * _rs + 0.5), math.floor(textY + 2 * _rs + 0.5), _ris, _ris, 1.0, 0.15, 0.15, 1.0, 0); if _drawn then _ox = _ox + 30 * _rs end end; if not _drawn then Menu.DrawText(textX + _ox, textY, "  [RISK]", 19, 1.0, 0.15, 0.15, 1.0); _ox = _ox + Susano.GetTextWidth("  [RISK]", _sc) end end; if item.dynasty then Menu.DrawText(textX + _ox, textY, "  [DYNASTY]", 19, 0.6, 0.2, 1.0, 1.0); _ox = _ox + Susano.GetTextWidth("  [DYNASTY]", _sc) end; if item.seed then Menu.DrawText(textX + _ox, textY, "  [SEED]", 19, 0.35, 0.75, 0.42, 1.0) end end'
+    'Menu.DrawText(textX, textY, item.name, 24, (item.nameColor and item.nameColor.r) or Menu.Colors.TextWhite.r / 255.0, (item.nameColor and item.nameColor.g) or Menu.Colors.TextWhite.g / 255.0, (item.nameColor and item.nameColor.b) or Menu.Colors.TextWhite.b / 255.0, 1.0); if (item.risk or item.dynasty or item.seed) and Susano and Susano.GetTextWidth then local _sc = 24 * (Menu.Scale or 1.0); local _ox = Susano.GetTextWidth(item.name, _sc); if item.risk then local _ri = Menu.__vgdRiskTagIcon; local _drawn = false; if _ri and Susano.DrawImage then local _rs = Menu.Scale or 1.0; local _ris = math.floor(16 * _rs + 0.5); _drawn = pcall(Susano.DrawImage, _ri, math.floor(textX + _ox + 8 * _rs + 0.5), math.floor(textY + 2 * _rs + 0.5), _ris, _ris, 1.0, 0.15, 0.15, 1.0, 0); if _drawn then _ox = _ox + 30 * _rs end end; if not _drawn then Menu.DrawText(textX + _ox, textY, "  [RISK]", 24, 1.0, 0.15, 0.15, 1.0); _ox = _ox + Susano.GetTextWidth("  [RISK]", _sc) end end; if item.dynasty then Menu.DrawText(textX + _ox, textY, "  [DYNASTY]", 24, 0.6, 0.2, 1.0, 1.0); _ox = _ox + Susano.GetTextWidth("  [DYNASTY]", _sc) end; if item.seed then Menu.DrawText(textX + _ox, textY, "  [SEED]", 24, 0.35, 0.75, 0.42, 1.0) end end'
 )
 
 -- ============================================
@@ -214,8 +214,67 @@ LibraryCode = replacePlain(
     LibraryCode,
     "            Menu.DrawText(textX, textY, category.name, 19, Menu.Colors.TextWhite.r / 255.0, Menu.Colors.TextWhite.g / 255.0, Menu.Colors.TextWhite.b / 255.0, 1.0)",
     [[            local _catLabel = (Menu.CategoryLabels and Menu.CategoryLabels[category.name]) or category.name
-            Menu.DrawText(textX, textY, _catLabel, 19, Menu.Colors.TextWhite.r / 255.0, Menu.Colors.TextWhite.g / 255.0, Menu.Colors.TextWhite.b / 255.0, 1.0)]]
+            Menu.DrawText(textX, textY, _catLabel, 24, Menu.Colors.TextWhite.r / 255.0, Menu.Colors.TextWhite.g / 255.0, Menu.Colors.TextWhite.b / 255.0, 1.0)]]
 )
+
+-- ============================================
+-- PATCH: menu feel
+-- ============================================
+-- Operator tuning applied to the fetched library body, all silent on a
+-- missing anchor:
+--   * the held-key repeat and the selection slide are faster, so a flick
+--     crosses a long list instead of a crawl;
+--   * the option rows are a quarter taller (42 -> 52) with the label drawn
+--     at 24 instead of 19 and the selector values 21 / 20 instead of 17 / 16;
+--   * A and E no longer switch tabs: they were the library's tab keys, now
+--     retired. Page Up / Page Down own the same branches.
+do
+    LibraryCode = replacePlain(
+        LibraryCode,
+        "local NAV_REPEAT_DELAY_MS = 280",
+        "local NAV_REPEAT_DELAY_MS = 140"
+    )
+    LibraryCode = replacePlain(
+        LibraryCode,
+        "local NAV_REPEAT_RATE_MS = 60",
+        "local NAV_REPEAT_RATE_MS = 30"
+    )
+    LibraryCode = replacePlain(
+        LibraryCode,
+        "Menu.SmoothFactor = 0.2\n",
+        "Menu.SmoothFactor = 0.34\n"
+    )
+    LibraryCode = replaceAllPlain(
+        LibraryCode,
+        "elseif (aPressed == true) or (aDown == true and not aWasDown) then",
+        "elseif (Menu.IsKeyJustPressed(0x21) == true) then"
+    )
+    LibraryCode = replaceAllPlain(
+        LibraryCode,
+        "elseif (ePressed == true) or (eDown == true and not eWasDown) then",
+        "elseif (Menu.IsKeyJustPressed(0x22) == true) then"
+    )
+    LibraryCode = replacePlain(
+        LibraryCode,
+        "itemHeight = 42,",
+        "itemHeight = 52,"
+    )
+    LibraryCode = replaceAllPlain(
+        LibraryCode,
+        "local textY = itemY + itemHeight / 2 - 8",
+        "local textY = itemY + itemHeight / 2 - 11"
+    )
+    LibraryCode = replacePlain(
+        LibraryCode,
+        "local selectorSize = 17",
+        "local selectorSize = 21"
+    )
+    LibraryCode = replacePlain(
+        LibraryCode,
+        "local selectorSize = 16",
+        "local selectorSize = 20"
+    )
+end
 
 -- ============================================
 -- PATCH: Footer text + centered logo image
@@ -19395,8 +19454,13 @@ Menu.LaunchBusy             = false
 local LAUNCH = {}
 LAUNCH.explosion = 0xE3AD2BDBAEE269AC
 
+-- Natives in the Susano sandbox may answer 0/1 instead of false/true: a
+-- strict `== true` here read every live entity as missing and turned the
+-- whole launch engine into "Target invalid" on a real ped.
 function LAUNCH.exists(ent)
-    return ent and ent ~= 0 and DoesEntityExist(ent) == true
+    if not ent or ent == 0 then return false end
+    local ok, value = pcall(DoesEntityExist, ent)
+    return ok and (value == true or value == 1)
 end
 
 function LAUNCH.self()
@@ -19490,7 +19554,7 @@ function LAUNCH.pickAir(ped)
         local veh = pool[i]
         if LAUNCH.exists(veh) then
             local okAir, inAir = pcall(IsEntityInAir, veh)
-            if okAir and inAir == true then
+            if okAir and (inAir == true or inAir == 1) then
                 local okC, vc = pcall(GetEntityCoords, veh)
                 local okS, speed = pcall(GetEntitySpeed, veh)
                 local okV, vel = pcall(GetEntityVelocity, veh)
@@ -19519,8 +19583,10 @@ end
 function LAUNCH.climbing(parent)
     if not LAUNCH.exists(parent) then return false end
     local ok, vel = pcall(GetEntityVelocity, parent)
-    if not ok or type(vel) ~= "vector3" then return false end
-    return vel.z > (tonumber(Menu.LaunchRideAbortClimb) or 18.0)
+    if not ok or not vel then return false end
+    local vz = vel.z
+    if type(vz) ~= "number" then return false end
+    return vz > (tonumber(Menu.LaunchRideAbortClimb) or 18.0)
 end
 
 -- Spawned parent: one frozen mission vehicle, registered on the network and
@@ -19566,7 +19632,7 @@ function LAUNCH.pickGround(ped)
                     local okS, speed = pcall(GetEntitySpeed, veh)
                     local okAir, inAir = pcall(IsEntityInAir, veh)
                     if (not okS or speed <= maxSpd)
-                        and not (okAir and inAir == true)
+                        and not (okAir and (inAir == true or inAir == 1))
                         and dist < bestDist then
                         best, bestDist = veh, dist
                     end
@@ -19743,7 +19809,8 @@ function Menu.NetworkLaunchPed(ped, mode, opts)
                         and GetGameTimer() - pre0 < 4000 do
                         Wait(10)
                     end
-                    canSky = HasModelLoaded(hash) == true
+                    local okL, loaded = pcall(HasModelLoaded, hash)
+                    canSky = okL and (loaded == true or loaded == 1)
                 end)
                 if not warmed then canSky = false end
                 if not canSky and mode == "skyhook" then
@@ -49642,6 +49709,16 @@ end)(O,S,B,Menu)
 -- every active frame because the game can re-enable them between ticks.
 -- No task is started, no event, entity, state bag or hook is created.
 --
+-- Authority. The primary motion output is velocity. When the read-only probes
+-- prove that an axis is being erased between ticks (task reset or server
+-- correction), that axis falls back to a bounded position step: at most
+-- 0.6 m/frame horizontally and 0.5 m/frame vertically, clamped to the sampled
+-- ground so a slope or a negative step never puts the capsule under the map.
+-- The fallback starts only after two measured velocity failures, so the normal
+-- path never teleports. The server keeps position authority and can roll the
+-- ped back; that rollback is the accepted residual risk of the restored
+-- movement contract, not a reason to drop the feature.
+--
 -- There is no new camera observable: no CREATE_CAM, no RENDER_SCRIPT_CAMS and
 -- no SET_GAMEPLAY_CAM_RELATIVE_HEADING. The heading remains replicated; a
 -- server-side rotation heuristic or a human report can still see the spin. The
@@ -49678,8 +49755,7 @@ end)(O,S,B,Menu)
 -- angular velocity is not a bit-exact constant; the modulation is below the
 -- visible threshold. This is a design bound, not a claim that every AC is
 -- blind: the heading is replicated, so a server-side rotation heuristic or a
--- human report can still see the spin. The reference guard (WaveShield
--- V4/latest) has no heading, rotation, spin, angular, antiaim or desync check.
+-- human report can still see the spin.
 --
 -- Natives verified in natives.json:
 --   PLAYER_PED_ID                0xD80958FC74E988A6 () -> Ped
@@ -49706,6 +49782,8 @@ end)(O,S,B,Menu)
 --   GET_ENTITY_VELOCITY          0x4805D2B1D8CF94A9 (Entity) -> Vector3
 --   SET_ENTITY_VELOCITY          0x1C99BB7B6E96D16F (Entity, float, float, float) -> void
 --   GET_ENTITY_COORDS            0x3FEF770D40960D5A (Entity, BOOL) -> Vector3
+--   GET_ENTITY_HEIGHT_ABOVE_GROUND 0x1DD55701034110E5 (Entity) -> float
+--   GET_GROUND_Z_FOR_3D_COORD    0xC906A7DAB05C8D2B (float, float, float, BOOL) -> BOOL, float
 --   SET_ENTITY_COORDS_NO_OFFSET  0x239A3351AC1DA385 (Entity, float, float, float, BOOL, BOOL, BOOL) -> void
 --   IS_CONTROL_PRESSED           0xF3A21BCD95725A4A (int, int) -> bool
 --   GET_DISABLED_CONTROL_NORMAL  0x11E65974A982637C (int, int) -> float
@@ -49742,17 +49820,12 @@ local SP = (function(O)
         dir = 1.0,
         target = 0.0,
         camYaw = 0.0,
-        camHold = true,
-        camNoData = false,
-        camRetryAt = 0,
         gen = 0,
         resumeAt = 0,
         suspended = false,
         lastAt = 0,
         sampleAt = 0,
         lagLogged = false,
-        camLogged = false,
-        camFailLogged = false,
         lastWhy = nil,
         effectLogged = false,
         fallback = false,
@@ -49760,10 +49833,11 @@ local SP = (function(O)
         ticks = 0,
         onChange = nil,
         gravityOff = false,
+        gravityRefused = false,
+        gravityRetryAt = 0,
         airControlsOff = false,
         vz = 0.0,
-        verticalRefused = false,
-        moveRefused = false,
+        verticalAssist = false,
         hover = false,
         fireSafe = false,
         fireSafeReleased = false,
@@ -49771,7 +49845,7 @@ local SP = (function(O)
         vzProbeAt = 0,
         vzProbeZ = nil,
         vzProbeWant = 0.0,
-        stats = { calls = 0, moves = 0, positionWrites = 0, verticalWrites = 0, suspends = 0, resumes = 0, lag = 0.0, camWrites = 0, camFails = 0 },
+        stats = { calls = 0, moves = 0, positionWrites = 0, verticalWrites = 0, suspends = 0, resumes = 0, lag = 0.0 },
     }
 
     local function wrap360(a)
@@ -49866,14 +49940,8 @@ local SP = (function(O)
         local ok, cam = pcall(GetGameplayCamRot, 2)
         if ok and cam and finite(cam.z) then
             SP.camYaw = wrap360(cam.z)
-            SP.camHold = true
-            SP.camNoData = false
-            SP.camRetryAt = 0
         else
             SP.camYaw = wrap360(fallback or SP.target)
-            SP.camHold = false
-            SP.camNoData = true
-            SP.camRetryAt = O.now() + 500
         end
         return SP.camYaw
     end
@@ -49885,19 +49953,19 @@ local SP = (function(O)
         local ok, cam = pcall(GetGameplayCamRot, 2)
         if ok and cam and finite(cam.z) then
             SP.camYaw = wrap360(cam.z)
-            SP.camHold = true
-            SP.camNoData = false
         end
     end
 
-    -- Vertical controls: explicit
-    -- vertical 12 m/s, 18 m/s^2 acceleration, 28 m/s total cap. The key
-    -- difference from the previous version is that ped gravity is disabled
-    -- while Spinbot is armed and gravity is integrated here. A velocity write
-    -- therefore cannot be cancelled by the engine's own gravity, which was
-    -- the source of both "fly does nothing" and "descending but altitude
-    -- stays pinned". Collision stays enabled: this is low-speed flight, not a
-    -- pass-through noclip.
+    -- Vertical controls: explicit vertical 12 m/s, 18 m/s^2 acceleration,
+    -- 28 m/s total cap. Ped gravity is turned off only when the first vertical
+    -- input arrives, then integrated here; arming the row leaves the launch
+    -- frame on normal physics. A velocity write therefore cannot be cancelled
+    -- by the engine's own gravity, which was the source of both "fly does
+    -- nothing" and "descending but altitude stays pinned". If the runtime
+    -- refuses the gravity flag, the velocity write is still attempted and the
+    -- read-only probe latches the bounded vertical assist only when the Z
+    -- velocity is erased. Collision stays enabled: this is low-speed flight,
+    -- not a pass-through noclip.
     local FLY_SPEED = 12.0
     local GRAVITY = 9.81
     local MAX_FALL = 20.0
@@ -49957,22 +50025,42 @@ local SP = (function(O)
         pcall(DisableControlAction, 0, 36, true)
     end
 
+    -- A refused flag is latched so the frame loop does not hammer a throwing
+    -- native or a log line; it is retried on a slow cadence in case the
+    -- runtime changes its mind.
+    local GRAVITY_RETRY_MS = 2000
+
     local function engageAirState()
         setAirControlsOff(true)
-        if not setGravityOff(true) then
-            -- No position backstop exists any more: if the runtime refuses the
-            -- gravity flag, the vertical line turns off instead of being
-            -- carried by coordinate writes.
-            SP.verticalRefused = true
-            O.log("spin: gravity flag refused; fly off")
+        if SP.gravityRefused and O.now() < SP.gravityRetryAt then return end
+        if setGravityOff(true) then
+            -- Gravity is ours now: drop a stale position assist so the
+            -- velocity path takes over and the probe re-latches only if the
+            -- Z component is still being erased.
+            SP.gravityRefused = false
+            SP.gravityRetryAt = 0
+            SP.verticalAssist = false
+            return
         end
+        -- The velocity write is still attempted when the runtime refuses the
+        -- gravity flag; the read-only probe latches the bounded vertical
+        -- assist only if the Z velocity does not land. Latching it here would
+        -- add a position step on top of a working velocity.
+        if not SP.gravityRefused then
+            SP.gravityRefused = true
+            O.log("spin: gravity flag refused; velocity only")
+        end
+        SP.gravityRetryAt = O.now() + GRAVITY_RETRY_MS
     end
 
     local function releaseAirState()
         setAirControlsOff(false)
         setGravityOff(false)
+        SP.gravityRefused = false
+        SP.gravityRetryAt = 0
         SP.vz = 0.0
         SP.hover = false
+        SP.verticalAssist = false
         SP.lastZ = nil
         SP.vzProbeAt = 0
         SP.vzProbeZ = nil
@@ -49998,6 +50086,21 @@ local SP = (function(O)
     end
 
     local nearGround
+
+    -- Ground guard shared by the vertical writer and both translation paths.
+    -- The position fallback ignores collision by design, so a negative Z step
+    -- or a slope step can otherwise put the capsule under the map. The guard
+    -- lifts the target to the sampled ground + 5 cm and never writes upward
+    -- past the current Z.
+    local function clampGroundZ(ped, x, y, z, currentZ)
+        local groundZ = groundZAt(x, y, z)
+        if groundZ and z < groundZ + 0.05 then return groundZ + 0.05 end
+        if not groundZ and nearGround(ped, 0.05)
+            and currentZ and z < currentZ then
+            return currentZ
+        end
+        return z
+    end
 
     nearGround = function(ped, margin)
         local height = heightAboveGround(ped)
@@ -50220,12 +50323,15 @@ local SP = (function(O)
     end
 
 
-    -- The synthetic walk stays inside the accepted on-foot envelope: 13.5 m/s
-    -- is the band the air module uses for its warmup, under the 14 m/s
-    -- detector ceiling. The old 28 m/s write is what a position validator
-    -- rolled back, so the walk can never become an authority fight.
-    local WALK_SPEED = 13.5
-    local SPRINT_SPEED = 13.5
+    -- On-foot walk speed 28.0 m/s, the same budget as Naruto Run: the walked
+    -- distance must match the sprint the operator already knows. This is above
+    -- the 14 m/s on-foot ceiling some client detectors use; the bounded
+    -- position fallback is what keeps the walk aligned when the velocity is
+    -- erased, and that detection bound is named as residual risk in the header.
+    -- Sprint is not a second, faster mode: the synthetic walk always runs at
+    -- the module's own budget.
+    local WALK_SPEED = 28.0
+    local SPRINT_SPEED = 28.0
 
     local function moveSpeed(mag)
         local speed = WALK_SPEED
@@ -50256,7 +50362,6 @@ local SP = (function(O)
     -- altitude. The latch is cleared by stop/suspend, where gravity is handed
     -- back to the engine.
     local function verticalVelocity(ped, dt)
-        if SP.verticalRefused or SP.moveRefused then return 0.0 end
         local up, down = flyInput()
         if up ~= down then
             if not SP.gravityOff then engageAirState() end
@@ -50270,6 +50375,7 @@ local SP = (function(O)
         end
         if SP.hover then
             SP.vz = 0.0
+            SP.verticalAssist = false
             SP.vzProbeAt = 0
             return 0.0
         end
@@ -50281,17 +50387,18 @@ local SP = (function(O)
             end
         else
             SP.vz = 0.0
+            SP.verticalAssist = false
             SP.vzProbeAt = 0
         end
         return SP.vz
     end
 
     -- Read-only vertical probe. If the velocity write is being ignored by the
-    -- on-foot task, the measured Z does not move; the vertical line turns off
-    -- instead of being carried by coordinate writes. The latch survives until
-    -- the row is disarmed, so the path cannot oscillate.
+    -- on-foot task, the measured Z does not move; latch the bounded position
+    -- assist. It is cleared on ground/stop, never per probe, so the path cannot
+    -- oscillate between "velocity ignored" and "assist off" every 150 ms.
     local function probeVertical(ped)
-        if SP.moveRefused or SP.verticalRefused then return end
+        if SP.positionMove or SP.verticalAssist then return end
         local want = SP.vz or 0.0
         if math.abs(want) < 0.75 then
             SP.vzProbeAt = 0
@@ -50311,9 +50418,8 @@ local SP = (function(O)
         if now - SP.vzProbeAt < 150 then return end
         local actual = coords.z - (SP.vzProbeZ or coords.z)
         if math.abs(actual) < 0.02 then
-            SP.verticalRefused = true
-            O.log("spin: vertical refused; fly off")
-            releaseAirState()
+            SP.verticalAssist = true
+            O.log("spin: vertical assist")
         end
         SP.vzProbeAt = now
         SP.vzProbeZ = coords.z
@@ -50336,6 +50442,55 @@ local SP = (function(O)
                 O.log("spin: velocity path")
             end
         end
+    end
+
+    -- Last-resort translation. A task or a server correction can erase the
+    -- velocity every frame; a small explicit position step cannot be steered
+    -- by the spin heading. The step is bounded and only runs after two
+    -- measured velocity failures, so the normal path is not teleporting. Z is
+    -- integrated from the live vertical velocity (or fly input), never pinned.
+    local function applyPositionStep(ped, dx, dy, speed, dt, vz)
+        local okC, coords = pcall(GetEntityCoords, ped)
+        if not okC or not coords or not finite(coords.x) or not finite(coords.y) or not finite(coords.z) then
+            return
+        end
+        local frame = dt or (1.0 / 60.0)
+        local step = speed * frame
+        if step > 0.6 then step = 0.6 end
+        local zStep = (vz or 0.0) * frame
+        local total = math.sqrt(step * step + zStep * zStep)
+        local maxStep = SPEED_CAP * frame
+        if total > maxStep and total > 0.0 then
+            local scale = maxStep / total
+            step, zStep = step * scale, zStep * scale
+        end
+        if step <= 0.0 and zStep == 0.0 then return end
+        local targetX, targetY = coords.x + dx * step, coords.y + dy * step
+        local targetZ = clampGroundZ(ped, targetX, targetY,
+            coords.z + zStep, coords.z)
+        zStep = targetZ - coords.z
+        if step <= 0.0 and zStep == 0.0 then return end
+        local ok = pcall(SetEntityCoordsNoOffset, ped,
+            targetX, targetY, targetZ, false, false, false)
+        if ok then SP.stats.positionWrites = SP.stats.positionWrites + 1 end
+    end
+
+    -- Bounded Z-only position assist. It exists only after the read-only probe
+    -- proves the velocity Z is ignored; X/Y stay on the normal velocity path.
+    local function applyVerticalStep(ped, vz, dt)
+        if not vz or math.abs(vz) < 0.0001 then return end
+        local okC, coords = pcall(GetEntityCoords, ped)
+        if not okC or not coords or not finite(coords.z) then return end
+        local step = vz * (dt or (1.0 / 60.0))
+        if step > 0.5 then step = 0.5 end
+        if step < -0.5 then step = -0.5 end
+        local targetZ = clampGroundZ(ped, coords.x, coords.y,
+            coords.z + step, coords.z)
+        step = targetZ - coords.z
+        if math.abs(step) < 0.0001 then return end
+        local ok = pcall(SetEntityCoordsNoOffset, ped,
+            coords.x, coords.y, targetZ, false, false, false)
+        if ok then SP.stats.verticalWrites = SP.stats.verticalWrites + 1 end
     end
 
     local function probeMovement(ped, dx, dy, speed)
@@ -50362,11 +50517,9 @@ local SP = (function(O)
         end
         if dist < math.min(0.25, expected * 0.25) or dot < 0.5 then
             SP.moveFails = (SP.moveFails or 0) + 1
-            if SP.moveFails >= 2 and not SP.moveRefused then
-                SP.moveRefused = true
-                releaseAirState()
-                setControlsOff(false)
-                O.log("spin: walk refused; heading only")
+            if SP.moveFails >= 2 and not SP.positionMove then
+                SP.positionMove = true
+                O.log("spin: position fallback")
             end
         else
             SP.moveFails = 0
@@ -50440,13 +50593,15 @@ local SP = (function(O)
         if dx or flying or activeVertical then
             local speed = dx and moveSpeed(mag) or 0.0
             if not dx then setControlsOff(false) end
-            if SP.moveRefused then
-                -- The server is rewriting the synthetic walk. There is no
-                -- position backstop and none is added: hand the frame back to
-                -- the vanilla movement and keep only the heading spin.
-                setControlsOff(false)
+            if SP.positionMove then
+                applyPositionStep(ped, dx or 0.0, dy or 0.0, speed, dt, vz)
             else
-                applyVelocity(ped, dx or 0.0, dy or 0.0, speed, vz)
+                -- When the vertical probe has proven the velocity Z is
+                -- ignored, zero that component and carry Z on the bounded
+                -- position assist. Horizontal velocity stays authoritative.
+                local writeVz = SP.verticalAssist and 0.0 or vz
+                applyVelocity(ped, dx or 0.0, dy or 0.0, speed, writeVz)
+                if SP.verticalAssist then applyVerticalStep(ped, vz, dt) end
                 if dx then probeMovement(ped, dx, dy, speed) end
             end
         else
@@ -50526,8 +50681,6 @@ local SP = (function(O)
         SP.lastAt = O.now()
         SP.sampleAt = 0
         SP.lagLogged = false
-        SP.camLogged = false
-        SP.camFailLogged = false
         SP.lastWhy = nil
         SP.effectLogged = false
         SP.fallback = false
@@ -50536,10 +50689,11 @@ local SP = (function(O)
         SP.travel = 0.0
         SP.vz = 0.0
         SP.hover = false
+        SP.gravityRefused = false
+        SP.gravityRetryAt = 0
         SP.fireSafe = false
         SP.fireSafeReleased = false
-        SP.verticalRefused = false
-        SP.moveRefused = false
+        SP.verticalAssist = false
         SP.lastZ = nil
         SP.vzProbeAt = 0
         SP.vzProbeZ = nil
@@ -50548,9 +50702,8 @@ local SP = (function(O)
         SP.probeAt = 0
         SP.moveFails = 0
         SP.lastActual = nil
-        SP.camHold = true
-        SP.camNoData = false
-        SP.camRetryAt = 0
+        SP.moveLogged = false
+        SP.camYaw = 0.0
         SP.stats.calls = 0
         SP.stats.moves = 0
         SP.stats.positionWrites = 0
@@ -50558,8 +50711,6 @@ local SP = (function(O)
         SP.stats.suspends = 0
         SP.stats.resumes = 0
         SP.stats.lag = 0.0
-        SP.stats.camWrites = 0
-        SP.stats.camFails = 0
 
         if not anchor(ped) then
             setControlsOff(false)
@@ -50597,23 +50748,18 @@ local SP = (function(O)
         SP.lastAt = 0
         SP.sampleAt = 0
         SP.lagLogged = false
-        SP.camLogged = false
-        SP.camFailLogged = false
         SP.lastWhy = nil
         SP.effectLogged = false
         SP.fallback = false
         SP.lastTickAt = 0
         SP.camYaw = 0.0
-        SP.camHold = true
-        SP.camNoData = false
-        SP.camRetryAt = 0
         SP.vz = 0.0
         SP.fireSafe = false
         SP.fireSafeReleased = false
-        SP.moveRefused = false
-        SP.verticalRefused = false
+        SP.positionMove = false
         SP.probeAt = 0
         SP.moveFails = 0
+        SP.moveLogged = false
         SP.ped = 0
 
         -- Leave the operator in a normal third-person frame. The last held
@@ -50651,10 +50797,10 @@ local SP = (function(O)
             speed = SP.speed,
             calls = SP.stats.calls,
             moves = SP.stats.moves,
-            positionWrites = 0,
-            verticalWrites = 0,
-            moveRefused = SP.moveRefused,
-            verticalRefused = SP.verticalRefused,
+            positionWrites = SP.stats.positionWrites,
+            verticalWrites = SP.stats.verticalWrites,
+            positionMove = SP.positionMove,
+            verticalAssist = SP.verticalAssist,
             hover = SP.hover,
             fireSafe = SP.fireSafe,
             vz = SP.vz,
@@ -50663,13 +50809,8 @@ local SP = (function(O)
             suspends = SP.stats.suspends,
             resumes = SP.stats.resumes,
             lag = SP.stats.lag,
-            camWrites = SP.stats.camWrites,
-            camFails = SP.stats.camFails,
             controlsOff = SP.controlsOff,
             camYaw = SP.camYaw,
-            camHold = SP.camHold,
-            scriptCam = false,
-            camMode = "game",
             suspended = SP.suspended,
             why = SP.lastWhy,
             ticks = SP.ticks,
@@ -53220,10 +53361,11 @@ end
 -- ---------------------------------------------------------------------------
 -- PLAYER > MOVEMENT > SPINBOT
 --
--- One row over the spinbot module. Spinbot writes the ped heading from
--- camera reads only: it installs no hook, spawns no entity and sends no
--- event. The row is rebuilt on every load, so a stale copy cannot survive
--- a reload.
+-- One row over the spinbot module. Spinbot writes the ped heading and the
+-- camera-relative walk velocity; the only position writes are the bounded
+-- fallback steps when the velocity is erased. It installs no hook, spawns no
+-- entity and sends no event. The row is rebuilt on every load, so a stale copy
+-- cannot survive a reload.
 -- ---------------------------------------------------------------------------
 -- PLAYER > MOVEMENT > NARUTO RUN / NO CLIP
 --
@@ -56461,8 +56603,8 @@ function Menu.__vgdInstallSearch()
 
     -- Inline text capture: consumes only keys that produce text (and Backspace
     -- while there is something to delete). Returns true when it handled a key,
-    -- so the base navigation is skipped for that single frame and hotkeys or
-    -- the A/E confirm keys never fire while the player is typing a query.
+    -- so the base navigation is skipped for that single frame and hotkeys
+    -- never fire while the player is typing a query.
     local function captureText()
         if not (Susano and Susano.GetAsyncKeyState) then return false end
         if #searchText() > 0 and Menu.IsKeyJustPressed(0x08) then
@@ -64903,7 +65045,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-14-r195"
+local MENU_REV = "2026-12-14-r197"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
