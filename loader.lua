@@ -156,7 +156,7 @@ end
 LibraryCode = string.gsub(
     LibraryCode,
     'Menu%.DrawText%(textX, textY, item%.name, 19, Menu%.Colors%.TextWhite%.r / 255%.0, Menu%.Colors%.TextWhite%.g / 255%.0, Menu%.Colors%.TextWhite%.b / 255%.0, 1%.0%)',
-    'Menu.DrawText(textX, textY, item.name, 24, (item.nameColor and item.nameColor.r) or Menu.Colors.TextWhite.r / 255.0, (item.nameColor and item.nameColor.g) or Menu.Colors.TextWhite.g / 255.0, (item.nameColor and item.nameColor.b) or Menu.Colors.TextWhite.b / 255.0, 1.0); if (item.risk or item.dynasty or item.seed) and Susano and Susano.GetTextWidth then local _sc = 24 * (Menu.Scale or 1.0); local _ox = Susano.GetTextWidth(item.name, _sc); if item.risk then local _ri = Menu.__vgdRiskTagIcon; local _drawn = false; if _ri and Susano.DrawImage then local _rs = Menu.Scale or 1.0; local _ris = math.floor(16 * _rs + 0.5); _drawn = pcall(Susano.DrawImage, _ri, math.floor(textX + _ox + 8 * _rs + 0.5), math.floor(textY + 2 * _rs + 0.5), _ris, _ris, 1.0, 0.15, 0.15, 1.0, 0); if _drawn then _ox = _ox + 30 * _rs end end; if not _drawn then Menu.DrawText(textX + _ox, textY, "  [RISK]", 24, 1.0, 0.15, 0.15, 1.0); _ox = _ox + Susano.GetTextWidth("  [RISK]", _sc) end end; if item.dynasty then Menu.DrawText(textX + _ox, textY, "  [DYNASTY]", 24, 0.6, 0.2, 1.0, 1.0); _ox = _ox + Susano.GetTextWidth("  [DYNASTY]", _sc) end; if item.seed then Menu.DrawText(textX + _ox, textY, "  [SEED]", 24, 0.35, 0.75, 0.42, 1.0) end end'
+    'Menu.DrawText(textX, textY, item.name, 19, (item.nameColor and item.nameColor.r) or Menu.Colors.TextWhite.r / 255.0, (item.nameColor and item.nameColor.g) or Menu.Colors.TextWhite.g / 255.0, (item.nameColor and item.nameColor.b) or Menu.Colors.TextWhite.b / 255.0, 1.0); if (item.risk or item.dynasty or item.seed) and Susano and Susano.GetTextWidth then local _sc = 19 * (Menu.Scale or 1.0); local _ox = Susano.GetTextWidth(item.name, _sc); if item.risk then local _ri = Menu.__vgdRiskTagIcon; local _drawn = false; if _ri and Susano.DrawImage then local _rs = Menu.Scale or 1.0; local _ris = math.floor(16 * _rs + 0.5); _drawn = pcall(Susano.DrawImage, _ri, math.floor(textX + _ox + 8 * _rs + 0.5), math.floor(textY + 2 * _rs + 0.5), _ris, _ris, 1.0, 0.15, 0.15, 1.0, 0); if _drawn then _ox = _ox + 30 * _rs end end; if not _drawn then Menu.DrawText(textX + _ox, textY, "  [RISK]", 19, 1.0, 0.15, 0.15, 1.0); _ox = _ox + Susano.GetTextWidth("  [RISK]", _sc) end end; if item.dynasty then Menu.DrawText(textX + _ox, textY, "  [DYNASTY]", 19, 0.6, 0.2, 1.0, 1.0); _ox = _ox + Susano.GetTextWidth("  [DYNASTY]", _sc) end; if item.seed then Menu.DrawText(textX + _ox, textY, "  [SEED]", 19, 0.35, 0.75, 0.42, 1.0) end end'
 )
 
 -- ============================================
@@ -214,7 +214,7 @@ LibraryCode = replacePlain(
     LibraryCode,
     "            Menu.DrawText(textX, textY, category.name, 19, Menu.Colors.TextWhite.r / 255.0, Menu.Colors.TextWhite.g / 255.0, Menu.Colors.TextWhite.b / 255.0, 1.0)",
     [[            local _catLabel = (Menu.CategoryLabels and Menu.CategoryLabels[category.name]) or category.name
-            Menu.DrawText(textX, textY, _catLabel, 24, Menu.Colors.TextWhite.r / 255.0, Menu.Colors.TextWhite.g / 255.0, Menu.Colors.TextWhite.b / 255.0, 1.0)]]
+            Menu.DrawText(textX, textY, _catLabel, 19, Menu.Colors.TextWhite.r / 255.0, Menu.Colors.TextWhite.g / 255.0, Menu.Colors.TextWhite.b / 255.0, 1.0)]]
 )
 
 -- ============================================
@@ -224,10 +224,10 @@ LibraryCode = replacePlain(
 -- missing anchor:
 --   * the held-key repeat and the selection slide are faster, so a flick
 --     crosses a long list instead of a crawl;
---   * the option rows are a quarter taller (42 -> 52) with the label drawn
---     at 24 instead of 19 and the selector values 21 / 20 instead of 17 / 16;
 --   * A and E no longer switch tabs: they were the library's tab keys, now
 --     retired. Page Up / Page Down own the same branches.
+-- Row geometry stays stock: the size pass belongs to the freecam carousel,
+-- not to the menu rows.
 do
     LibraryCode = replacePlain(
         LibraryCode,
@@ -253,26 +253,6 @@ do
         LibraryCode,
         "elseif (ePressed == true) or (eDown == true and not eWasDown) then",
         "elseif (Menu.IsKeyJustPressed(0x22) == true) then"
-    )
-    LibraryCode = replacePlain(
-        LibraryCode,
-        "itemHeight = 42,",
-        "itemHeight = 52,"
-    )
-    LibraryCode = replaceAllPlain(
-        LibraryCode,
-        "local textY = itemY + itemHeight / 2 - 8",
-        "local textY = itemY + itemHeight / 2 - 11"
-    )
-    LibraryCode = replacePlain(
-        LibraryCode,
-        "local selectorSize = 17",
-        "local selectorSize = 21"
-    )
-    LibraryCode = replacePlain(
-        LibraryCode,
-        "local selectorSize = 16",
-        "local selectorSize = 20"
     )
 end
 
@@ -41500,9 +41480,9 @@ C.ACTION_RANGE  = 300.0
 -- The ease is fast on purpose: at 60 Hz one wheel step covers 40 % of the
 -- row in the first frame and is within 1 % of the target inside 150 ms, so
 -- a spin reads as consecutive hits instead of a queue.
-C.CAR_LINE      = 38.0
-C.CAR_SIZE_MAX  = 22.0
-C.CAR_SIZE_MIN  = 14.5
+C.CAR_LINE      = 47.5
+C.CAR_SIZE_MAX  = 27.5
+C.CAR_SIZE_MIN  = 18.125
 C.CAR_EASE      = 32.0
 C.CAR_SNAP      = 1.75
 C.CAR_VISIBLE   = 2.6
@@ -65045,7 +65025,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-14-r197"
+local MENU_REV = "2026-12-14-r198"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
