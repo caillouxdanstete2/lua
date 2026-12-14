@@ -13055,11 +13055,9 @@ local lastScrollTime = 0
 local lastScrollValue = 0.0
 
 local VK_W = 0x57
-local VK_A = 0x41
 local VK_S = 0x53
 local VK_D = 0x44
 local VK_Q = 0x51
-local VK_E = 0x45
 local VK_Z = 0x5A
 local VK_SHIFT = 0x10
 local VK_SPACE = 0x20
@@ -19370,12 +19368,16 @@ Menu.LaunchSkyOffsetX       = 0.0
 Menu.LaunchSkyOffsetY       = 3.0
 Menu.LaunchSkyOffsetZ       = -2.4
 Menu.LaunchSkyModel         = "maverick"
-Menu.LaunchGroundRange      = 30.0
-Menu.LaunchGroundMaxSpeed   = 5.0
+Menu.LaunchGroundRange      = 60.0
+Menu.LaunchGroundMaxSpeed   = 8.0
 Menu.LaunchGroundOffsetX    = 0.0
 Menu.LaunchGroundOffsetY    = 6.0
 Menu.LaunchGroundOffsetZ    = 8.0
 Menu.LaunchGroundHoldMs     = 1200
+Menu.LaunchHandOffsetX      = 0.0
+Menu.LaunchHandOffsetY      = 0.0
+Menu.LaunchHandOffsetZ      = 2.2
+Menu.LaunchHandHoldMs       = 900
 Menu.LaunchHoldMs           = 1400
 Menu.LaunchSkyHoldMs        = 1100
 Menu.LaunchNearDistance     = 2.8
@@ -19583,7 +19585,11 @@ function LAUNCH.sendAttach(ped, body, parent, ox, oy, oz)
     LAUNCH.bodyNear(body, ped)
     if not LAUNCH.attach(ped, parent, ox, oy, oz) then return false end
     Wait(tonumber(Menu.LaunchResendMs) or 300)
-    LAUNCH.bodyNear(body, ped)
+    -- The operator ped can itself be the parent (the hand floor). Snapping the
+    -- body against a victim that is already pinned to it would drag the pair
+    -- through the world, so the second snap only exists when the parent is
+    -- something the body is not tied to.
+    if parent ~= body then LAUNCH.bodyNear(body, ped) end
     LAUNCH.attach(ped, parent, ox, oy, oz)
     return true
 end
@@ -19603,8 +19609,9 @@ function LAUNCH.hold(ped, body, parent, ox, oy, oz, holdMs)
         if not LAUNCH.exists(parent) then return end
         if LAUNCH.climbing(parent) then return end
         -- Snap first, pin second: the re-pin must be sent while the body is
-        -- already inside the receiver's radius, never a step behind it.
-        LAUNCH.bodyNear(body, ped)
+        -- already inside the receiver's radius, never a step behind it. When
+        -- the operator is the parent, the body is the anchor and must stay put.
+        if parent ~= body then LAUNCH.bodyNear(body, ped) end
         LAUNCH.attach(ped, parent, ox, oy, oz)
     end
 end
@@ -19623,40 +19630,27 @@ function Menu.NetworkLaunchPed(ped, mode, opts)
     opts = (type(opts) == "table") and opts or nil
     local silent = opts ~= nil and opts.silent == true
 
-    if not LAUNCH.exists(ped) then return false end
+    if not LAUNCH.exists(ped) then return false, "Target invalid" end
     local me = PlayerPedId()
-    if not LAUNCH.exists(me) or ped == me then return false end
-    if IsPedDeadOrDying(ped, true) then return false end
+    if not LAUNCH.exists(me) or ped == me then return false, "Target invalid" end
+    if IsPedDeadOrDying(ped, true) then return false, "Target dead" end
     if IsPedInAnyVehicle(ped, false) then
         Menu.VgdNotify("Target must be on foot")
-        return false
+        return false, "Target in vehicle"
     end
-    if Menu.LaunchBusy then return false end
+    if Menu.LaunchBusy then return false, "Launch busy" end
 
     local stamp = GetGameTimer()
     if stamp - (Menu.LaunchLastAt or 0) < (Menu.LaunchCooldownMs or 1500) then
-        return false
+        return false, "Launch cooling down"
     end
     Menu.LaunchLastAt = stamp
 
     -- Busy covers the model preload as well: a second click during the load
-    -- must not start a parallel session.
+    -- must not start a parallel session. The preload itself runs inside the
+    -- dispatched thread, so the caller (menu tick, freecam tick) never blocks
+    -- on model streaming.
     Menu.LaunchBusy = true
-    local canSky = false
-    if mode ~= "air" then
-        local hash = GetHashKey(Menu.LaunchSkyModel)
-        RequestModel(hash)
-        local pre0 = GetGameTimer()
-        while not HasModelLoaded(hash) and GetGameTimer() - pre0 < 4000 do
-            Wait(10)
-        end
-        canSky = HasModelLoaded(hash) == true
-        if not canSky and mode == "skyhook" then
-            Menu.LaunchBusy = false
-            Menu.VgdNotify("Launch model unavailable")
-            return false
-        end
-    end
 
     local base = GetEntityCoords(me)
     local start = { x = base.x, y = base.y, z = base.z }
@@ -19672,7 +19666,7 @@ function Menu.NetworkLaunchPed(ped, mode, opts)
     end
 
     if type(Menu.MarkTeleportIntent) == "function" then
-        pcall(Menu.MarkTeleportIntent, 8000)
+        pcall(Menu.MarkTeleportIntent, 12000)
     end
     if type(Menu.__vgd_wsSecuredTimer) == "function" then
         pcall(Menu.__vgd_wsSecuredTimer)
@@ -19701,6 +19695,7 @@ function Menu.NetworkLaunchPed(ped, mode, opts)
         sanitizeMs = tonumber(Menu.LaunchSanitizeMs) or 2800
     end
 
+    local frozen = false
     local function finish()
         Menu.LaunchBusy = false
         Menu.__vgdLfTeleporting = false
@@ -19708,6 +19703,7 @@ function Menu.NetworkLaunchPed(ped, mode, opts)
         -- A body that died and respawned mid-run is a different ped at a
         -- different place; only the same body is restored.
         if not LAUNCH.exists(body) or body ~= me then return end
+        if frozen then pcall(FreezeEntityPosition, body, false) end
         pcall(ClearPedTasksImmediately, body)
         if startVeh ~= 0 and DoesEntityExist(startVeh) then
             pcall(SetPedIntoVehicle, body, startVeh, startSeat)
@@ -19734,6 +19730,27 @@ function Menu.NetworkLaunchPed(ped, mode, opts)
             pcall(SetEntityVisible, body, false, false)
             pcall(ClearPedTasksImmediately, body)
 
+            -- Model streaming happens here, on the engine thread, so the menu
+            -- or freecam tick that dispatched this never stalls. A streaming
+            -- failure only costs the skyhook tier; Auto simply never offers it.
+            local canSky = false
+            if mode ~= "air" then
+                local warmed = pcall(function()
+                    local hash = GetHashKey(Menu.LaunchSkyModel)
+                    RequestModel(hash)
+                    local pre0 = GetGameTimer()
+                    while not HasModelLoaded(hash)
+                        and GetGameTimer() - pre0 < 4000 do
+                        Wait(10)
+                    end
+                    canSky = HasModelLoaded(hash) == true
+                end)
+                if not warmed then canSky = false end
+                if not canSky and mode == "skyhook" then
+                    return fail("Launch model unavailable")
+                end
+            end
+
             -- Open the victim's attachment window first, then wait it out.
             LAUNCH.bodyNear(body, ped)
             Wait(sanitizeMs)
@@ -19747,90 +19764,114 @@ function Menu.NetworkLaunchPed(ped, mode, opts)
                 Wait(350)
             end
 
-            local useAir = (mode == "air")
-            local parent = 0
-            if mode ~= "skyhook" then
-                parent = LAUNCH.pickAir(ped)
-                if mode == "auto" then useAir = parent ~= 0 end
+            -- One full attempt: double send, ride, release. True only when the
+            -- victim came out of the hold still tied to a live parent, so a
+            -- parent the server deleted mid-ride is a failed tier, not a
+            -- phantom success.
+            local function attempt(parent, ox, oy, oz, holdMs)
+                if not LAUNCH.exists(parent) then return false, "No anchor" end
+                if not LAUNCH.sendAttach(ped, body, parent, ox, oy, oz) then
+                    return false, "Attach refused"
+                end
+                if not LAUNCH.exists(ped) or not LAUNCH.exists(parent) then
+                    return false, "Anchor lost"
+                end
+                LAUNCH.hold(ped, body, parent, ox, oy, oz, holdMs)
+                local held = LAUNCH.exists(ped) and LAUNCH.exists(parent)
+                if LAUNCH.exists(ped) then pcall(DetachEntity, ped, true, true) end
+                return held, held and nil or "Anchor lost"
             end
 
             -- Tier 1: an existing airborne vehicle. No spawn, no config.
-            if useAir then
-                if not LAUNCH.exists(parent) then
-                    return fail("No airborne vehicle in range")
-                end
-                if not LAUNCH.sendAttach(ped, body, parent,
-                        Menu.LaunchAirOffsetX, Menu.LaunchAirOffsetY,
-                        Menu.LaunchAirOffsetZ) then
-                    return fail("Attach refused")
-                end
-                LAUNCH.hold(ped, body, parent,
+            local function airTier()
+                local parent = LAUNCH.pickAir(ped)
+                if parent == 0 then return false, "No airborne vehicle in range" end
+                return attempt(parent,
                     Menu.LaunchAirOffsetX, Menu.LaunchAirOffsetY,
                     Menu.LaunchAirOffsetZ, tonumber(Menu.LaunchHoldMs) or 1400)
-                if LAUNCH.exists(ped) then
-                    pcall(DetachEntity, ped, true, true)
-                end
-                return ride("sent")
             end
 
-            -- Tier 2: one spawned anchor. In Auto a refusal is not an error:
-            -- the universal ground floor below still gets a launch.
-            local skyReason = nil
-            if canSky then
+            -- Tier 2: one spawned anchor. The cooldown stamps only when the
+            -- spawn actually rode, so a refused spawn never burns the retry.
+            local function skyTier()
+                if not canSky then return false, "Launch model unavailable" end
                 if GetGameTimer() - (Menu.LaunchAnchorLastAt or 0)
                     < (Menu.LaunchAnchorCooldownMs or 10000) then
-                    skyReason = "Launch cooling down"
-                else
-                    local okC, pc = pcall(GetEntityCoords, ped)
-                    if not okC or not pc then return fail("Target lost") end
-                    Menu.LaunchAnchorLastAt = GetGameTimer()
-                    parent = LAUNCH.spawnAnchor(pc.x, pc.y,
-                        pc.z + (tonumber(Menu.LaunchSkyLift) or 65.0))
-                    if parent == 0 then
-                        skyReason = "Server refused the anchor"
-                    elseif not LAUNCH.sendAttach(ped, body, parent,
-                            Menu.LaunchSkyOffsetX, Menu.LaunchSkyOffsetY,
-                            Menu.LaunchSkyOffsetZ) then
-                        LAUNCH.dropAnchor(parent)
-                        parent = 0
-                        skyReason = "Attach refused"
-                    else
-                        LAUNCH.hold(ped, body, parent,
-                            Menu.LaunchSkyOffsetX, Menu.LaunchSkyOffsetY,
-                            Menu.LaunchSkyOffsetZ,
-                            tonumber(Menu.LaunchSkyHoldMs) or 1100)
-                        if LAUNCH.exists(ped) then
-                            pcall(DetachEntity, ped, true, true)
-                        end
-                        LAUNCH.dropAnchor(parent)
-                        return ride("sent")
-                    end
+                    return false, "Launch cooling down"
                 end
-            else
-                skyReason = "Launch model unavailable"
-            end
-            if mode == "skyhook" then
-                return fail(skyReason or "No launch anchor available")
+                local okC, pc = pcall(GetEntityCoords, ped)
+                if not okC or not pc then return false, "Target lost" end
+                local parent = LAUNCH.spawnAnchor(pc.x, pc.y,
+                    pc.z + (tonumber(Menu.LaunchSkyLift) or 65.0))
+                if parent == 0 then return false, "Server refused the anchor" end
+                local held, why = attempt(parent,
+                    Menu.LaunchSkyOffsetX, Menu.LaunchSkyOffsetY,
+                    Menu.LaunchSkyOffsetZ, tonumber(Menu.LaunchSkyHoldMs) or 1100)
+                LAUNCH.dropAnchor(parent)
+                if held then Menu.LaunchAnchorLastAt = GetGameTimer() end
+                return held, why
             end
 
-            -- Tier 3: the universal floor. A parked car exists on every
-            -- populated server and nothing is created, so this is the tier
-            -- that makes the no-profile default land everywhere.
-            if not LAUNCH.exists(ped) then return fail("Target lost") end
-            parent = LAUNCH.pickGround(ped)
-            if parent == 0 then return fail("No launch anchor available") end
-            if not LAUNCH.sendAttach(ped, body, parent,
+            -- Tier 3: a parked car around the victim. Nothing is created, so
+            -- this lands on any populated server with a profile unset.
+            local function groundTier()
+                local parent = LAUNCH.pickGround(ped)
+                if parent == 0 then return false, "No launch anchor available" end
+                return attempt(parent,
                     Menu.LaunchGroundOffsetX, Menu.LaunchGroundOffsetY,
-                    Menu.LaunchGroundOffsetZ) then
-                return fail("Attach refused")
+                    Menu.LaunchGroundOffsetZ,
+                    tonumber(Menu.LaunchGroundHoldMs) or 1200)
             end
-            LAUNCH.hold(ped, body, parent,
-                Menu.LaunchGroundOffsetX, Menu.LaunchGroundOffsetY,
-                Menu.LaunchGroundOffsetZ, tonumber(Menu.LaunchGroundHoldMs) or 1200)
-            if LAUNCH.exists(ped) then
-                pcall(DetachEntity, ped, true, true)
+
+            -- Tier 4, the zero-dependency floor: the operator body is already
+            -- inside the receiver window next to the victim. Attaching the
+            -- victim to it creates no entity, no event and no server write,
+            -- and the 2.2 m lift stays under Cyber Main3's 3 m trigger.
+            local function handTier()
+                if not LAUNCH.exists(body) or body ~= me then
+                    return false, "Body lost"
+                end
+                if not LAUNCH.exists(ped) then return false, "Target lost" end
+                pcall(FreezeEntityPosition, body, true)
+                frozen = true
+                local held, why = attempt(body,
+                    Menu.LaunchHandOffsetX, Menu.LaunchHandOffsetY,
+                    Menu.LaunchHandOffsetZ,
+                    tonumber(Menu.LaunchHandHoldMs) or 900)
+                if LAUNCH.exists(body) then
+                    pcall(FreezeEntityPosition, body, false)
+                end
+                frozen = false
+                return held, why
             end
-            ride("sent")
+
+            if mode == "air" then
+                local held, why = airTier()
+                if held then return ride("sent") end
+                return fail(why or "No airborne vehicle in range")
+            end
+            if mode == "skyhook" then
+                local held, why = skyTier()
+                if held then return ride("sent") end
+                return fail(why or "No launch anchor available")
+            end
+
+            -- Auto: every refusal falls through to the next tier, and Auto
+            -- only reports failure once the hand floor itself has refused.
+            local r1, r2, r3, r4
+            local held
+            held, r1 = airTier()
+            if held then return ride("sent") end
+            if not LAUNCH.exists(ped) then return fail("Target lost") end
+            held, r2 = skyTier()
+            if held then return ride("sent") end
+            if not LAUNCH.exists(ped) then return fail("Target lost") end
+            held, r3 = groundTier()
+            if held then return ride("sent") end
+            if not LAUNCH.exists(ped) then return fail("Target lost") end
+            held, r4 = handTier()
+            if held then return ride("sent") end
+            fail(r4 or r3 or r2 or r1 or "No launch anchor available")
         end)
         if not ok then
             print(("[Launch] %s"):format(tostring(err)))
@@ -41327,7 +41368,6 @@ C.VK_S       = 0x53
 C.VK_A       = 0x41
 C.VK_Q       = 0x51
 C.VK_D       = 0x44
-C.VK_E       = 0x45
 C.VK_SPACE   = 0x20
 C.VK_CONTROL = 0x11
 C.VK_SHIFT   = 0x10
@@ -41389,12 +41429,13 @@ C.ACTION_RANGE  = 300.0
 -- Carousel: a plain white column over the world. One dark shadow pass under
 -- every glyph carries contrast over sand, snow and bloom; the only colour is
 -- the value segment (<Manual>, <Ocean>). No box, no scrim, no underline.
+-- Sized to read at a glance: 22 px selected, 38 px pitch at 1080p.
 -- The ease is fast on purpose: at 60 Hz one wheel step covers 40 % of the
 -- row in the first frame and is within 1 % of the target inside 150 ms, so
 -- a spin reads as consecutive hits instead of a queue.
-C.CAR_LINE      = 30.0
-C.CAR_SIZE_MAX  = 17.5
-C.CAR_SIZE_MIN  = 12.5
+C.CAR_LINE      = 38.0
+C.CAR_SIZE_MAX  = 22.0
+C.CAR_SIZE_MIN  = 14.5
 C.CAR_EASE      = 32.0
 C.CAR_SNAP      = 1.75
 C.CAR_VISIBLE   = 2.6
@@ -41561,6 +41602,8 @@ FA.blockControls = true
 FA.actionsDisabled = false
 FA.tow = 0
 FA.towReq = 0
+FA.towCtrlAt = 0
+FA.towRetake = 0
 FA.seatVeh = 0
 FA.dance = nil
     FA.holdSuppressUntil = 0
@@ -44316,6 +44359,8 @@ H.startTow = function(veh)
         -- is a mount. The car keeps the ownership the seat granted.
         FA.towReq = 0
         FA.tow = veh
+        FA.towCtrlAt = GetGameTimer() + 4000
+        FA.towRetake = 0
         if FA.seatVeh == veh then H.endDance() end
         H.toast("Tow linked")
     end)
@@ -44336,12 +44381,34 @@ H.tickTow = function(now)
         false, false, false)
     pcall(SetEntityVelocity, veh, 0.0, 0.0, 0.0)
     pcall(SetEntityHeading, veh, FA.yaw)
+    -- The follow rides on the ownership the handoff seat granted. A migration
+    -- on a busy server can take that ownership away, and every write above
+    -- then stays local while the car sits still on other screens. When control
+    -- is gone, one bounded seat handoff takes it back: same mechanic as the
+    -- link itself, no key involved, the link state never flips.
+    if now < (FA.towCtrlAt or 0) or FA.dance ~= nil then return end
+    FA.towCtrlAt = now + 4000
+    local okC, has = pcall(NetworkHasControlOfEntity, veh)
+    if not okC or has ~= false then
+        FA.towRetake = 0
+        return
+    end
+    if (FA.towRetake or 0) >= 3 then return end
+    FA.towRetake = (FA.towRetake or 0) + 1
+    H.job(function(gen)
+        if not H.alive(gen) or FA.tow ~= veh then return end
+        local seated = H.beginVehicleLockDance(veh, gen)
+        if FA.seatVeh == veh then H.endDance() end
+        if seated then H.emit("tow: control retaken") end
+    end)
 end
 
 H.clearTow = function()
     local veh = FA.tow
     FA.tow = 0
     FA.towReq = 0
+    FA.towCtrlAt = 0
+    FA.towRetake = 0
     -- clearTow can land while the handoff dance is still in flight; close it
     -- if and only if it is the towed car's seat, never another action's.
     if veh ~= 0 and FA.seatVeh == veh then H.endDance() end
@@ -44639,11 +44706,11 @@ D.run.launch_player = function()
     FA.holdSuppressUntil = launchAt + 12000
     FA.recallAt = launchAt + 6000
 
-    local ok, started = pcall(launcher, ped, "auto", { silent = true })
+    local ok, started, reason = pcall(launcher, ped, "auto", { silent = true })
     if ok and started ~= false then
         H.toast("Launch sent")
     else
-        H.toast("Launch failed")
+        H.toast("Launch failed: " .. tostring((ok and reason) or "error"))
     end
 end
 
@@ -62247,7 +62314,9 @@ local function installLumiaFeatures()
         if type(mode) ~= "string" then
             mode = (type(Menu) == "table" and Menu.LaunchMode) or "auto"
         end
-        return engine(ped, mode, opts) ~= false
+        local started, reason = engine(ped, mode, opts)
+        if started == false then return false, reason end
+        return true
     end
 
     function LF.GlitchTarget()
@@ -64834,7 +64903,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-14-r193"
+local MENU_REV = "2026-12-14-r195"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
