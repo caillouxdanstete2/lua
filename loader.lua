@@ -261,6 +261,36 @@ do
 end
 
 -- ============================================
+-- PATCH: freecam tab mute (installed on the key source, anchor-proof)
+-- ============================================
+-- The library switches the menu tab straight from the raw A/E key state, in
+-- both of its input loops. A text patch on those branches misses whenever the
+-- fetched body changes shape, so the mute is installed on the key source
+-- instead: while the free camera publishes Menu.FreecamTabBlockUntil,
+-- Susano.GetAsyncKeyState(0x41 / 0x45) answers false for every reader. The
+-- free camera reads its own keys through the raw reference stored on the
+-- Susano table below, so A still strafes the camera and E still belongs to
+-- it, while the menu behind the camera can never change tab. Outside the
+-- stamp the wrapper forwards everything unchanged; there is nothing to
+-- restore and a stale stamp can only mute for its own 120 ms.
+do
+    local susano = (type(Susano) == "table") and Susano or nil
+    if susano and type(susano.GetAsyncKeyState) == "function"
+        and type(susano.__vgd_rawKeyState) ~= "function" then
+        local rawKeyState = susano.GetAsyncKeyState
+        susano.__vgd_rawKeyState = rawKeyState
+        susano.GetAsyncKeyState = function(code, ...)
+            if (code == 0x41 or code == 0x45)
+                and type(Menu) == "table"
+                and tonumber(Menu.FreecamTabBlockUntil or 0) >= (GetGameTimer() or 0) then
+                return false
+            end
+            return rawKeyState(code, ...)
+        end
+    end
+end
+
+-- ============================================
 -- PATCH: Footer text + centered logo image
 -- Footer text + logo are now embedded directly in library.lua
 
@@ -19375,6 +19405,20 @@ end
 -- air is hit under the current feet; when the world runs out of borrowable
 -- cars the stack stops there.
 --
+-- Sandbox note: the executor exposes a different subset of natives depending
+-- on build and release. Every read in the borrow filter goes through
+-- LAUNCH.probe, so a native this build does not expose only disables its own
+-- test instead of aborting the burst, and the thread is created through
+-- LAUNCH.spawn (global CreateThread, then Citizen.CreateThread) instead of
+-- assuming one alias exists. Menu.LaunchBorrowRadius defaults to 1000 m so a
+-- streamed world always has candidates.
+--
+-- Failure reporting: the row stays silent on success, like the old stack.
+-- Only a run that sent zero blasts speaks, with the reason it stopped
+-- ("Launch failed: ..."); the freecam adapter passes opts.silent and keeps its
+-- own toast. An immediate refusal (no thread primitive, invalid target)
+-- returns false plus the reason, and ActionLaunch raises that reason once.
+--
 -- The victim takes real explosion damage, and so does anyone inside the blast
 -- radius - the old noDamage flag only existed because a local blast could
 -- carry it, and a network blast cannot. The operator is not exempt: stand
@@ -19388,7 +19432,7 @@ end
 Menu.LaunchCooldownMs      = 900
 Menu.LaunchLastAt          = 0
 Menu.LaunchSelfSpeed       = 58.0
-Menu.LaunchBorrowRadius    = 120.0
+Menu.LaunchBorrowRadius    = 1000.0
 Menu.LaunchBlastDepthZ     = 3.0
 Menu.LaunchPlaceSettleMs   = 300
 Menu.LaunchBlasts          = 14
@@ -19422,6 +19466,19 @@ function LAUNCH.exists(ent)
     return ok and (value == true or value == 1)
 end
 
+-- Thread creation, in preference order. The external executor does not always
+-- ship both aliases; a burst that cannot get a thread can never run, so this
+-- is the one place that has to fail loudly instead of silently.
+function LAUNCH.spawn(fn)
+    if type(CreateThread) == "function" then
+        return (pcall(CreateThread, fn))
+    end
+    if type(Citizen) == "table" and type(Citizen.CreateThread) == "function" then
+        return (pcall(Citizen.CreateThread, fn))
+    end
+    return false
+end
+
 function LAUNCH.self()
     local ped = PlayerPedId()
     if not ped or ped == 0 or not LAUNCH.exists(ped) then return end
@@ -19449,10 +19506,21 @@ function LAUNCH.blastOnce(ped, exType)
         c.x, c.y, c.z + 0.2, exType, 5.0, false, true, 0.0, true))
 end
 
--- Borrowable candidates around the victim, nearest first. The filter is the
--- sink module's: a live, unoccupied, non-mission world vehicle from the
--- normal population, not a plane, heli, boat or train, not the operator's
--- ride and not the operator's last vehicle. Nothing is created.
+-- Sandbox-safe read. A native this executor does not expose answers nil, and
+-- the filter that reads it simply does not exclude anything: one missing
+-- native must never kill the whole burst the way a bare call would.
+function LAUNCH.probe(fn, ...)
+    if type(fn) ~= "function" then return nil end
+    local ok, value = pcall(fn, ...)
+    if ok then return value end
+    return nil
+end
+
+-- Borrowable candidates, nearest first. The filter is the sink module's: a
+-- live, unoccupied, non-mission world vehicle from the normal population, not
+-- a plane, heli, boat or train, not the operator's ride and not the operator's
+-- last vehicle. Every test is probe-guarded, so a partially exposed sandbox
+-- degrades instead of producing no burst at all. Nothing is created.
 function LAUNCH.candidates(me, center)
     local okPool, pool = pcall(GetGamePool, "CVehicle")
     if not okPool or type(pool) ~= "table" then return {} end
@@ -19463,53 +19531,54 @@ function LAUNCH.candidates(me, center)
     local okLast, last = pcall(GetPlayersLastVehicle)
     if okLast and type(last) == "number" and last ~= 0 then exclude[last] = true end
 
-    local radius = tonumber(Menu.LaunchBorrowRadius) or 120.0
+    local radius = tonumber(Menu.LaunchBorrowRadius) or 1000.0
     local list = {}
     local seen = {}
     for i = 1, math.min(#pool, 4096) do
         local veh = pool[i]
         if type(veh) == "number" and veh ~= 0 and not seen[veh] then
             seen[veh] = true
-            local usable = not exclude[veh] and LAUNCH.exists(veh)
-            if usable and GetEntityType(veh) ~= 2 then usable = false end
-            if usable then
-                local health = GetEntityHealth(veh)
-                if type(health) ~= "number" or health <= 0 then usable = false end
-            end
-            if usable and LAUNCH.truthy(IsEntityAMissionEntity(veh)) then
-                usable = false
-            end
-            if usable then
-                local pop = GetEntityPopulationType(veh)
-                if type(pop) ~= "number" or pop < 1 or pop > 5 then
-                    usable = false
+            local okEval, entry = pcall(function()
+                if exclude[veh] or not LAUNCH.exists(veh) then return nil end
+
+                local kind = LAUNCH.probe(GetEntityType, veh)
+                if type(kind) == "number" and kind ~= 2 then return nil end
+
+                local health = LAUNCH.probe(GetEntityHealth, veh)
+                if type(health) == "number" and health <= 0 then return nil end
+
+                if LAUNCH.truthy(LAUNCH.probe(IsEntityAMissionEntity, veh)) then
+                    return nil
                 end
-            end
-            if usable then
-                if not LAUNCH.truthy(IsVehicleSeatFree(veh, -1)) then
-                    usable = false
-                end
-                local driver = GetPedInVehicleSeat(veh, -1)
-                if driver and driver ~= 0 then usable = false end
-            end
-            if usable then
-                local model = GetEntityModel(veh)
-                if LAUNCH.truthy(IsThisModelAPlane(model))
-                    or LAUNCH.truthy(IsThisModelAHeli(model))
-                    or LAUNCH.truthy(IsThisModelABoat(model))
-                    or LAUNCH.truthy(IsThisModelATrain(model)) then
-                    usable = false
-                end
-            end
-            if usable then
-                local okC, vc = pcall(GetEntityCoords, veh)
-                if okC and vc then
-                    local dx, dy, dz = vc.x - center.x, vc.y - center.y, vc.z - center.z
-                    local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
-                    if dist <= radius then
-                        list[#list + 1] = { veh = veh, dist = dist }
+
+                local pop = LAUNCH.probe(GetEntityPopulationType, veh)
+                if type(pop) == "number" and (pop < 1 or pop > 5) then return nil end
+
+                local free = LAUNCH.probe(IsVehicleSeatFree, veh, -1)
+                if free ~= nil and not LAUNCH.truthy(free) then return nil end
+
+                local driver = LAUNCH.probe(GetPedInVehicleSeat, veh, -1)
+                if type(driver) == "number" and driver ~= 0 then return nil end
+
+                local model = LAUNCH.probe(GetEntityModel, veh)
+                if type(model) == "number" then
+                    if LAUNCH.truthy(LAUNCH.probe(IsThisModelAPlane, model))
+                        or LAUNCH.truthy(LAUNCH.probe(IsThisModelAHeli, model))
+                        or LAUNCH.truthy(LAUNCH.probe(IsThisModelABoat, model))
+                        or LAUNCH.truthy(LAUNCH.probe(IsThisModelATrain, model)) then
+                        return nil
                     end
                 end
+
+                local vc = LAUNCH.probe(GetEntityCoords, veh)
+                if type(vc) ~= "table" and type(vc) ~= "userdata" then return nil end
+                local dx, dy, dz = vc.x - center.x, vc.y - center.y, vc.z - center.z
+                local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+                if dist > radius then return nil end
+                return { veh = veh, dist = dist }
+            end)
+            if okEval and entry then
+                list[#list + 1] = entry
             end
         end
     end
@@ -19563,22 +19632,28 @@ function Menu.NetworkLaunchPed(ped, opts)
     local depth = tonumber(Menu.LaunchBlastDepthZ) or 3.0
     local settle = tonumber(Menu.LaunchPlaceSettleMs) or 300
     local pickTries = math.max(1, tonumber(Menu.LaunchPickTries) or 3)
+    local silent = type(opts) == "table" and opts.silent == true
 
     Menu.LaunchBusy = true
-    Citizen.CreateThread(function()
+    local okThread = LAUNCH.spawn(function()
+        local sent = 0
+        local failure = "No vehicle near the target"
         local ok, err = pcall(function()
             for _ = 1, blasts do
-                if not LAUNCH.exists(ped) then break end
-                if LAUNCH.truthy(IsPedDeadOrDying(ped, true)) then break end
+                if not LAUNCH.exists(ped) then failure = "Target lost" break end
+                if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
+                    failure = "Target died"
+                    break
+                end
 
                 -- Live feet: the old stack re-read the target every blast,
                 -- and so does this one.
-                local okPos, c = pcall(GetEntityCoords, ped)
-                if not okPos or not c then break end
+                local c = LAUNCH.probe(GetEntityCoords, ped)
+                if not c then failure = "Target invalid" break end
 
                 -- Borrow the nearest controllable world vehicle.
                 local list = LAUNCH.candidates(me, c)
-                if #list == 0 then break end
+                if #list == 0 then failure = "No vehicle near the target" break end
                 local veh = 0
                 for i = 1, math.min(#list, pickTries) do
                     if LAUNCH.takeControl(list[i].veh) then
@@ -19586,27 +19661,37 @@ function Menu.NetworkLaunchPed(ped, opts)
                         break
                     end
                 end
-                if veh == 0 then break end
+                if veh == 0 then failure = "Vehicle control refused" break end
 
                 LAUNCH.placeUnder(veh, c, depth)
                 Wait(settle)
-                if not LAUNCH.exists(veh) then break end
-                if not LAUNCH.exists(ped) then break end
+                if not LAUNCH.exists(veh) then failure = "Vehicle lost" break end
+                if not LAUNCH.exists(ped) then failure = "Target lost" break end
 
                 -- The blast: audible and visible on purpose. Cyber bans the
                 -- other two flag combinations and Electron punishes them.
                 pcall(SetEntityCollision, veh, true, true)
                 if not pcall(NetworkExplodeVehicle, veh, true, false, false) then
+                    failure = "Blast refused"
                     break
                 end
+                sent = sent + 1
                 Wait(gap + math.random(0, 8))
             end
         end)
+        Menu.LaunchBusy = false
         if not ok then
             print(("[Launch] %s"):format(tostring(err)))
+            failure = "Internal error"
         end
-        Menu.LaunchBusy = false
+        if sent == 0 and not silent and type(Menu.VgdNotify) == "function" then
+            pcall(Menu.VgdNotify, "Launch failed: " .. tostring(failure))
+        end
     end)
+    if not okThread then
+        Menu.LaunchBusy = false
+        return false, "Thread refused"
+    end
 
     return true
 end
@@ -19622,16 +19707,24 @@ function Menu.ActionLaunch(method)
 
     local myServer = GetPlayerServerId(PlayerId())
     if selected == myServer then
-        CreateThread(function() pcall(LAUNCH.self) end)
+        if not LAUNCH.spawn(function() pcall(LAUNCH.self) end) then
+            pcall(Menu.VgdNotify, "Launch failed: Thread refused")
+        end
         return
     end
-    CreateThread(function()
+    local okSpawn = LAUNCH.spawn(function()
         local clientId = GetPlayerFromServerId(selected)
         if not clientId or clientId == -1 then return end
         local targetPed = GetPlayerPed(clientId)
         if not targetPed or targetPed == 0 or not LAUNCH.exists(targetPed) then return end
-        pcall(Menu.NetworkLaunchPed, targetPed, { silent = true })
+        local okLaunch, launched, why = pcall(Menu.NetworkLaunchPed, targetPed)
+        if okLaunch and launched == false and why ~= "Launch busy" then
+            pcall(Menu.VgdNotify, "Launch failed: " .. tostring(why))
+        end
     end)
+    if not okSpawn then
+        pcall(Menu.VgdNotify, "Launch failed: Thread refused")
+    end
 end
 -- Persistent lift: the same damageScale 0 blast at the selected player's live
 -- feet on an interval, so the victim keeps climbing instead of one pop. It reads
@@ -41405,7 +41498,15 @@ H.notice = function(text, ms)
 end
 
 H.keyDown = function(api, code)
-    if type(api) == "table" and type(api.GetAsyncKeyState) == "function" then
+    -- The free camera owns its keys even while the menu-side A/E mute is
+    -- live: read through the raw key source captured before the wrapper, and
+    -- fall back to the api surface when no wrapper was installed.
+    local raw = (type(Susano) == "table" and type(Susano.__vgd_rawKeyState) == "function")
+        and Susano.__vgd_rawKeyState or nil
+    if raw then
+        local ok, down = pcall(raw, code)
+        if ok and (down == true or down == 1) then return true end
+    elseif type(api) == "table" and type(api.GetAsyncKeyState) == "function" then
         local ok, down = pcall(api.GetAsyncKeyState, code)
         if ok and (down == true or down == 1) then return true end
     end
@@ -43109,24 +43210,10 @@ H.pickVehicle = function()
         if okType and kind == 2 then return entity end
     end
 
-    local best, bestD = 0, C.NEAR_RANGE + 1.0
-    if type(GetGamePool) == "function" then
-        local okPool, list = pcall(GetGamePool, "CVehicle")
-        if okPool and type(list) == "table" then
-            for i = 1, #list do
-                local veh = list[i]
-                if type(veh) == "number" and veh ~= 0 and DoesEntityExist(veh) then
-                    local dc = O.distance(aim, GetEntityCoords(veh))
-                    if dc < bestD then
-                        best = veh
-                        bestD = dc
-                    end
-                end
-            end
-        end
-    end
-    if best ~= 0 then return best end
-
+    -- No blanket "nearest car around the aim point" pass: aiming at the road,
+    -- a wall or a pedestrian must never resolve a parked car metres away.
+    -- The rescue pass is the screen line itself - a vehicle whose projected
+    -- centre sits under the crosshair (tight radius) is the aimed vehicle.
     if type(GetScreenCoordFromWorldCoord) == "function" and type(GetGamePool) == "function" then
         local okPool, list = pcall(GetGamePool, "CVehicle")
         if okPool and type(list) == "table" then
@@ -44222,11 +44309,15 @@ H.maintainVehicleLock = function(now)
         FA.vehLockHoverAt = 0
         return
     end
+    -- Strict aim: the crosshair's own hit entity must be a vehicle. The old
+    -- closest-car-around-the-aim-point pass anchored anything parked near
+    -- where the camera looked (road, wall, pedestrian) and read as the mode
+    -- firing everywhere. No vehicle under the crosshair, no candidate.
     local candidate = 0
-    if type(GetClosestVehicle) == "function" then
-        local ok, value = pcall(GetClosestVehicle,
-            FA.aimX, FA.aimY, FA.aimZ, 4.0, 0, 70)
-        if ok and type(value) == "number" then candidate = value end
+    local ent = FA.aimEntity
+    if type(ent) == "number" and ent ~= 0 and DoesEntityExist(ent) then
+        local okType, kind = pcall(GetEntityType, ent)
+        if okType and kind == 2 then candidate = ent end
     end
     if candidate == 0 then
         FA.vehLockHover = 0
@@ -44616,12 +44707,25 @@ end
 
 -- Vehicle Lock: armed, the reticle one-shots each aimed car through a brief
 -- seat ownership window (driver when free, passenger when occupied). The
--- action toggles the mode; the lock state stays on cars already written when
--- it is disarmed.
+-- action toggles the mode; disarming always works, arming requires the
+-- crosshair to actually sit on a vehicle (the same strict resolution the
+-- other vehicle-targeted rows use) - the mode can no longer be switched on
+-- while looking at the road. The lock state stays on cars already written
+-- when it is disarmed.
 D.run.vehicle_lock = function()
-    local value = not FA.getVehicleLock()
-    FA.setVehicleLock(value)
-    H.toast(value and "Vehicle Lock On" or "Vehicle Lock Off")
+    if FA.getVehicleLock() then
+        FA.setVehicleLock(false)
+        H.toast("Vehicle Lock Off")
+        return
+    end
+    H.refreshAimSync()
+    local veh = H.pickVehicle()
+    if not veh or veh == 0 then
+        H.toast("Aim at a vehicle")
+        return
+    end
+    FA.setVehicleLock(true)
+    H.toast("Vehicle Lock On")
 end
 
 D.run.heli_rain = function()
@@ -64688,7 +64792,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-14-r200"
+local MENU_REV = "2026-12-14-r201"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
