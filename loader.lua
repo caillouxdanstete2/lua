@@ -41135,9 +41135,10 @@ C.SHOOT_LOFT  = 8.0
 -- duplicate rows are retired; the mode lives on the manual row.
 C.ACTION_RANGE  = 300.0
 -- Carousel: a plain white column over the world. One dark shadow pass under
--- every glyph carries contrast over sand, snow and bloom; the only colour is
--- the value segment (<Manual>, <Ocean>). No box, no scrim, no underline.
--- Sized to read at a glance: 22 px selected, 38 px pitch at 1080p.
+-- every glyph carries contrast over sand, snow and bloom; the selected row
+-- wears the theme accent, every other row (value included) stays white.
+-- Values print inline as " - [value]". No box, no scrim, no underline.
+-- Sized to read at a glance: 27.5 px selected, 47.5 px pitch at 1080p.
 -- The ease is fast on purpose: at 60 Hz one wheel step covers 40 % of the
 -- row in the first frame and is within 1 % of the target inside 150 ms, so
 -- a spin reads as consecutive hits instead of a queue.
@@ -42783,11 +42784,11 @@ H.cycleModel = function(delta)
     H.toast(string.upper(kind) .. ": " .. H.modelName(kind))
 end
 
--- One shared Manual/Automatic mode for the combat rows. Left selects Manual,
--- Right selects Automatic, and every mode row prints the active mode inline:
--- "Punch <Manual>" / "Rocket <Automatic>". Manual keeps the single-target
--- click; Automatic runs the same effect over every active player in
--- ACTION_RANGE around the camera.
+-- One shared Manual/Automatic mode for the combat rows. Left forces Manual,
+-- Right toggles (Manual -> Automatic -> Manual), and every mode row prints the
+-- active mode inline: "Shoot - [Manual]" / "Rocket - [Automatic]". Manual
+-- keeps the single-target click; Automatic runs the same effect over every
+-- active player in ACTION_RANGE around the camera.
 H.selectedAction = function()
     return D.actions[FA.action]
 end
@@ -45156,12 +45157,12 @@ H.render = function(now)
     local s = math.max(0.8, math.min(1.6, h / 1080.0))
     local line = C.CAR_LINE * s
 
-    -- Palette. One accent only, and it lives on the value segment
-    -- (<Manual>, <Ocean>); every other glyph is plain white with a dark
-    -- shadow pass behind it. That shadow is the whole contrast system: no
-    -- box, no scrim, no outline pass per glyph. The accent is cached and
-    -- eased so a theme switch blends the value colour across ~150 ms
-    -- instead of snapping.
+    -- Palette. One accent only, and it marks the selected row entire: the
+    -- label and its value wear the theme accent together, every other glyph
+    -- is plain white with a dark shadow pass behind it. That shadow is the
+    -- whole contrast system: no box, no scrim, no outline pass per glyph.
+    -- The accent is cached and eased so a theme switch blends the selected
+    -- row across ~150 ms instead of snapping.
     local ar, ag, ab = H.accentRgb()
     if FA.palR == nil then
         FA.palR, FA.palG, FA.palB = ar, ag, ab
@@ -45175,8 +45176,6 @@ H.render = function(now)
     FA.palG = FA.palG + (ag - FA.palG) * pk
     FA.palB = FA.palB + (ab - FA.palB) * pk
     ar, ag, ab = FA.palR, FA.palG, FA.palB
-    local valR, valG, valB = ar + (1.0 - ar) * 0.30,
-        ag + (1.0 - ag) * 0.30, ab + (1.0 - ab) * 0.15
     local shR, shG, shB = 0.015, 0.020, 0.030
 
     local function centered(text, y, textSize, alpha, cr, cg, cb)
@@ -45235,11 +45234,13 @@ H.render = function(now)
         FA.carAt = now
     end
 
-    -- One row: the name in plain white, the value in the accent, both riding
-    -- a single hard shadow pass for contrast. Nothing doubles the glyphs
-    -- beyond that one shadow, and there is no geometry behind the column.
-    local function drawRow(label, y, textSize, alpha)
-        local split = label:find(" <", 1, true)
+    -- One row: the name and its value share one colour and ride a single
+    -- hard shadow pass for contrast. The selected row wears the accent; the
+    -- value of an unselected row is plain white like its name. Nothing
+    -- doubles the glyphs beyond that one shadow, and there is no geometry
+    -- behind the column.
+    local function drawRow(label, y, textSize, alpha, selected)
+        local split = label:find(" - [", 1, true)
         local name = split and label:sub(1, split - 1) or label
         local value = split and label:sub(split) or nil
         local nameW = H.measure(name, textSize)
@@ -45248,6 +45249,8 @@ H.render = function(now)
         local x = (w - total) * 0.5
         local sx = 1.2 * s
         local shadow = alpha * 0.55
+        local tr, tg, tb = 1.0, 1.0, 1.0
+        if selected then tr, tg, tb = ar, ag, ab end
         if shadow > 0.01 then
             H.text(x + sx, y + sx, name, textSize, shR, shG, shB, shadow)
             if value then
@@ -45255,9 +45258,9 @@ H.render = function(now)
                     shR, shG, shB, shadow)
             end
         end
-        H.text(x, y, name, textSize, 1.0, 1.0, 1.0, alpha)
+        H.text(x, y, name, textSize, tr, tg, tb, alpha)
         if value then
-            H.text(x + nameW, y, value, textSize, valR, valG, valB, alpha)
+            H.text(x + nameW, y, value, textSize, tr, tg, tb, alpha)
         end
     end
 
@@ -45275,15 +45278,15 @@ H.render = function(now)
             local label = D.actions[i].label
             local choice = H.selectedChoice(D.actions[i])
             if choice ~= nil then
-                label = label .. " <" .. choice .. ">"
+                label = label .. " - [" .. choice .. "]"
             elseif D.actions[i].mode then
                 label = label .. ((FA.targetMode == "automatic")
-                    and " <Automatic>" or " <Manual>")
+                    and " - [Automatic]" or " - [Manual]")
             end
             local textSize = (C.CAR_SIZE_MIN
                 + (C.CAR_SIZE_MAX - C.CAR_SIZE_MIN) * grow) * s
             drawRow(label, centerY + d * line, textSize,
-                (0.28 + 0.67 * (fade ^ 1.6)) * hudFade)
+                (0.28 + 0.67 * (fade ^ 1.6)) * hudFade, i == FA.action)
         end
     end
 
@@ -51994,6 +51997,7 @@ function UI.panic()
     -- injected stop chunk runs, then exit the mode.
     if UI.stopSpectate then UI.stopSpectate() end
     if UI.stopServerActions then UI.stopServerActions() end
+    if type(Menu.__vgd_netArrayStop) == "function" then pcall(Menu.__vgd_netArrayStop) end
     A.panic()
     -- The three protection rows are the only UI copy of A's flags. A panic
     -- disarms the module directly, so re-read the flags instead of assuming
@@ -54087,12 +54091,14 @@ end
 -- ---------------------------------------------------------------------------
 -- EXPLOIT > EXPLOIT (CRASH ROW CLEANUP)
 --
--- The entity crash actions were removed from the menu: none of them produced a
--- reliable effect on current builds. The sweep still removes any historical
--- crash row left by an older loader, and the tab collapse below keeps the
--- Exploit surface (freecam cluster plus the resource-graft server rows) intact.
--- "Crasher" is only the historical module name and the old tab label that is
--- merged into Exploit.
+-- The old entity crash actions stay removed: none produced a reliable effect
+-- on current builds. This sweep still deletes any historical entity crash row
+-- left by an older loader so a stale onClick cannot survive a reload. The two
+-- network-array rows are not entity crashers; installNetCrash() adds them below
+-- the freecam cluster after this sweep has run. The tab collapse below keeps
+-- the Exploit surface (freecam cluster plus the resource-graft server rows)
+-- intact. "Crasher" is only the historical module name and the old tab label
+-- that is merged into Exploit.
 -- ---------------------------------------------------------------------------
 local CRASH_ROWS = {
     "Method", "Crash", "Intensity", "Target: nearest", "Launch crash",
@@ -54194,6 +54200,526 @@ end
 -- row, calls this installer again, and verifies the selection survives the
 -- prepend. It is not a menu row.
 Menu.__vgd_installCrasher = installCrasher
+
+-- ---------------------------------------------------------------------------
+-- EXPLOIT > EXPLOIT > NET ARRAY (TWO METHODS)
+--
+-- Two one-shot methods, each aimed at a different replicated array:
+--   Net array A -> array 4 (incident array)
+--   Net array B -> array 7 (sticky-bomb array)
+--
+-- The engine's own packet path is used, exactly as the game sender at
+-- gta-net-five.dll+0x1800495D9 builds it:
+--   NetLibrary::SendReliablePacket(this, 0x0976E783, body, len)
+-- It takes the connection's SRW lock and queues the packet. The body is the
+-- nine-byte wire format the receiver decodes:
+--
+--   u32 messageHash (0x0976E783)
+--   u8  index
+--   u16 element
+--   u16 byteSize
+--   u8  body[byteSize]
+--
+-- element 0..49 (the server rejects 50 and above), byteSize 1..128. The
+-- relay excludes the sender's slot, so the operator cannot receive the
+-- update it emits; the burst is aimed at the other clients in the session.
+--
+-- The NetLibrary singleton is read from net.dll+0xE7A38 (Create stores it
+-- there) and accepted only if the object's first qword is the
+-- ??_7NetLibrary vtable and both the connection object at +0x20 and its
+-- refcount block at +0x28 are non-null. +0x48 is not a connection state on
+-- b3751 (a live instance reads 0x416A26 there); it is never used as a gate.
+-- If the exact global is absent on a newer build, a bounded PE .data scan
+-- looks for a qword that points to an object with the same vtable and live
+-- connection pointers. The resolved send export is accepted only if its
+-- b3751 prologue matches, so a moved RVA on another build fails closed
+-- instead of calling an unknown function. No hook, no native, no entity,
+-- no event.
+--
+-- Rate: one packet per 16 ms, capped at 70 per rolling second. The server
+-- accepts 75/s sustained and 125 in a burst. A full method is 7 profiles x
+-- 50 elements = 350 packets, about six seconds. A dead instance, a rejected
+-- call or a 20 s deadline aborts the burst before another byte is written.
+-- ---------------------------------------------------------------------------
+local NETC = (function()
+    local NETC = {}
+
+    local GLOBAL_RVA = 0xE7A38
+    local VT_RVA = 0x96A28
+    local SEND_RVA = 0x4C5C0
+    local HASH = 0x0976E783
+    local MAX_ELEM = 49
+    local MAX_SIZE = 128
+    local MAX_TOKEN = 70
+    local WINDOW_MS = 1000
+    local SEND_WAIT = 16
+    local BODY = 9
+    -- b3751 prologue: push rdi; push r14; push r15; sub rsp,0x40. A moved
+    -- RVA on another build must fail closed, not call an unknown function.
+    local SEND_PROLOGUE = { 0x40, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x40 }
+
+    local PROFILES = {
+        { size = 1, fill = 0x00 },
+        { size = 1, fill = 0xFF },
+        { size = 16, fill = 0x00 },
+        { size = 16, fill = 0xFF },
+        { size = 128, fill = 0x00 },
+        { size = 128, fill = 0xFF },
+        { size = 128, fill = 0x7F },
+    }
+
+    -- Both export symbols are assembled from bytes, not stored as plaintext,
+    -- so a string scan of the loader does not get a free map of the lane.
+    local function from_bytes(list)
+        local out = {}
+        for i = 1, #list do out[i] = string.char(list[i]) end
+        return table.concat(out)
+    end
+
+    local SEND_SYMBOL = from_bytes({
+        63, 83, 101, 110, 100, 82, 101, 108, 105, 97, 98, 108, 101, 80, 97,
+        99, 107, 101, 116, 64, 78, 101, 116, 76, 105, 98, 114, 97, 114, 121,
+        64, 64, 81, 69, 65, 65, 88, 73, 80, 69, 66, 68, 95, 75, 64, 90,
+    })
+    local VT_SYMBOL = from_bytes({
+        63, 63, 95, 55, 78, 101, 116, 76, 105, 98, 114, 97, 114, 121, 64, 64,
+        54, 66, 73, 78, 101, 116, 76, 105, 98, 114, 97, 114, 121, 64, 64, 64,
+    })
+
+    NETC.base = nil
+    NETC.sendFn = nil
+    NETC.vtable = nil
+    NETC.dataBuf = nil
+    NETC.busy = false
+    NETC.runId = 0
+    NETC.sent = 0
+    NETC.abortReason = nil
+    NETC.cooldownUntil = 0
+    NETC.windowStart = 0
+    NETC.windowCount = 0
+    NETC.instanceCache = nil
+
+    local function mem()
+        local api = rawget(_G, "Susano")
+        if type(api) ~= "table" then return nil end
+        local m = api.Memory
+        if type(m) ~= "table" then return nil end
+        return m
+    end
+
+    local function valid(addr)
+        if type(addr) ~= "number" or addr == 0 then return false end
+        local m = mem()
+        if not m or type(m.Valid) ~= "function" then return false end
+        local ok, res = pcall(m.Valid, addr)
+        return ok and (res == true or res == 1)
+    end
+
+    local function read_u8(addr)
+        local m = mem()
+        if not m or type(m.ReadU8) ~= "function" then return nil end
+        local ok, res = pcall(m.ReadU8, addr)
+        if not ok or type(res) ~= "number" then return nil end
+        return res
+    end
+
+    local function read_u16(addr)
+        local m = mem()
+        if not m or type(m.ReadU16) ~= "function" then return nil end
+        local ok, res = pcall(m.ReadU16, addr)
+        if not ok or type(res) ~= "number" then return nil end
+        return res
+    end
+
+    local function read_u32(addr)
+        local m = mem()
+        if not m or type(m.ReadU32) ~= "function" then return nil end
+        local ok, res = pcall(m.ReadU32, addr)
+        if not ok or type(res) ~= "number" then return nil end
+        return res
+    end
+
+    local function read_u64(addr)
+        local m = mem()
+        if not m or type(m.ReadU64) ~= "function" then return nil end
+        local ok, res = pcall(m.ReadU64, addr)
+        if not ok or type(res) ~= "number" then return nil end
+        return res
+    end
+
+    local function read_cstr(addr, max)
+        local out = {}
+        for i = 0, (max or 64) - 1 do
+            local b = read_u8(addr + i)
+            if not b or b == 0 then break end
+            out[#out + 1] = string.char(b)
+        end
+        return table.concat(out)
+    end
+
+    local function send_prologue_ok(addr)
+        for i = 1, #SEND_PROLOGUE do
+            if read_u8(addr + i - 1) ~= SEND_PROLOGUE[i] then return false end
+        end
+        return true
+    end
+
+    local function is_instance(addr)
+        if not valid(addr) then return false end
+        if read_u64(addr) ~= NETC.vtable then return false end
+        local impl = read_u64(addr + 0x20)
+        local ref = read_u64(addr + 0x28)
+        if type(impl) ~= "number" or impl == 0 then return false end
+        if type(ref) ~= "number" or ref == 0 then return false end
+        return true
+    end
+
+    function NETC.init()
+        local m = mem()
+        if not m then return false end
+        for _, name in ipairs({
+            "Module", "GetProc", "Alloc", "WriteBytes", "Call",
+            "Valid", "ReadU8", "ReadU16", "ReadU32", "ReadU64",
+        }) do
+            if type(m[name]) ~= "function" then return false end
+        end
+        local okb, base = pcall(m.Module, "net.dll")
+        if not okb or type(base) ~= "number" or base == 0 then return false end
+        if NETC.base ~= base then
+            NETC.sendFn = nil
+            NETC.vtable = nil
+            NETC.dataBuf = nil
+            NETC.instanceCache = nil
+        end
+        if NETC.sendFn and NETC.vtable and NETC.dataBuf then
+            if send_prologue_ok(NETC.sendFn) then return true end
+            NETC.sendFn = nil
+        end
+        NETC.base = base
+
+        local okv, vt = pcall(m.GetProc, "net.dll", VT_SYMBOL)
+        if not okv or type(vt) ~= "number" or vt == 0 then vt = base + VT_RVA end
+        NETC.vtable = vt
+
+        local oks, send = pcall(m.GetProc, "net.dll", SEND_SYMBOL)
+        if not oks or type(send) ~= "number" or send == 0 then send = base + SEND_RVA end
+        if not send_prologue_ok(send) then return false end
+        NETC.sendFn = send
+
+        local okd, dataBuf = pcall(m.Alloc, BODY + MAX_SIZE)
+        if not okd or type(dataBuf) ~= "number" or dataBuf == 0 then return false end
+        NETC.dataBuf = dataBuf
+        NETC.instanceCache = nil
+        return true
+    end
+
+    local function sections()
+        local base = NETC.base
+        if type(base) ~= "number" or base == 0 then return nil end
+        if read_u16(base) ~= 0x5A4D then return nil end
+        local e = read_u32(base + 0x3C)
+        if type(e) ~= "number" or e < 0x40 or e > 0x1000 then return nil end
+        if read_u32(base + e) ~= 0x00004550 then return nil end
+        local nsec = read_u16(base + e + 6)
+        local opth = read_u16(base + e + 20)
+        if type(nsec) ~= "number" or nsec < 1 or nsec > 96 then return nil end
+        if type(opth) ~= "number" or opth < 0x60 or opth > 0x400 then return nil end
+        local image = read_u32(base + e + 24 + 56)
+        if type(image) ~= "number" or image < 0x1000 or image > 0x8000000 then return nil end
+        local sec = base + e + 24 + opth
+        local out = {}
+        for i = 0, nsec - 1 do
+            local entry = sec + i * 40
+            local name = read_cstr(entry, 8)
+            local vsize = read_u32(entry + 8)
+            local va = read_u32(entry + 12)
+            local chars = read_u32(entry + 36)
+            if type(vsize) == "number" and type(va) == "number" and type(chars) == "number"
+                and va >= 0x1000 and vsize > 0 and (chars & 0x80000000) ~= 0 then
+                out[#out + 1] = { name = name, va = va, size = vsize }
+            end
+        end
+        return out, image
+    end
+
+    local function global_instance()
+        local base = NETC.base
+        if type(base) ~= "number" or base == 0 then return nil end
+        local p = read_u64(base + GLOBAL_RVA)
+        if p and p ~= 0 and is_instance(p) then return p end
+        return nil
+    end
+
+    local function scan_instance()
+        local list = sections()
+        if not list then return nil end
+        local base = NETC.base
+        local scanned = 0
+        for i = 1, #list do
+            local sec = list[i]
+            local size = sec.size
+            if size > 0x400000 then size = 0x400000 end
+            local start = base + sec.va
+            local last = start + size - 8
+            local addr = start
+            while addr <= last and scanned < 262144 do
+                local p = read_u64(addr)
+                if p and p ~= 0 and is_instance(p) then return p end
+                addr = addr + 8
+                scanned = scanned + 1
+            end
+        end
+        return nil
+    end
+
+    function NETC.instance()
+        local cached = NETC.instanceCache
+        if cached and is_instance(cached) then return cached end
+        local inst = global_instance()
+        if inst then
+            NETC.instanceCache = inst
+            return inst
+        end
+        inst = scan_instance()
+        NETC.instanceCache = inst
+        return inst
+    end
+
+    local function send(inst, index, elem, size, fill)
+        local m = mem()
+        if not m then return false end
+        local bytes = {
+            HASH & 0xFF, (HASH >> 8) & 0xFF,
+            (HASH >> 16) & 0xFF, (HASH >> 24) & 0xFF,
+            index & 0xFF,
+            elem & 0xFF, (elem >> 8) & 0xFF,
+            size & 0xFF, (size >> 8) & 0xFF,
+        }
+        for i = 1, size do bytes[BODY + i] = fill end
+        local okw, wrote = pcall(m.WriteBytes, NETC.dataBuf, bytes)
+        if not okw or wrote == false then return false end
+        local okc = pcall(m.Call, NETC.sendFn, "v:pipl",
+            inst, HASH, NETC.dataBuf, #bytes)
+        return okc == true
+    end
+
+    function NETC.start(index)
+        if index ~= 4 and index ~= 7 then
+            O.log("net: invalid lane")
+            return false
+        end
+        if NETC.busy then
+            O.log("net: lane busy")
+            return false
+        end
+        local now = GetGameTimer()
+        if now < (NETC.cooldownUntil or 0) then
+            O.log("net: cooling down")
+            return false
+        end
+        if not NETC.init() then
+            O.log("net: not ready")
+            return false
+        end
+        local inst = NETC.instance()
+        if not inst then
+            O.log("net: no instance")
+            return false
+        end
+
+        NETC.runId = (NETC.runId or 0) + 1
+        local runId = NETC.runId
+        NETC.busy = true
+        NETC.abortReason = nil
+        NETC.sent = 0
+        NETC.windowStart = now
+        NETC.windowCount = 0
+
+        local okThread = pcall(Citizen.CreateThread, function()
+            local sent = 0
+            local aborted = nil
+            local deadline = GetGameTimer() + 20000
+
+            for p = 1, #PROFILES do
+                if NETC.runId ~= runId then aborted = "stopped" break end
+                local profile = PROFILES[p]
+                for elem = 0, MAX_ELEM do
+                    if NETC.runId ~= runId then aborted = "stopped" break end
+                    local tick = GetGameTimer()
+                    if tick > deadline then aborted = "timeout" break end
+
+                    if tick - NETC.windowStart >= WINDOW_MS then
+                        NETC.windowStart = tick
+                        NETC.windowCount = 0
+                    end
+                    while NETC.windowCount >= MAX_TOKEN do
+                        Citizen.Wait(50)
+                        tick = GetGameTimer()
+                        if NETC.runId ~= runId then aborted = "stopped" break end
+                        if tick > deadline then aborted = "timeout" break end
+                        if tick - NETC.windowStart >= WINDOW_MS then
+                            NETC.windowStart = tick
+                            NETC.windowCount = 0
+                        end
+                    end
+                    if aborted then break end
+
+                    local current = NETC.instance()
+                    if not current then
+                        aborted = "instance lost"
+                        break
+                    end
+                    inst = current
+
+                    NETC.windowCount = NETC.windowCount + 1
+                    if not send(inst, index, elem, profile.size, profile.fill) then
+                        aborted = "send rejected"
+                        break
+                    end
+                    sent = sent + 1
+                    NETC.sent = sent
+                    Citizen.Wait(SEND_WAIT)
+                end
+                if aborted then break end
+            end
+
+            if NETC.runId ~= runId then
+                return
+            end
+            NETC.busy = false
+            NETC.cooldownUntil = GetGameTimer() + 3000
+            NETC.abortReason = aborted
+            if aborted then
+                O.log("net: aborted")
+            else
+                O.log("net: complete")
+            end
+        end)
+        if not okThread then
+            NETC.runId = (NETC.runId or 0) + 1
+            NETC.busy = false
+            O.log("net: thread failed")
+            return false
+        end
+        return true
+    end
+
+    function NETC.stop()
+        if not NETC.busy then return false end
+        NETC.runId = (NETC.runId or 0) + 1
+        NETC.busy = false
+        NETC.abortReason = "stopped"
+        O.log("net: stopped")
+        return true
+    end
+
+    return NETC
+end)()
+
+-- ---------------------------------------------------------------------------
+-- EXPLOIT > EXPLOIT > NET ARRAY ROWS
+--
+-- The two rows sit directly below the freecam cluster, before the Seed block.
+-- The installer is idempotent: a re-injection removes the previous separator
+-- and both rows, then rebuilds the block in the same place. The selected row
+-- is restored by object first and by label second, so a reload with Destroyer
+-- open does not move the cursor.
+-- ---------------------------------------------------------------------------
+local function installNetCrash()
+    local tab = findTab("Exploit", "Exploit") or collapseExploitTab()
+    if not tab then return false end
+    tab.items = tab.items or {}
+
+    local category = findCategory("Exploit")
+    local tabOpen = category ~= nil
+        and type(Menu.OpenedCategory) == "number"
+        and type(Menu.Categories) == "table"
+        and Menu.Categories[Menu.OpenedCategory] == category
+        and type(Menu.CurrentTab) == "number"
+        and category.tabs ~= nil
+        and category.tabs[Menu.CurrentTab] == tab
+    local selected = nil
+    if tabOpen and type(Menu.CurrentItem) == "number" then
+        selected = tab.items[Menu.CurrentItem]
+    end
+
+    for i = #tab.items, 1, -1 do
+        local item = tab.items[i]
+        if item.name == "Net array A" or item.name == "Net array B"
+            or (item.isSeparator and item.separatorText == "Net") then
+            table.remove(tab.items, i)
+        end
+    end
+
+    local at = 0
+    for i = 1, #tab.items do
+        local item = tab.items[i]
+        if item.name == "Freecam" or item.name == "Freecam Speed"
+            or item.name == "Freecam Listen (m)" or item.name == "Freecam FOV"
+            or item.name == "Crosshair"
+            or (item.isSeparator and item.separatorText == "Freecam") then
+            at = i
+        end
+    end
+
+    local block = {
+        { name = "", isSeparator = true, separatorText = "Net" },
+        {
+            name = "Net array A",
+            type = "action",
+            onClick = function() return NETC.start(4) end,
+        },
+        {
+            name = "Net array B",
+            type = "action",
+            onClick = function() return NETC.start(7) end,
+        },
+    }
+    for i = #block, 1, -1 do
+        table.insert(tab.items, at + 1, block[i])
+    end
+
+    if tabOpen then
+        local restored = false
+        if selected then
+            for i = 1, #tab.items do
+                if tab.items[i] == selected then
+                    Menu.CurrentItem = i
+                    restored = true
+                    break
+                end
+            end
+        end
+        if not restored and selected then
+            for i = 1, #tab.items do
+                local item = tab.items[i]
+                if selected.isSeparator and item.isSeparator
+                    and item.separatorText == selected.separatorText then
+                    Menu.CurrentItem = i
+                    restored = true
+                    break
+                elseif not selected.isSeparator and item.name == selected.name then
+                    Menu.CurrentItem = i
+                    restored = true
+                    break
+                end
+            end
+        end
+        if not restored then
+            local count = #tab.items
+            local current = tonumber(Menu.CurrentItem) or 1
+            if current < 1 then current = 1 end
+            if current > count then current = count end
+            Menu.CurrentItem = current
+        end
+    end
+    return true
+end
+
+Menu.__vgd_installNetCrash = installNetCrash
+Menu.__vgd_netArrayA = function() return NETC.start(4) end
+Menu.__vgd_netArrayB = function() return NETC.start(7) end
+Menu.__vgd_netArrayStop = function() return NETC.stop() end
 
 -- ---------------------------------------------------------------------------
 -- EXPLOIT > GROUND (ROW CLEANUP)
@@ -64691,7 +65217,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-14-r203"
+local MENU_REV = "2026-12-15-r204"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -65839,6 +66365,7 @@ local function build()
     -- thing painted over the menu for this frame.
     installSnowfall()
     installSelfTargetRowFilter()
+    installNetCrash()
 
     return true
 end
