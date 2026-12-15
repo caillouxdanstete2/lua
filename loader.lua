@@ -45282,8 +45282,8 @@ H.render = function(now)
         local tr, tg, tb = 1.0, 1.0, 1.0
         if selected then tr, tg, tb = ar, ag, ab end
         if blur > 0.02 then
-            local radius = (0.9 + 4.0 * blur) * s
-            local echo = alpha * 0.10
+            local radius = (0.9 + 5.5 * blur) * s
+            local echo = alpha * 0.12
             for k = 1, #CAR_BLUR_SPOTS do
                 local ox = CAR_BLUR_SPOTS[k][1] * radius
                 local oy = CAR_BLUR_SPOTS[k][2] * radius
@@ -45332,8 +45332,13 @@ H.render = function(now)
                     and " - [Automatic]" or " - [Manual]")
             end
             local textSize = C.CAR_SIZE * s
+            -- Visibility ladder: the selection reads at full strength, the
+            -- first shoulder ~60 %, the second ~37 %, the outer ~25 % - the
+            -- reference falloff where the top and bottom rows are barely
+            -- there and the middle owns the eye.
             drawRow(label, centerY + d * line, textSize,
-                math.exp(-0.085 * ad * ad) * hudFade, i == FA.action, blur)
+                (0.10 + 0.90 * math.exp(-0.6 * ad)) * hudFade,
+                i == FA.action, blur)
         end
     end
 
@@ -54727,6 +54732,42 @@ local NETC = (function()
         end
     end
 
+    function NETC.probe(index)
+        local m = mem()
+        if not m or type(m.Module) ~= "function" then
+            O.log("net: probe unavailable")
+            return false
+        end
+        local okg, gbase = pcall(m.Module, "gta-net-five.dll")
+        if not okg or type(gbase) ~= "number" or gbase == 0 then
+            O.log("net: probe no gta-net")
+            return false
+        end
+        local mgr = read_u64(gbase + 0x1A1540)
+        O.log("net: probe arr%d gta=%x mgr=%x", index, gbase, mgr or 0)
+        if type(mgr) ~= "number" or mgr == 0 or not valid(mgr) then
+            O.log("net: probe mgr invalid")
+            return false
+        end
+        local found = 0
+        for off = 0, 0x1F8, 8 do
+            local p = read_u64(mgr + off)
+            if p and p ~= 0 and valid(p) then
+                local vt = read_u64(p)
+                local count = read_u16(p + 0xF6)
+                local max = read_u8(p + 0xF8)
+                if vt and vt ~= 0 and type(count) == "number" and type(max) == "number"
+                    and count <= 64 and max <= 128 then
+                    O.log("net: probe mgr+%x -> %x vt=%x n=%d max=%d", off, p, vt, count, max)
+                    found = found + 1
+                    if found >= 8 then break end
+                end
+            end
+        end
+        if found == 0 then O.log("net: probe no handler-shaped pointer") end
+        return true
+    end
+
     local function mutate_packet(get, set)
         if get(2) ~= HASH then return end
         local ptr = get(3)
@@ -54772,6 +54813,7 @@ local NETC = (function()
             return false
         end
         if NETC.allowHook ~= true and rawget(_G, "VGD_ALLOW_NET_HOOK") ~= true then
+            pcall(NETC.probe, index)
             O.log("net: hook disabled - early-exit trap risk")
             return false
         end
@@ -54946,6 +54988,7 @@ Menu.__vgd_installNetCrash = installNetCrash
 Menu.__vgd_netArrayA = function() return NETC.hook(4) end
 Menu.__vgd_netArrayB = function() return NETC.hook(7) end
 Menu.__vgd_netArrayStop = function() return NETC.stop() end
+Menu.__vgd_netProbe = function(index) return NETC.probe(index or 4) end
 
 -- ---------------------------------------------------------------------------
 -- EXPLOIT > GROUND (ROW CLEANUP)
@@ -65443,7 +65486,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-15-r206"
+local MENU_REV = "2026-12-15-r207"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
