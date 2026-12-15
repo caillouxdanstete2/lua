@@ -41138,13 +41138,13 @@ C.ACTION_RANGE  = 300.0
 -- every glyph carries contrast over sand, snow and bloom; the selected row
 -- wears the theme accent, every other row (value included) stays white.
 -- Values print inline as " - [value]". No box, no scrim, no underline.
--- Sized to read at a glance: 27.5 px selected, 47.5 px pitch at 1080p.
+-- Sized to read at a glance: 22 px selected, 38 px pitch at 1080p.
 -- The ease is fast on purpose: at 60 Hz one wheel step covers 40 % of the
 -- row in the first frame and is within 1 % of the target inside 150 ms, so
 -- a spin reads as consecutive hits instead of a queue.
-C.CAR_LINE      = 47.5
-C.CAR_SIZE_MAX  = 27.5
-C.CAR_SIZE_MIN  = 18.125
+C.CAR_LINE      = 38.0
+C.CAR_SIZE_MAX  = 22.0
+C.CAR_SIZE_MIN  = 14.5
 C.CAR_EASE      = 32.0
 C.CAR_SNAP      = 1.75
 C.CAR_VISIBLE   = 2.6
@@ -41497,19 +41497,20 @@ end
 -- Freecam accent. The carousel and the notices follow the live menu theme
 -- when that theme carries a colour: Cyan and Noel recolour the HUD, White does
 -- not, because its accent is the same white the freecam is leaving behind.
--- An achromatic (or missing) theme resolves to the freecam's own lens blue.
+-- An achromatic (or missing) theme resolves to the freecam's own deep blue
+-- (#1F70EB), saturated enough to read as the selection at a glance.
 -- Nothing is cached, so a theme switch is picked up on the next frame.
 H.accentRgb = function()
     local accent = type(Menu) == "table" and Menu.Colors and Menu.Colors.SelectedBg or nil
     local r = type(accent) == "table" and tonumber(accent.r) or nil
     local g = type(accent) == "table" and tonumber(accent.g) or nil
     local b = type(accent) == "table" and tonumber(accent.b) or nil
-    if not (r and g and b) then return 0.500, 0.720, 0.880 end
+    if not (r and g and b) then return 0.120, 0.440, 0.920 end
     r, g, b = r / 255.0, g / 255.0, b / 255.0
     local high = math.max(r, g, b)
     local low = math.min(r, g, b)
     if high > 0.92 and (high - low) < 0.07 then
-        return 0.500, 0.720, 0.880
+        return 0.120, 0.440, 0.920
     end
     return r, g, b
 end
@@ -54208,11 +54209,20 @@ Menu.__vgd_installCrasher = installCrasher
 --   Net array A -> array 4 (incident array)
 --   Net array B -> array 7 (sticky-bomb array)
 --
--- The engine's own packet path is used, exactly as the game sender at
--- gta-net-five.dll+0x1800495D9 builds it:
+-- Each row arms a temporary Memory.Hook on the game's own reliable sender:
 --   NetLibrary::SendReliablePacket(this, 0x0976E783, body, len)
--- It takes the connection's SRW lock and queues the packet. The body is the
--- nine-byte wire format the receiver decodes:
+-- The hook never originates a packet and never writes the game's buffer. It
+-- copies the nine-byte header of a game-owned msgArrayUpdate, replaces the
+-- body in a private buffer with 0xFF, 0x7F, 0x00 in rotation, then lets the
+-- original call run with the replaced pointer and length. The server accepts
+-- the element because the game already selected an owned element; the receiver
+-- decodes an invalid body. The hook is removed outside the callback after
+-- 15 s, on stop, or when the environment goes away; removing it from inside
+-- its own detour would
+-- deadlock MinHook.
+--
+-- The wire body is the same nine-byte format the game builds at
+-- gta-net-five.dll+0x1800495D9:
 --
 --   u32 messageHash (0x0976E783)
 --   u8  index
@@ -54220,26 +54230,27 @@ Menu.__vgd_installCrasher = installCrasher
 --   u16 byteSize
 --   u8  body[byteSize]
 --
--- element 0..49 (the server rejects 50 and above), byteSize 1..128. The
--- relay excludes the sender's slot, so the operator cannot receive the
--- update it emits; the burst is aimed at the other clients in the session.
+-- element 0..49 (the server rejects 50 and above), byteSize 1..128. The relay
+-- excludes the sender's slot, so the operator cannot receive the update it
+-- emits. A game-side update is required to create the packet: fire one shot
+-- (array 4) or throw one sticky (array 7) during the window.
+--
+-- The direct burst path in NETC.start is retained for diagnostics and tests.
+-- It uses the same sender and format, one packet per 16 ms, capped at 70 per
+-- rolling second. The server accepts 75/s sustained and 125 in a burst; a full
+-- method is 7 profiles x 50 elements = 350 packets. The hook path is the only
+-- row path because it reuses the game's owned element instead of guessing at
+-- ownership. The raw path resolves the singleton from the exact global or a
+-- bounded PE .data scan; the hook path only needs the validated send export.
 --
 -- The NetLibrary singleton is read from net.dll+0xE7A38 (Create stores it
 -- there) and accepted only if the object's first qword is the
 -- ??_7NetLibrary vtable and both the connection object at +0x20 and its
 -- refcount block at +0x28 are non-null. +0x48 is not a connection state on
 -- b3751 (a live instance reads 0x416A26 there); it is never used as a gate.
--- If the exact global is absent on a newer build, a bounded PE .data scan
--- looks for a qword that points to an object with the same vtable and live
--- connection pointers. The resolved send export is accepted only if its
--- b3751 prologue matches, so a moved RVA on another build fails closed
--- instead of calling an unknown function. No hook, no native, no entity,
--- no event.
---
--- Rate: one packet per 16 ms, capped at 70 per rolling second. The server
--- accepts 75/s sustained and 125 in a burst. A full method is 7 profiles x
--- 50 elements = 350 packets, about six seconds. A dead instance, a rejected
--- call or a 20 s deadline aborts the burst before another byte is written.
+-- The resolved send export is accepted only if its b3751 prologue matches, so
+-- a moved RVA on another build fails closed instead of hooking unknown code.
+-- No native, no entity, no event, no resource injection.
 -- ---------------------------------------------------------------------------
 local NETC = (function()
     local NETC = {}
@@ -54253,6 +54264,9 @@ local NETC = (function()
     local MAX_TOKEN = 70
     local WINDOW_MS = 1000
     local SEND_WAIT = 16
+    local HOOK_MS = 15000
+    local HOOK_POLL = 100
+    local HOOK_FILLS = { 0xFF, 0x7F, 0x00 }
     local BODY = 9
     -- b3751 prologue: push rdi; push r14; push r15; sub rsp,0x40. A moved
     -- RVA on another build must fail closed, not call an unknown function.
@@ -54298,6 +54312,14 @@ local NETC = (function()
     NETC.windowStart = 0
     NETC.windowCount = 0
     NETC.instanceCache = nil
+    NETC.hookPacket = nil
+    NETC.hookId = nil
+    NETC.hookIndex = nil
+    NETC.hookStop = false
+    NETC.hookBusy = false
+    NETC.hookSeen = 0
+    NETC.hookMutated = 0
+    NETC.hookErrors = 0
 
     local function mem()
         local api = rawget(_G, "Susano")
@@ -54374,6 +54396,13 @@ local NETC = (function()
         return true
     end
 
+    local function build_hook_packet()
+        local packet = {}
+        for i = 1, BODY + MAX_SIZE do packet[i] = 0 end
+        for i = 1, MAX_SIZE do packet[BODY + i] = 0xFF end
+        return packet
+    end
+
     function NETC.init()
         local m = mem()
         if not m then return false end
@@ -54391,6 +54420,7 @@ local NETC = (function()
             NETC.dataBuf = nil
             NETC.instanceCache = nil
         end
+        if not NETC.hookPacket then NETC.hookPacket = build_hook_packet() end
         if NETC.sendFn and NETC.vtable and NETC.dataBuf then
             if send_prologue_ok(NETC.sendFn) then return true end
             NETC.sendFn = nil
@@ -54508,7 +54538,7 @@ local NETC = (function()
             O.log("net: invalid lane")
             return false
         end
-        if NETC.busy then
+        if NETC.busy or NETC.hookId then
             O.log("net: lane busy")
             return false
         end
@@ -54604,7 +54634,141 @@ local NETC = (function()
         return true
     end
 
+    local function release_hook(id, label)
+        if NETC.hookId ~= id then return end
+        NETC.hookId = nil
+        NETC.hookIndex = nil
+        NETC.hookStop = false
+        local waitUntil = GetGameTimer() + 500
+        while NETC.hookBusy and GetGameTimer() < waitUntil do Citizen.Wait(10) end
+        NETC.hookBusy = false
+        local m = mem()
+        local unhook_ok = true
+        if m and type(m.Unhook) == "function" then
+            local ok, res = pcall(m.Unhook, id)
+            unhook_ok = ok and res ~= false
+        end
+        NETC.cooldownUntil = GetGameTimer() + 3000
+        local seen = NETC.hookSeen or 0
+        local mutated = NETC.hookMutated or 0
+        local errors = NETC.hookErrors or 0
+        NETC.hookSeen = 0
+        NETC.hookMutated = 0
+        NETC.hookErrors = 0
+        if not unhook_ok then O.log("net: %s unhook failed", label) end
+        if seen == 0 then
+            if errors > 0 then
+                O.log("net: %s no array update seen - errors %d", label, errors)
+            else
+                O.log("net: %s no array update seen", label)
+            end
+        elseif errors > 0 then
+            O.log("net: %s done - seen %d mutated %d errors %d", label, seen, mutated, errors)
+        else
+            O.log("net: %s done - seen %d mutated %d", label, seen, mutated)
+        end
+    end
+
+    local function mutate_packet(get, set)
+        if get(2) ~= HASH then return end
+        local ptr = get(3)
+        local len = get(4)
+        if type(ptr) ~= "number" or ptr == 0 or ptr == NETC.dataBuf then return end
+        if type(len) ~= "number" or len < BODY or len > BODY + MAX_SIZE then return end
+        if read_u8(ptr + 4) ~= NETC.hookIndex then return end
+        local elem = read_u16(ptr + 5)
+        local size = read_u16(ptr + 7)
+        if type(elem) ~= "number" or type(size) ~= "number" then return end
+        if elem > MAX_ELEM or size < 1 or size > MAX_SIZE then return end
+        if len ~= BODY + size then return end
+        local packet = NETC.hookPacket
+        if not packet then return end
+        for i = 0, BODY - 1 do
+            local b = read_u8(ptr + i)
+            if type(b) ~= "number" then return end
+            packet[i + 1] = b
+        end
+        local fill = HOOK_FILLS[(NETC.hookMutated % #HOOK_FILLS) + 1]
+        for i = 1, size do packet[BODY + i] = fill end
+        local m = mem()
+        if not m or type(m.WriteBytes) ~= "function" then return end
+        if m.WriteBytes(NETC.dataBuf, packet) == false then return end
+        set(3, NETC.dataBuf)
+        set(4, BODY + size)
+        NETC.hookSeen = NETC.hookSeen + 1
+        NETC.hookMutated = NETC.hookMutated + 1
+    end
+
+    local function mutate_hook(get, set)
+        if NETC.hookId == nil or NETC.hookIndex == nil or NETC.hookBusy then return nil end
+        NETC.hookBusy = true
+        local ok = pcall(mutate_packet, get, set)
+        NETC.hookBusy = false
+        if not ok then NETC.hookErrors = NETC.hookErrors + 1 end
+        return nil
+    end
+
+    function NETC.hook(index)
+        if index ~= 4 and index ~= 7 then
+            O.log("net: invalid lane")
+            return false
+        end
+        if NETC.busy or NETC.hookId ~= nil then
+            O.log("net: lane busy")
+            return false
+        end
+        local now = GetGameTimer()
+        if now < (NETC.cooldownUntil or 0) then
+            O.log("net: cooling down")
+            return false
+        end
+        if not NETC.init() then
+            O.log("net: not ready")
+            return false
+        end
+        local m = mem()
+        if not m or type(m.Hook) ~= "function" or type(m.Unhook) ~= "function" then
+            O.log("net: hook unavailable")
+            return false
+        end
+        local okh, id = pcall(m.Hook, NETC.sendFn, "v:pipl", mutate_hook)
+        if not okh or type(id) ~= "number" or id < 0 or id > 31 then
+            O.log("net: hook failed")
+            return false
+        end
+        local label = index == 4 and "A" or "B"
+        NETC.hookId = id
+        NETC.hookIndex = index
+        NETC.hookStop = false
+        NETC.hookBusy = false
+        NETC.hookSeen = 0
+        NETC.hookMutated = 0
+        NETC.hookErrors = 0
+        local trigger = index == 4 and "fire one shot" or "throw one sticky"
+        O.log("net: %s armed %ds - %s", label, math.floor(HOOK_MS / 1000), trigger)
+        local okThread = pcall(Citizen.CreateThread, function()
+            local deadline = GetGameTimer() + HOOK_MS
+            while NETC.hookId == id and not NETC.hookStop
+                and GetGameTimer() < deadline do
+                Citizen.Wait(HOOK_POLL)
+            end
+            release_hook(id, label)
+        end)
+        if not okThread then
+            release_hook(id, label)
+            O.log("net: thread failed")
+            return false
+        end
+        return true
+    end
+
     function NETC.stop()
+        if NETC.hookId ~= nil then
+            if NETC.hookStop then return true end
+            NETC.hookStop = true
+            O.log("net: stopped")
+            return true
+        end
         if not NETC.busy then return false end
         NETC.runId = (NETC.runId or 0) + 1
         NETC.busy = false
@@ -54667,12 +54831,12 @@ local function installNetCrash()
         {
             name = "Net array A",
             type = "action",
-            onClick = function() return NETC.start(4) end,
+            onClick = function() return NETC.hook(4) end,
         },
         {
             name = "Net array B",
             type = "action",
-            onClick = function() return NETC.start(7) end,
+            onClick = function() return NETC.hook(7) end,
         },
     }
     for i = #block, 1, -1 do
@@ -54717,8 +54881,8 @@ local function installNetCrash()
 end
 
 Menu.__vgd_installNetCrash = installNetCrash
-Menu.__vgd_netArrayA = function() return NETC.start(4) end
-Menu.__vgd_netArrayB = function() return NETC.start(7) end
+Menu.__vgd_netArrayA = function() return NETC.hook(4) end
+Menu.__vgd_netArrayB = function() return NETC.hook(7) end
 Menu.__vgd_netArrayStop = function() return NETC.stop() end
 
 -- ---------------------------------------------------------------------------
@@ -65217,7 +65381,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-15-r204"
+local MENU_REV = "2026-12-15-r205"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
