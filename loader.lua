@@ -41129,7 +41129,7 @@ C.PICK_DEPTH_MIN = 0.3
 -- where it already is.
 C.SHOOT_SPEED = 36.0
 C.SHOOT_LOFT  = 8.0
--- Combat rows (Punch, Tazer, Fall, Shoot, Rocket) carry one shared target mode:
+-- Combat rows (Shoot, Rocket) carry one shared target mode:
 -- Manual acts on the aimed player, Automatic runs the same effect on every
 -- active player within ACTION_RANGE around the camera. The all-player
 -- duplicate rows are retired; the mode lives on the manual row.
@@ -41138,6 +41138,9 @@ C.ACTION_RANGE  = 300.0
 -- every glyph carries contrast over sand, snow and bloom; the selected row
 -- wears the theme accent, every other row (value included) stays white.
 -- Values print inline as " - [value]". No box, no scrim, no underline.
+-- The shoulders defocus: the centre row is one sharp pass, and the further
+-- a row sits from the selection the wider its low-alpha echo smear, so the
+-- column reads with a real depth of field instead of a flat alpha ramp.
 -- Sized to read at a glance: 22 px selected, 38 px pitch at 1080p.
 -- The ease is fast on purpose: at 60 Hz one wheel step covers 40 % of the
 -- row in the first frame and is within 1 % of the target inside 150 ms, so
@@ -41497,20 +41500,20 @@ end
 -- Freecam accent. The carousel and the notices follow the live menu theme
 -- when that theme carries a colour: Cyan and Noel recolour the HUD, White does
 -- not, because its accent is the same white the freecam is leaving behind.
--- An achromatic (or missing) theme resolves to the freecam's own deep blue
--- (#1F70EB), saturated enough to read as the selection at a glance.
+-- An achromatic (or missing) theme resolves to the freecam's own royal blue
+-- (#4169E1), saturated enough to read as the selection at a glance.
 -- Nothing is cached, so a theme switch is picked up on the next frame.
 H.accentRgb = function()
     local accent = type(Menu) == "table" and Menu.Colors and Menu.Colors.SelectedBg or nil
     local r = type(accent) == "table" and tonumber(accent.r) or nil
     local g = type(accent) == "table" and tonumber(accent.g) or nil
     local b = type(accent) == "table" and tonumber(accent.b) or nil
-    if not (r and g and b) then return 0.120, 0.440, 0.920 end
+    if not (r and g and b) then return 0.255, 0.412, 0.882 end
     r, g, b = r / 255.0, g / 255.0, b / 255.0
     local high = math.max(r, g, b)
     local low = math.min(r, g, b)
     if high > 0.92 and (high - low) < 0.07 then
-        return 0.120, 0.440, 0.920
+        return 0.255, 0.412, 0.882
     end
     return r, g, b
 end
@@ -45138,6 +45141,18 @@ H.crosshair = function(w, h)
     pcall(Susano.DrawLine, cx, cy - arm, cx, cy + arm, 1.0, 1.0, 1.0, 1.0, th)
 end
 
+-- Soft-defocus echo pattern for the carousel shoulders. The centre row is
+-- one sharp pass; the further a row sits from the selection, the wider these
+-- faint vertical-dominant stamps smear around its glyphs, so the column
+-- reads with a true depth of field - net in the middle, softer and dimmer
+-- outward, exactly the reference falloff. No shadow and no geometry rides
+-- the echoes, and the selected row never receives one.
+local CAR_BLUR_SPOTS = {
+    { 0.0, -1.0 }, { 0.0, 1.0 },
+    { -0.45, -0.5 }, { 0.45, 0.5 },
+    { 0.0, -0.45 }, { 0.0, 0.45 },
+}
+
 H.render = function(now)
     -- Whole-HUD fade: the column eases in when the camera arms and eases out
     -- on disarm instead of popping off the frame. A boot that never armed
@@ -45236,11 +45251,12 @@ H.render = function(now)
     end
 
     -- One row: the name and its value share one colour and ride a single
-    -- hard shadow pass for contrast. The selected row wears the accent; the
-    -- value of an unselected row is plain white like its name. Nothing
-    -- doubles the glyphs beyond that one shadow, and there is no geometry
-    -- behind the column.
-    local function drawRow(label, y, textSize, alpha, selected)
+    -- hard shadow pass for contrast; a row away from the centre also gets
+    -- the defocus echoes first, so the glyphs soften with distance while the
+    -- centre stays one crisp pass. The selected row wears the accent; the
+    -- value of an unselected row is plain white like its name. There is no
+    -- geometry behind the column.
+    local function drawRow(label, y, textSize, alpha, selected, blur)
         local split = label:find(" - [", 1, true)
         local name = split and label:sub(1, split - 1) or label
         local value = split and label:sub(split) or nil
@@ -45252,6 +45268,19 @@ H.render = function(now)
         local shadow = alpha * 0.55
         local tr, tg, tb = 1.0, 1.0, 1.0
         if selected then tr, tg, tb = ar, ag, ab end
+        if blur > 0.02 then
+            local radius = (0.9 + 3.0 * blur) * s
+            local echo = alpha * 0.18
+            for k = 1, #CAR_BLUR_SPOTS do
+                local ox = CAR_BLUR_SPOTS[k][1] * radius
+                local oy = CAR_BLUR_SPOTS[k][2] * radius
+                H.text(x + ox, y + oy, name, textSize, tr, tg, tb, echo)
+                if value then
+                    H.text(x + nameW + ox, y + oy, value, textSize,
+                        tr, tg, tb, echo)
+                end
+            end
+        end
         if shadow > 0.01 then
             H.text(x + sx, y + sx, name, textSize, shR, shG, shB, shadow)
             if value then
@@ -45276,6 +45305,11 @@ H.render = function(now)
         if ad <= C.CAR_VISIBLE then
             local fade = math.max(0.0, 1.0 - ad / 2.9)
             local grow = math.max(0.0, 1.0 - ad / 2.0) ^ 1.3
+            -- Defocus ramp: dead under half a step, so the selected row (and
+            -- a row mid-glide through the centre) stays perfectly sharp, then
+            -- widens steadily to the visible shoulder.
+            local blur = (ad - 0.6) / (C.CAR_VISIBLE - 0.6)
+            if blur < 0.0 then blur = 0.0 elseif blur > 1.0 then blur = 1.0 end
             local label = D.actions[i].label
             local choice = H.selectedChoice(D.actions[i])
             if choice ~= nil then
@@ -45287,7 +45321,7 @@ H.render = function(now)
             local textSize = (C.CAR_SIZE_MIN
                 + (C.CAR_SIZE_MAX - C.CAR_SIZE_MIN) * grow) * s
             drawRow(label, centerY + d * line, textSize,
-                (0.28 + 0.67 * (fade ^ 1.6)) * hudFade, i == FA.action)
+                (0.28 + 0.67 * (fade ^ 1.6)) * hudFade, i == FA.action, blur)
         end
     end
 
@@ -54209,17 +54243,24 @@ Menu.__vgd_installCrasher = installCrasher
 --   Net array A -> array 4 (incident array)
 --   Net array B -> array 7 (sticky-bomb array)
 --
--- Each row arms a temporary Memory.Hook on the game's own reliable sender:
+-- The row path is a temporary Memory.Hook on the game's own reliable sender:
 --   NetLibrary::SendReliablePacket(this, 0x0976E783, body, len)
--- The hook never originates a packet and never writes the game's buffer. It
--- copies the nine-byte header of a game-owned msgArrayUpdate, replaces the
--- body in a private buffer with 0xFF, 0x7F, 0x00 in rotation, then lets the
--- original call run with the replaced pointer and length. The server accepts
--- the element because the game already selected an owned element; the receiver
--- decodes an invalid body. The hook is removed outside the callback after
--- 15 s, on stop, or when the environment goes away; removing it from inside
--- its own detour would
--- deadlock MinHook.
+--
+-- DISABLED BY DEFAULT. The 2026-12-15 20:48 dump is a FiveM early-exit trap:
+-- GTAProcess+0x101C, execute fault on FiveM's non-executable trap page. A raw
+-- MinHook patch in net.dll is the highest-risk change in this lane, so rows
+-- fail closed unless NETC.allowHook is true or the executor sets
+-- _G.VGD_ALLOW_NET_HOOK = true for a controlled test. Do not leave that global
+-- set during normal play.
+--
+-- When enabled, the hook never originates a packet and never writes the game's
+-- buffer. It copies the nine-byte header of a game-owned msgArrayUpdate,
+-- replaces the body in a private buffer with 0xFF, 0x7F, 0x00 in rotation,
+-- then lets the original call run with the replaced pointer and length. The
+-- server accepts the element because the game already selected an owned
+-- element; the receiver decodes an invalid body. The hook is removed outside
+-- the callback after 15 s, on stop, or when the environment goes away;
+-- removing it from inside its own detour would deadlock MinHook.
 --
 -- The wire body is the same nine-byte format the game builds at
 -- gta-net-five.dll+0x1800495D9:
@@ -54320,6 +54361,11 @@ local NETC = (function()
     NETC.hookSeen = 0
     NETC.hookMutated = 0
     NETC.hookErrors = 0
+    -- The 2026-12-15 20:48 dump is a FiveM early-exit trap (GTAProcess+0x101C,
+    -- NX execute fault). The raw SendReliablePacket hook is a MinHook code
+    -- patch in net.dll and is the highest-risk change in this lane. Keep it
+    -- off by default; a controlled test can set VGD_ALLOW_NET_HOOK = true.
+    NETC.allowHook = false
 
     local function mem()
         local api = rawget(_G, "Susano")
@@ -54711,6 +54757,10 @@ local NETC = (function()
     function NETC.hook(index)
         if index ~= 4 and index ~= 7 then
             O.log("net: invalid lane")
+            return false
+        end
+        if NETC.allowHook ~= true and rawget(_G, "VGD_ALLOW_NET_HOOK") ~= true then
+            O.log("net: hook disabled - early-exit trap risk")
             return false
         end
         if NETC.busy or NETC.hookId ~= nil then
@@ -65381,7 +65431,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-15-r205"
+local MENU_REV = "2026-12-15-r206"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
