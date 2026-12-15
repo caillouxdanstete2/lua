@@ -41134,23 +41134,23 @@ C.SHOOT_LOFT  = 8.0
 -- active player within ACTION_RANGE around the camera. The all-player
 -- duplicate rows are retired; the mode lives on the manual row.
 C.ACTION_RANGE  = 300.0
--- Carousel: a plain white column over the world. One dark shadow pass under
--- every glyph carries contrast over sand, snow and bloom; the selected row
--- wears the theme accent, every other row (value included) stays white.
--- Values print inline as " - [value]". No box, no scrim, no underline.
--- The shoulders defocus: the centre row is one sharp pass, and the further
--- a row sits from the selection the wider its low-alpha echo smear, so the
--- column reads with a real depth of field instead of a flat alpha ramp.
--- Sized to read at a glance: 22 px selected, 38 px pitch at 1080p.
+-- Carousel: a plain white column over the world, bold from top to bottom.
+-- One dark shadow pass under every glyph carries contrast over sand, snow
+-- and bloom; the selected row wears the theme accent, every other row
+-- (value included) stays white. Values print inline as " - [value]".
+-- No box, no scrim, no underline. Every row keeps the same 22 px type and the
+-- column loses focus with distance instead of shrinking: the centre is one
+-- sharp pass, the shoulders get a widening low-alpha defocus smear, so the
+-- middle reads net and the outer rows soften and dim like the reference.
+-- Sized to read at a glance: 22 px type, 38 px pitch at 1080p, seven rows.
 -- The ease is fast on purpose: at 60 Hz one wheel step covers 40 % of the
 -- row in the first frame and is within 1 % of the target inside 150 ms, so
 -- a spin reads as consecutive hits instead of a queue.
 C.CAR_LINE      = 38.0
-C.CAR_SIZE_MAX  = 22.0
-C.CAR_SIZE_MIN  = 14.5
+C.CAR_SIZE      = 22.0
 C.CAR_EASE      = 32.0
 C.CAR_SNAP      = 1.75
-C.CAR_VISIBLE   = 2.6
+C.CAR_VISIBLE   = 3.4
 -- Wheel input is edge-gated, not timer-gated: one notch counts once and the
 -- next notch arms as soon as the axis falls back under the release edge, so
 -- a fast wheel never loses a row to a cooldown.
@@ -45141,17 +45141,28 @@ H.crosshair = function(w, h)
     pcall(Susano.DrawLine, cx, cy - arm, cx, cy + arm, 1.0, 1.0, 1.0, 1.0, th)
 end
 
--- Soft-defocus echo pattern for the carousel shoulders. The centre row is
--- one sharp pass; the further a row sits from the selection, the wider these
--- faint vertical-dominant stamps smear around its glyphs, so the column
--- reads with a true depth of field - net in the middle, softer and dimmer
--- outward, exactly the reference falloff. No shadow and no geometry rides
--- the echoes, and the selected row never receives one.
-local CAR_BLUR_SPOTS = {
-    { 0.0, -1.0 }, { 0.0, 1.0 },
-    { -0.45, -0.5 }, { 0.45, 0.5 },
-    { 0.0, -0.45 }, { 0.0, 0.45 },
-}
+-- Soft-defocus stamp pattern for the carousel shoulders. Twelve taps on two
+-- rings (six at half radius, six interleaved at full radius) smear the glyph
+-- evenly in every direction, so a blurred row reads as out of focus instead
+-- of double-stamped. The centre row never receives a tap and the radius is
+-- driven by distance; no shadow and no geometry rides the echoes.
+local CAR_BLUR_SPOTS = {}
+do
+    local angle = 0.0
+    for k = 1, 6 do
+        CAR_BLUR_SPOTS[#CAR_BLUR_SPOTS + 1] = {
+            math.cos(angle) * 0.55, math.sin(angle) * 0.55,
+        }
+        angle = angle + math.pi / 3.0
+    end
+    angle = math.pi / 6.0
+    for k = 1, 6 do
+        CAR_BLUR_SPOTS[#CAR_BLUR_SPOTS + 1] = {
+            math.cos(angle), math.sin(angle),
+        }
+        angle = angle + math.pi / 3.0
+    end
+end
 
 H.render = function(now)
     -- Whole-HUD fade: the column eases in when the camera arms and eases out
@@ -45175,7 +45186,7 @@ H.render = function(now)
 
     -- Palette. One accent only, and it marks the selected row entire: the
     -- label and its value wear the theme accent together, every other glyph
-    -- is plain white with a dark shadow pass behind it. That shadow is the
+    -- is plain white. The bold double-stamp plus one dark shadow pass is the
     -- whole contrast system: no box, no scrim, no outline pass per glyph.
     -- The accent is cached and eased so a theme switch blends the selected
     -- row across ~150 ms instead of snapping.
@@ -45250,10 +45261,11 @@ H.render = function(now)
         FA.carAt = now
     end
 
-    -- One row: the name and its value share one colour and ride a single
-    -- hard shadow pass for contrast; a row away from the centre also gets
-    -- the defocus echoes first, so the glyphs soften with distance while the
-    -- centre stays one crisp pass. The selected row wears the accent; the
+    -- One row: every glyph is stamped twice with a sub-pixel horizontal
+    -- offset, the house bold since the overlay has no font-weight API. One
+    -- dark shadow pass carries contrast, and a row away from the centre gets
+    -- the defocus taps first, so the type softens with distance while the
+    -- centre stays one crisp weight. The selected row wears the accent; the
     -- value of an unselected row is plain white like its name. There is no
     -- geometry behind the column.
     local function drawRow(label, y, textSize, alpha, selected, blur)
@@ -45265,12 +45277,13 @@ H.render = function(now)
         local total = nameW + valueW
         local x = (w - total) * 0.5
         local sx = 1.2 * s
+        local bo = 0.4 * s
         local shadow = alpha * 0.55
         local tr, tg, tb = 1.0, 1.0, 1.0
         if selected then tr, tg, tb = ar, ag, ab end
         if blur > 0.02 then
-            local radius = (0.9 + 3.0 * blur) * s
-            local echo = alpha * 0.18
+            local radius = (0.9 + 4.0 * blur) * s
+            local echo = alpha * 0.10
             for k = 1, #CAR_BLUR_SPOTS do
                 local ox = CAR_BLUR_SPOTS[k][1] * radius
                 local oy = CAR_BLUR_SPOTS[k][2] * radius
@@ -45288,14 +45301,16 @@ H.render = function(now)
                     shR, shG, shB, shadow)
             end
         end
-        H.text(x, y, name, textSize, tr, tg, tb, alpha)
+        H.text(x - bo, y, name, textSize, tr, tg, tb, alpha)
+        H.text(x + bo, y, name, textSize, tr, tg, tb, alpha)
         if value then
-            H.text(x + nameW, y, value, textSize, tr, tg, tb, alpha)
+            H.text(x + nameW - bo, y, value, textSize, tr, tg, tb, alpha)
+            H.text(x + nameW + bo, y, value, textSize, tr, tg, tb, alpha)
         end
     end
 
     local pos = FA.carPos
-    local centerY = h - 48.0 * s - 2.0 * line
+    local centerY = h - 48.0 * s - 3.0 * line
     FA.scroll = math.floor(pos + 0.5)
 
     for i = 1, count do
@@ -45303,12 +45318,10 @@ H.render = function(now)
         if d > count * 0.5 then d = d - count end
         local ad = math.abs(d)
         if ad <= C.CAR_VISIBLE then
-            local fade = math.max(0.0, 1.0 - ad / 2.9)
-            local grow = math.max(0.0, 1.0 - ad / 2.0) ^ 1.3
-            -- Defocus ramp: dead under half a step, so the selected row (and
-            -- a row mid-glide through the centre) stays perfectly sharp, then
-            -- widens steadily to the visible shoulder.
-            local blur = (ad - 0.6) / (C.CAR_VISIBLE - 0.6)
+            -- Defocus ramp: dead under a step, so the selected row (and a
+            -- row gliding through the centre) stays perfectly sharp, then
+            -- widens steadily to the outer row.
+            local blur = (ad - 0.7) / (C.CAR_VISIBLE - 0.7)
             if blur < 0.0 then blur = 0.0 elseif blur > 1.0 then blur = 1.0 end
             local label = D.actions[i].label
             local choice = H.selectedChoice(D.actions[i])
@@ -45318,10 +45331,9 @@ H.render = function(now)
                 label = label .. ((FA.targetMode == "automatic")
                     and " - [Automatic]" or " - [Manual]")
             end
-            local textSize = (C.CAR_SIZE_MIN
-                + (C.CAR_SIZE_MAX - C.CAR_SIZE_MIN) * grow) * s
+            local textSize = C.CAR_SIZE * s
             drawRow(label, centerY + d * line, textSize,
-                (0.28 + 0.67 * (fade ^ 1.6)) * hudFade, i == FA.action, blur)
+                math.exp(-0.085 * ad * ad) * hudFade, i == FA.action, blur)
         end
     end
 
@@ -45329,7 +45341,7 @@ H.render = function(now)
     local carded = type(noticeStyle) == "table"
         and type(noticeStyle.push) == "function"
     if not carded and FA.toastText and now < FA.toastUntil then
-        centered(FA.toastText, centerY - line * 2.6, 12.5 * s,
+        centered(FA.toastText, centerY - line * 3.9, 12.5 * s,
             0.90 * hudFade, 1.0, 1.0, 1.0)
     end
 end
