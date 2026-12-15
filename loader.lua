@@ -31584,7 +31584,6 @@ A._pedHostile = {}
 A._pedModelSafe = {}
 A._pedLastCount = 0
 A._pedLastAt = 0
-A._pedLastLog = 0
 A._pedPoolLast = 0
 A._pedHoldScheduled = false
 A._pedGuardReadyAt = 0
@@ -31603,7 +31602,6 @@ A._objectOwner = {}
 A._objectHostile = {}
 A._objectLastCount = 0
 A._objectLastAt = 0
-A._objectLastLog = 0
 A._objectPoolLast = 0
 A._objectHoldScheduled = false
 A._objectGuardReadyAt = 0
@@ -33627,11 +33625,6 @@ function A.pedGuardScan(warmup)
     end
 
     stats.quarantined = count
-    if added > 0 and clock - (A._pedLastLog or 0) > 5000 then
-        A._pedLastLog = clock
-        O.log("protection: quarantined %d/%d near=%d known=%d crash=%d new=%d",
-            added, total, near, known, crashCount, newCount)
-    end
     if count > 0 then ensurePedHold() end
     return added
 end
@@ -34109,11 +34102,6 @@ function A.objectGuardScan(warmup)
     end
 
     A.stats.objectGuard.quarantined = count
-    if added > 0 and clock - (A._objectLastLog or 0) > 5000 then
-        A._objectLastLog = clock
-        O.log("protection: object guard quarantined %d/%d new=%d known=%d",
-            added, total, newCount, knownNew)
-    end
     if count > 0 then A._ensureObjectHold() end
     return added
 end
@@ -52247,9 +52235,6 @@ local function hideMenu(fromFrame)
         and type(Susano) == "table" and type(Susano.ResetFrame) == "function" then
         pcall(Susano.ResetFrame)
     end
-    if type(O) == "table" and type(O.log) == "function" then
-        O.log("delete: menu hidden")
-    end
     return true
 end
 
@@ -52295,14 +52280,7 @@ local function deleteTick(fromFrame)
         -- The library owns Backspace inside a category. Leave that branch
         -- untouched and only add the main-page close the library lacks.
         if Menu.OpenedCategory ~= nil then return false end
-        if type(O) == "table" and type(O.log) == "function" then
-            O.log("delete: backspace close")
-        end
         return hideMenu(fromFrame)
-    end
-
-    if type(O) == "table" and type(O.log) == "function" then
-        O.log("delete: edge (category=%s)", tostring(Menu.OpenedCategory))
     end
 
     -- Main page: close. This is the action the operator asked for and the one
@@ -57395,6 +57373,7 @@ local function installLumiaFeatures()
         ["Banner"] = true,
         ["Animations"] = true,
         ["Notifications"] = true,
+        ["Target Actions"] = true,
     }
 
     local LF_COLORS = {
@@ -61579,6 +61558,7 @@ local function installLumiaFeatures()
 
     function LF.ExtraReleaseExtra()
         LF.ExtraStopTarget()
+        if type(LF.TargetActionsStop) == "function" then pcall(LF.TargetActionsStop) end
         X.antiComs = false
         X.antiFire = false
         X.antiVdmOn = false
@@ -62277,6 +62257,7 @@ local function installLumiaFeatures()
     end
 
     function LF.ExtraDrawOverlay()
+        if type(LF.TargetActionsFrame) == "function" then pcall(LF.TargetActionsFrame) end
         local now = GetGameTimer()
         if X.fakeBanUntil and now < X.fakeBanUntil then
             local width, height = 1920, 1080
@@ -63393,14 +63374,14 @@ local function installLumiaFeatures()
             X.antiBringPos = { x = pos.x, y = pos.y, z = pos.z }
         end, 0)
         O.every("lfx_binds", 50, LF.ExtraBindTick, 0)
+        O.every("lfx_target_actions", 16, LF.TargetActionsTick, 0)
         O.every("lfx_extra_cleanup", 5000, function()
             LF.CleanupTracked(LF.extraTracked)
         end, 0)
     end
 
-    function LF.BreakWheels()
-        local ped, veh = LF.ExtraTargetVehicle()
-        if veh == 0 then return false end
+    function LF.BreakWheelsOn(veh)
+        if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
         LF.ExtraControl(veh)
         for wheel = 0, 7 do
             local ok = pcall(BreakOffVehicleWheel, veh, wheel, true, true, false)
@@ -63410,6 +63391,12 @@ local function installLumiaFeatures()
         end
         LFNotify("Wheels broken", LF_COLORS.green)
         return true
+    end
+
+    function LF.BreakWheels()
+        local ped, veh = LF.ExtraTargetVehicle()
+        if veh == 0 then return false end
+        return LF.BreakWheelsOn(veh)
     end
 
     function LF.BurstAllTires()
@@ -63489,6 +63476,11 @@ local function installLumiaFeatures()
     function LF.NpcHijack()
         local ped, veh = LF.ExtraTargetVehicle()
         if veh == 0 then return false end
+        return LF.NpcHijackVehicle(veh)
+    end
+
+    function LF.NpcHijackVehicle(veh)
+        if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
         LF.ExtraControl(veh)
         local driver = GetPedInVehicleSeat(veh, -1)
         if driver and driver ~= 0 then
@@ -64012,6 +64004,9 @@ function LF.LaunchTargetPed(ped, mode, opts)
             if LF.self.waterBreath then
                 pcall(SetPedMaxTimeUnderwater, ped, 100000.0)
             end
+            if type(LF.SelfExtraTick) == "function" then
+                pcall(LF.SelfExtraTick, ped)
+            end
         end, 0)
 
         O.every("lf_freeze", 100, function()
@@ -64284,6 +64279,12 @@ function LF.LaunchTargetPed(ped, mode, opts)
                 value and LF_COLORS.green or LF_COLORS.grey)
             return value
         end))
+        Add(selfTab, Toggle("Semi God Mode", false, function(value)
+            LF.self.semiGod = value and true or false
+            LFNotify(value and "Semi god mode enabled" or "Semi god mode disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return LF.self.semiGod
+        end))
         Add(selfTab, Toggle("Infinite Stamina", false, function(value)
             LF.self.stamina = value
             LFNotify(value and "Infinite stamina enabled" or "Infinite stamina disabled",
@@ -64329,6 +64330,35 @@ function LF.LaunchTargetPed(ped, mode, opts)
         Add(selfTab, Sep("Recovery"))
         Add(selfTab, Action("Revive", function()
             LFRunMenuAction("ActionRevive", false)
+        end))
+        Add(selfTab, Slider("Give Health", 100, 0, 100, 1, function(value)
+            local ped = PlayerPedId()
+            if not LFIsPed(ped) then return end
+            local health = math.floor(100 + (tonumber(value) or 0))
+            if health > 200 then health = 200 end
+            pcall(SetEntityHealth, ped, health)
+        end))
+        Add(selfTab, Slider("Give Armour", 0, 0, 100, 1, function(value)
+            local ped = PlayerPedId()
+            if not LFIsPed(ped) then return end
+            pcall(SetPedArmour, ped, math.floor(tonumber(value) or 0))
+        end))
+        Add(selfTab, Toggle("Auto Revive", false, function(value)
+            LF.self.autoRevive = value and true or false
+            LF.self.autoReviveAt = 0
+            LFNotify(value and "Auto revive enabled" or "Auto revive disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return LF.self.autoRevive
+        end))
+        Add(selfTab, Toggle("Auto Give Armour", false, function(value)
+            LF.self.autoArmour = value and true or false
+            if LF.self.autoArmour then
+                local ped = PlayerPedId()
+                if LFIsPed(ped) then pcall(SetPedArmour, ped, 100) end
+            end
+            LFNotify(value and "Auto armour enabled" or "Auto armour disabled",
+                value and LF_COLORS.green or LF_COLORS.grey)
+            return LF.self.autoArmour
         end))
         Add(selfTab, Action("Max Health", function()
             LFRunMenuAction("ActionMaxHealth", false)
@@ -65093,6 +65123,12 @@ function LF.LaunchTargetPed(ped, mode, opts)
         Add(serverTab, Action("Give Car (VRP)", function()
             LF.VrpGiveCar()
         end))
+
+        Add(onlineTab, Sep("Target Actions"))
+        LF.items.extraTargetActions = Add(onlineTab,
+            Toggle("Target Actions", true, function(value)
+                return LF.TargetActionsSetEnabled(value)
+            end))
 
         Add(onlineTab, Sep("Player Control"))
         LF.items.extraTalkSpectated = Add(onlineTab,
@@ -66371,7 +66407,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-15-r207"
+local MENU_REV = "2026-12-15-r208"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
