@@ -54238,27 +54238,24 @@ Menu.__vgd_installCrasher = installCrasher
 --   Net array A -> array 4 (incident array)
 --   Net array B -> array 7 (sticky-bomb array)
 --
--- The row path is a temporary Memory.Hook on the game's own reliable sender:
+-- The row path is the game's own reliable sender, called directly:
 --   NetLibrary::SendReliablePacket(this, 0x0976E783, body, len)
 --
--- DISABLED BY DEFAULT. The 2026-12-15 20:48 dump is a FiveM early-exit trap:
--- GTAProcess+0x101C, execute fault on FiveM's non-executable trap page. A raw
--- MinHook patch in net.dll is the highest-risk change in this lane, so rows
--- fail closed unless NETC.allowHook is true or the executor sets
--- _G.VGD_ALLOW_NET_HOOK = true for a controlled test. Do not leave that global
--- set during normal play.
+-- Raw by default. The 2026-12-15 20:48 dump is a FiveM early-exit trap:
+-- GTAProcess+0x101C, execute fault on FiveM's non-executable trap page. A
+-- MinHook code patch in net.dll is the highest-risk change in this lane, so
+-- the hook path is opt-in only (NETC.allowHook = true or
+-- _G.VGD_ALLOW_NET_HOOK = true). Rows never install it by default.
 --
--- When enabled, the hook never originates a packet and never writes the game's
--- buffer. It copies the nine-byte header of a game-owned msgArrayUpdate,
--- replaces the body in a private buffer with 0xFF, 0x7F, 0x00 in rotation,
--- then lets the original call run with the replaced pointer and length. The
--- server accepts the element because the game already selected an owned
--- element; the receiver decodes an invalid body. The hook is removed outside
--- the callback after 15 s, on stop, or when the environment goes away;
--- removing it from inside its own detour would deadlock MinHook.
+-- When the hook is enabled it copies the nine-byte header of a game-owned
+-- msgArrayUpdate, replaces the body in a private buffer with 0xFF, 0x7F, 0x00
+-- in rotation, then lets the original call run with the replaced pointer and
+-- length. The hook is removed outside the callback after 15 s, on stop, or
+-- when the environment goes away; removing it from inside its own detour
+-- would deadlock MinHook.
 --
--- The wire body is the same nine-byte format the game builds at
--- gta-net-five.dll+0x1800495D9:
+-- The wire body is the game's nine-byte format, b3889
+-- gta-net-five.dll+0x1800496A9:
 --
 --   u32 messageHash (0x0976E783)
 --   u8  index
@@ -54266,34 +54263,26 @@ Menu.__vgd_installCrasher = installCrasher
 --   u16 byteSize
 --   u8  body[byteSize]
 --
--- element 0..49 (the server rejects 50 and above), byteSize 1..128. The relay
--- excludes the sender's slot, so the operator cannot receive the update it
--- emits. A game-side update is required to create the packet: fire one shot
--- (array 4) or throw one sticky (array 7) during the window.
+-- The live b3889 handler receive path at gta-net-five.dll+0x180048DE0 compares
+-- the element index against handler+0xF8 (max slots), while the sender loop
+-- at +0x180049240 iterates handler+0xF6 (current count). The mismatch is the
+-- target: raw packets carry a slot index inside 0..49 with an invalid body.
 --
--- The direct burst path in NETC.start is retained for diagnostics and tests.
--- It uses the same sender and format, one packet per 16 ms, capped at 70 per
--- rolling second. The server accepts 75/s sustained and 125 in a burst; a full
--- method is 7 profiles x 50 elements = 350 packets. The hook path is the only
--- row path because it reuses the game's owned element instead of guessing at
--- ownership. The raw path resolves the singleton from the exact global or a
--- bounded PE .data scan; the hook path only needs the validated send export.
---
--- The NetLibrary singleton is read from net.dll+0xE7A38 (Create stores it
--- there) and accepted only if the object's first qword is the
--- ??_7NetLibrary vtable and both the connection object at +0x20 and its
--- refcount block at +0x28 are non-null. +0x48 is not a connection state on
--- b3751 (a live instance reads 0x416A26 there); it is never used as a gate.
--- The resolved send export is accepted only if its b3751 prologue matches, so
--- a moved RVA on another build fails closed instead of hooking unknown code.
--- No native, no entity, no event, no resource injection.
+-- The direct burst path in NETC.start uses the same sender and format, one
+-- packet per 16 ms, capped at 70 per rolling second, 7 profiles x 50 elements
+-- = 350 packets. The singleton is resolved from the global fast path or a
+-- bounded PE writable-section pointer scan and accepted only if the object's
+-- first qword is the ??_7NetLibrary vtable and both +0x20 and +0x28 are
+-- non-null. b3889 exports: SendReliablePacket 0x4C3A0, vtable 0x96B18;
+-- prologue is unchanged. No native, no entity, no event, no resource
+-- injection.
 -- ---------------------------------------------------------------------------
 local NETC = (function()
     local NETC = {}
 
     local GLOBAL_RVA = 0xE7A38
-    local VT_RVA = 0x96A28
-    local SEND_RVA = 0x4C5C0
+    local VT_RVA = 0x96B18
+    local SEND_RVA = 0x4C3A0
     local HASH = 0x0976E783
     local MAX_ELEM = 49
     local MAX_SIZE = 128
@@ -54304,8 +54293,8 @@ local NETC = (function()
     local HOOK_POLL = 100
     local HOOK_FILLS = { 0xFF, 0x7F, 0x00 }
     local BODY = 9
-    -- b3751 prologue: push rdi; push r14; push r15; sub rsp,0x40. A moved
-    -- RVA on another build must fail closed, not call an unknown function.
+    -- b3889 prologue: push rdi; push r14; push r15; sub rsp,0x40. Same bytes
+    -- as b3751; a moved RVA on another build still fails closed.
     local SEND_PROLOGUE = { 0x40, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x40 }
 
     local PROFILES = {
@@ -54721,28 +54710,31 @@ local NETC = (function()
             O.log("net: probe no gta-net")
             return false
         end
-        local mgr = read_u64(gbase + 0x1A1540)
-        O.log("net: probe arr%d gta=%x mgr=%x", index, gbase, mgr or 0)
-        if type(mgr) ~= "number" or mgr == 0 or not valid(mgr) then
-            O.log("net: probe mgr invalid")
+        local mgr = read_u64(gbase + 0x1A15C0)
+        local ctx = type(mgr) == "number" and mgr ~= 0 and read_u64(mgr) or nil
+        local getter = read_u64(gbase + 0x103438)
+        O.log("net: probe arr%d mgr=%x ctx=%x get=%x",
+            index, mgr or 0, ctx or 0, getter or 0)
+        if type(mgr) ~= "number" or mgr == 0 or not valid(mgr)
+            or type(ctx) ~= "number" or ctx == 0 or not valid(ctx)
+            or type(getter) ~= "number" or getter == 0 or not valid(getter) then
+            O.log("net: probe manager invalid")
             return false
         end
-        local found = 0
-        for off = 0, 0x1F8, 8 do
-            local p = read_u64(mgr + off)
-            if p and p ~= 0 and valid(p) then
-                local vt = read_u64(p)
-                local count = read_u16(p + 0xF6)
-                local max = read_u8(p + 0xF8)
-                if vt and vt ~= 0 and type(count) == "number" and type(max) == "number"
-                    and count <= 64 and max <= 128 then
-                    O.log("net: probe mgr+%x -> %x vt=%x n=%d max=%d", off, p, vt, count, max)
-                    found = found + 1
-                    if found >= 8 then break end
-                end
-            end
+        if type(m.Call) ~= "function" then
+            O.log("net: probe call unavailable")
+            return false
         end
-        if found == 0 then O.log("net: probe no handler-shaped pointer") end
+        local okh, handler = pcall(m.Call, getter, "p:pii", ctx, index, 0)
+        if not okh or type(handler) ~= "number" or handler == 0 or not valid(handler) then
+            O.log("net: probe no handler")
+            return false
+        end
+        local vt = read_u64(handler)
+        local count = read_u16(handler + 0xF6)
+        local max = read_u8(handler + 0xF8)
+        O.log("net: probe arr%d handler=%x vt=%x count=%d max=%d",
+            index, handler, vt or 0, count or 0, max or 0)
         return true
     end
 
@@ -54844,6 +54836,13 @@ local NETC = (function()
         return true
     end
 
+    function NETC.fire(index)
+        if NETC.allowHook == true or rawget(_G, "VGD_ALLOW_NET_HOOK") == true then
+            return NETC.hook(index)
+        end
+        return NETC.start(index)
+    end
+
     function NETC.stop()
         if NETC.hookId ~= nil then
             if NETC.hookStop then return true end
@@ -54913,12 +54912,12 @@ local function installNetCrash()
         {
             name = "Net array A",
             type = "action",
-            onClick = function() return NETC.hook(4) end,
+            onClick = function() return NETC.fire(4) end,
         },
         {
             name = "Net array B",
             type = "action",
-            onClick = function() return NETC.hook(7) end,
+            onClick = function() return NETC.fire(7) end,
         },
     }
     for i = #block, 1, -1 do
@@ -54963,8 +54962,8 @@ local function installNetCrash()
 end
 
 Menu.__vgd_installNetCrash = installNetCrash
-Menu.__vgd_netArrayA = function() return NETC.hook(4) end
-Menu.__vgd_netArrayB = function() return NETC.hook(7) end
+Menu.__vgd_netArrayA = function() return NETC.fire(4) end
+Menu.__vgd_netArrayB = function() return NETC.fire(7) end
 Menu.__vgd_netArrayStop = function() return NETC.stop() end
 Menu.__vgd_netProbe = function(index) return NETC.probe(index or 4) end
 
@@ -57296,6 +57295,7 @@ local function installLumiaFeatures()
         self = {
             god = false, invisible = false, stamina = false,
             noRagdoll = false, freeze = false, noCrits = false, waterBreath = false,
+            semiGod = false, autoRevive = false, autoReviveAt = 0, autoArmour = false,
         },
         freezeHandle = 0,
         freezeVehicle = 0,
@@ -61188,6 +61188,13 @@ local function installLumiaFeatures()
         LFSetFreeze(false)
         LF.self.noCrits = false
         LF.self.waterBreath = false
+        LF.self.semiGod = false
+        LF.self.autoRevive = false
+        LF.self.autoReviveAt = 0
+        LF.self.autoArmour = false
+        if LF.items.giveHealth then LF.items.giveHealth.value = 100 end
+        if LF.items.giveArmour then LF.items.giveArmour.value = 0 end
+        if type(LF.TargetActionsReset) == "function" then pcall(LF.TargetActionsReset) end
         if LF.freecam then
             if LF.freecamMode == "st" then
                 if type(ST) == "table" and type(ST.toggleFreecam) == "function" then
@@ -62358,12 +62365,8 @@ local function installLumiaFeatures()
     -- engine, the synced ragdoll request and real bullet / spawn paths.
     -- =====================================================================
     LF.ta = LF.ta or {
-        enabled = true,
-        index = 1,
-        scroll = 1.0,
-        shootWeapon = 1,
-        shootVehicle = 1,
-        heli = 1,
+        enabled = true, index = 1, scroll = 1.0,
+        shootWeapon = 1, shootVehicle = 1, heli = 1,
     }
     do
         local ta = LF.ta
@@ -62373,24 +62376,33 @@ local function installLumiaFeatures()
         if type(ta.shootWeapon) ~= "number" then ta.shootWeapon = 1 end
         if type(ta.shootVehicle) ~= "number" then ta.shootVehicle = 1 end
         if type(ta.heli) ~= "number" then ta.heli = 1 end
+        local blue, green, red = LF_COLORS.blue, LF_COLORS.green, LF_COLORS.red
+        local notify = LFNotify
+        local pc, GEC = pcall, GetEntityCoords
 
         local TA_HALF_VIS = 3
         local TA_SELECTED = { 0.235, 0.62, 1.0 }
         local TA_OUTLINE = { 255, 70, 70, 255 }
         local TA_MAX_DIST = 250.0
-
         local TA_WEAPONS = {
-            { "Pistol", "WEAPON_PISTOL", 20 },
-            { "Combat Pistol", "WEAPON_COMBATPISTOL", 22 },
-            { "AP Pistol", "WEAPON_APPISTOL", 20 },
-            { "Micro SMG", "WEAPON_MICROSMG", 20 },
-            { "Carbine Rifle", "WEAPON_CARBINERIFLE", 30 },
-            { "Assault Rifle", "WEAPON_ASSAULTRIFLE", 30 },
-            { "Pump Shotgun", "WEAPON_PUMPSHOTGUN", 40 },
-            { "Stun Gun", "WEAPON_STUNGUN", 0 },
+            { "Pistol", "WEAPON_PISTOL", 20 }, { "Combat Pistol", "WEAPON_COMBATPISTOL", 22 },
+            { "AP Pistol", "WEAPON_APPISTOL", 20 }, { "Micro SMG", "WEAPON_MICROSMG", 20 },
+            { "Carbine Rifle", "WEAPON_CARBINERIFLE", 30 }, { "Assault Rifle", "WEAPON_ASSAULTRIFLE", 30 },
+            { "Pump Shotgun", "WEAPON_PUMPSHOTGUN", 40 }, { "Stun Gun", "WEAPON_STUNGUN", 0 },
         }
         local TA_VEHICLES = { "adder", "zentorno", "sultanrs", "t20", "comet2" }
         local TA_HELIS = { "volatus", "buzzard", "savage", "hunter", "akula" }
+
+        local function TArg(fn, ...)
+            if type(fn) ~= "function" then return nil end
+            local ok, a, b, c, d, e = pc(fn, ...)
+            if not ok then return nil end
+            return a, b, c, d, e
+        end
+
+        local function TAEnt(entity)
+            return entity and entity ~= 0 and DoesEntityExist(entity) or false
+        end
 
         local function TAAtan2(y, x)
             if type(math.atan2) == "function" then return math.atan2(y, x) end
@@ -62398,108 +62410,73 @@ local function installLumiaFeatures()
         end
 
         local function TATargetName(ctx)
-            if ctx and ctx.player then
-                local ok, name = pcall(GetPlayerName, ctx.player)
-                if ok and type(name) == "string" and name ~= "" then return name end
-            end
+            local name = ctx and ctx.player and TArg(GetPlayerName, ctx.player) or nil
+            if type(name) == "string" and name ~= "" then return name end
             return "player"
         end
 
         local function TAScreenSize()
-            local width, height = 1920, 1080
+            local w, h = 1920, 1080
             if type(Susano) == "table" then
-                if type(Susano.GetScreenWidth) == "function" then
-                    local ok, value = pcall(Susano.GetScreenWidth)
-                    if ok and type(value) == "number" and value > 0 then width = value end
-                end
-                if type(Susano.GetScreenHeight) == "function" then
-                    local ok, value = pcall(Susano.GetScreenHeight)
-                    if ok and type(value) == "number" and value > 0 then height = value end
-                end
+                local vw, vh = TArg(Susano.GetScreenWidth), TArg(Susano.GetScreenHeight)
+                if type(vw) == "number" and vw > 0 then w = vw end
+                if type(vh) == "number" and vh > 0 then h = vh end
             end
-            return width, height
+            return w, h
         end
 
         local function TACamPos()
-            if type(GetGameplayCamCoord) == "function" then
-                local ok, cam = pcall(GetGameplayCamCoord)
-                if ok and cam and type(cam.x) == "number" then
-                    return { x = cam.x, y = cam.y, z = cam.z }
-                end
-            end
+            local cam = TArg(GetGameplayCamCoord)
+            if cam and type(cam.x) == "number" then return cam end
             local me = PlayerPedId()
             if not LFIsPed(me) then return nil end
-            local c = GetEntityCoords(me)
+            local c = GEC(me)
             return { x = c.x, y = c.y, z = c.z + 0.6 }
         end
 
         local function TAScreenPos(x, y, z)
-            if type(GetScreenCoordFromWorldCoord) ~= "function" then return nil end
-            local ok, onScreen, sx, sy = pcall(GetScreenCoordFromWorldCoord, x, y, z)
-            if not ok or not onScreen then return nil end
-            if type(sx) ~= "number" or type(sy) ~= "number" then return nil end
+            local onScreen, sx, sy = TArg(GetScreenCoordFromWorldCoord, x, y, z)
+            if not onScreen or type(sx) ~= "number" or type(sy) ~= "number" then return nil end
             return sx, sy
+        end
+
+        local function TABone(ped, bone)
+            return TArg(GetPedBoneCoords, ped, bone, 0.0, 0.0, 0.0)
         end
 
         -- Nearest active player to the crosshair, inside the aim cone.
         local function TABestCandidate(width, height)
             local players = type(GetActivePlayers) == "function" and GetActivePlayers() or {}
-            local me = PlayerPedId()
-            local myPlayer = PlayerId()
+            local me, myPlayer = PlayerPedId(), PlayerId()
             local cam = TACamPos()
             if not cam then return nil, nil end
             local centerX, centerY = width * 0.5, height * 0.5
-            local pedRadius = height * 0.060
-            local vehRadius = height * 0.085
-            local best, bestScore = nil, math.huge
-            local tested = 0
+            local pedRadius, vehRadius = height * 0.060, height * 0.085
+            local best, bestScore, tested = nil, math.huge, 0
             for i = 1, #players do
                 if tested >= 48 then break end
-                local player = players[i]
-                local ped = 0
+                local player, ped = players[i], 0
                 if player ~= myPlayer then
-                    local okP, value = pcall(GetPlayerPed, player)
-                    if okP and type(value) == "number" and value ~= 0 and value ~= me then
-                        ped = value
-                    end
+                    local value = TArg(GetPlayerPed, player)
+                    if type(value) == "number" and value ~= 0 and value ~= me then ped = value end
                 end
-                if ped ~= 0 and DoesEntityExist(ped) then
+                if TAEnt(ped) then
                     tested = tested + 1
-                    local dead = false
-                    if type(IsPedDeadOrDying) == "function" then
-                        local okD, dv = pcall(IsPedDeadOrDying, ped, true)
-                        dead = okD and (dv == true or dv == 1)
-                    end
+                    local dv = TArg(IsPedDeadOrDying, ped, true)
+                    local dead = dv == true or dv == 1
                     if not dead then
-                        local pc = GetEntityCoords(ped)
+                        local pc = GEC(ped)
                         local ddx, ddy, ddz = pc.x - cam.x, pc.y - cam.y, pc.z - cam.z
                         local dist = math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz)
                         if dist > 0.5 and dist <= TA_MAX_DIST then
-                            local head = nil
-                            if type(GetPedBoneCoords) == "function" then
-                                local okH, value = pcall(GetPedBoneCoords, ped, 31086, 0.0, 0.0, 0.0)
-                                if okH then head = value end
-                            end
-                            if not head then head = { x = pc.x, y = pc.y, z = pc.z + 0.7 } end
-                            local chest = nil
-                            if type(GetPedBoneCoords) == "function" then
-                                local okC, value = pcall(GetPedBoneCoords, ped, 24818, 0.0, 0.0, 0.0)
-                                if okC then chest = value end
-                            end
-                            if not chest then chest = { x = pc.x, y = pc.y, z = pc.z + 0.35 } end
-                            local veh = 0
-                            if type(GetVehiclePedIsIn) == "function" then
-                                local okV, value = pcall(GetVehiclePedIsIn, ped, false)
-                                if okV and type(value) == "number" and value ~= 0
-                                    and DoesEntityExist(value) then
-                                    veh = value
-                                end
-                            end
+                            local head = TABone(ped, 31086) or { x = pc.x, y = pc.y, z = pc.z + 0.7 }
+                            local chest = TABone(ped, 24818) or { x = pc.x, y = pc.y, z = pc.z + 0.35 }
+                            local veh = TArg(GetVehiclePedIsIn, ped, false) or 0
+                            if type(veh) ~= "number" or not TAEnt(veh) then veh = 0 end
                             local function scorePoint(px, py, pz, radius)
                                 local sx, sy = TAScreenPos(px, py, pz)
                                 if not sx then return nil end
-                                local ox = (sx * width) - centerX
-                                local oy = (sy * height) - centerY
+                                local ox, oy = (sx * width) - centerX, (sy * height) - centerY
                                 local d = math.sqrt(ox * ox + oy * oy)
                                 if d > radius then return nil end
                                 return d
@@ -62508,20 +62485,14 @@ local function installLumiaFeatures()
                             local headScore = scorePoint(head.x, head.y, head.z, pedRadius)
                             if headScore and (not score or headScore < score) then score = headScore end
                             if veh ~= 0 then
-                                local vc = GetEntityCoords(veh)
+                                local vc = GEC(veh)
                                 local vehScore = scorePoint(vc.x, vc.y, vc.z + 0.5, vehRadius)
                                 if vehScore then score = math.min(score or vehScore, vehScore) end
                             end
                             if score and score < bestScore then
                                 bestScore = score
-                                best = {
-                                    ped = ped,
-                                    player = player,
-                                    vehicle = veh,
-                                    entity = ped,
-                                    dist = dist,
-                                    chest = { x = chest.x, y = chest.y, z = chest.z },
-                                }
+                                best = { ped = ped, player = player, vehicle = veh, entity = ped,
+                                    dist = dist, chest = { x = chest.x, y = chest.y, z = chest.z } }
                             end
                         end
                     end
@@ -62532,27 +62503,20 @@ local function installLumiaFeatures()
 
         local function TALineOfSight(cam, ctx)
             if not cam then return true end
-            if type(StartExpensiveSynchronousShapeTestLosProbe) ~= "function"
-                or type(GetShapeTestResult) ~= "function" then
-                return true
-            end
             local tx, ty, tz = ctx.chest.x, ctx.chest.y, ctx.chest.z
-            if ctx.vehicle ~= 0 and DoesEntityExist(ctx.vehicle) then
-                local vc = GetEntityCoords(ctx.vehicle)
+            if TAEnt(ctx.vehicle) then
+                local vc = GEC(ctx.vehicle)
                 tx, ty, tz = vc.x, vc.y, vc.z + 0.6
             end
-            local ok, handle = pcall(StartExpensiveSynchronousShapeTestLosProbe,
+            local handle = TArg(StartExpensiveSynchronousShapeTestLosProbe,
                 cam.x, cam.y, cam.z, tx, ty, tz, 15, PlayerPedId(), 4)
-            if not ok or type(handle) ~= "number" then return true end
-            local ok2, retval, hit, endCoords, _, entity = pcall(GetShapeTestResult, handle)
-            if ok2 and (retval == 0 or retval == nil) then
-                ok2, retval, hit, endCoords, _, entity = pcall(GetShapeTestResult, handle)
+            if type(handle) ~= "number" then return true end
+            local retval, hit, endCoords, _, entity = TArg(GetShapeTestResult, handle)
+            if retval == 0 or retval == nil then
+                retval, hit, endCoords, _, entity = TArg(GetShapeTestResult, handle)
             end
-            if not ok2 or retval == 0 then return true end
-            if not hit or hit == 0 then return true end
-            if entity == ctx.ped or (ctx.vehicle ~= 0 and entity == ctx.vehicle) then
-                return true
-            end
+            if retval ~= 1 or not hit or hit == 0 then return true end
+            if entity == ctx.ped or (ctx.vehicle ~= 0 and entity == ctx.vehicle) then return true end
             if endCoords and type(endCoords.x) == "number" then
                 local dx, dy, dz = endCoords.x - tx, endCoords.y - ty, endCoords.z - tz
                 if dx * dx + dy * dy + dz * dz <= 4.0 then return true end
@@ -62561,38 +62525,36 @@ local function installLumiaFeatures()
         end
 
         local function TAOutlineClear()
-            if ta.outlineEntity and ta.outlineEntity ~= 0
-                and type(SetEntityDrawOutline) == "function" then
-                pcall(SetEntityDrawOutline, ta.outlineEntity, false)
+            if ta.outlineEntity and ta.outlineEntity ~= 0 then
+                TArg(SetEntityDrawOutline, ta.outlineEntity, false)
             end
-            ta.outlineEntity = nil
-            ta.outlineAt = 0
+            ta.outlineEntity, ta.outlineAt = nil, 0
         end
 
         local function TAOutlineApply(ctx)
-            if not ctx or not ctx.entity or ctx.entity == 0 then
-                TAOutlineClear()
-                return
-            end
+            local ent = ctx and ctx.entity
+            if not ent or ent == 0 then TAOutlineClear() return end
             if type(SetEntityDrawOutline) ~= "function" then return end
             local now = GetGameTimer()
-            local ent = ctx.entity
             if ta.outlineEntity ~= ent or now - (ta.outlineAt or 0) >= 900 then
-                if ta.outlineEntity and ta.outlineEntity ~= ent
-                    and ta.outlineEntity ~= 0 then
-                    pcall(SetEntityDrawOutline, ta.outlineEntity, false)
+                if ta.outlineEntity and ta.outlineEntity ~= ent and ta.outlineEntity ~= 0 then
+                    TArg(SetEntityDrawOutline, ta.outlineEntity, false)
                 end
-                pcall(SetEntityDrawOutline, ent, true)
-                if type(SetEntityDrawOutlineColor) == "function" then
-                    local c = TA_OUTLINE
-                    local ok = pcall(SetEntityDrawOutlineColor, c[1], c[2], c[3], c[4])
-                    if not ok then
-                        pcall(SetEntityDrawOutlineColor, ent, c[1], c[2], c[3], c[4])
-                    end
+                TArg(SetEntityDrawOutline, ent, true)
+                local c = TA_OUTLINE
+                if not pc(SetEntityDrawOutlineColor, c[1], c[2], c[3], c[4]) then
+                    pc(SetEntityDrawOutlineColor, ent, c[1], c[2], c[3], c[4])
                 end
-                ta.outlineEntity = ent
-                ta.outlineAt = now
+                ta.outlineEntity, ta.outlineAt = ent, now
             end
+        end
+
+        local function TAReqVehicle(ctx)
+            local veh = ctx and ctx.vehicle
+            if not TAEnt(veh) then
+                notify("Target not in a vehicle", blue) return 0
+            end
+            return veh
         end
 
         -- Base Online > Vehicle > Kick sequence, one implementation. The
@@ -62600,53 +62562,39 @@ local function installLumiaFeatures()
         -- driver copy is deleted so the seat frees and the victim is pushed
         -- out on their own client; keeping the wheel steals the car.
         local function TAJackVehicle(veh, keepSeat)
-            if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
+            if not TAEnt(veh) then return false end
             local me = PlayerPedId()
             if not LFIsPed(me) then return false end
             local myVeh = type(LFCurrentVehicle) == "function" and LFCurrentVehicle() or 0
             if myVeh == veh then
-                LFNotify("You are the driver", LF_COLORS.blue)
+                notify("You are the driver", blue)
                 return false
             end
             if myVeh ~= 0 then
-                LFNotify("Leave your vehicle first", LF_COLORS.blue)
+                notify("Leave your vehicle first", blue)
                 return false
             end
-            local driver = 0
-            if type(GetPedInVehicleSeat) == "function" then
-                local ok, value = pcall(GetPedInVehicleSeat, veh, -1)
-                if ok and type(value) == "number" then driver = value end
-            end
-            if driver == me then
-                LFNotify("You are the driver", LF_COLORS.blue)
-                return false
-            end
+            local driver = TArg(GetPedInVehicleSeat, veh, -1) or 0
+            if driver == me then notify("You are the driver", blue) return false end
             LF.ExtraControl(veh)
             local passenger = 0
-            if type(GetPedInVehicleSeat) == "function" then
-                for seat = 0, 5 do
-                    local ok, occupant = pcall(GetPedInVehicleSeat, veh, seat)
-                    if ok and (occupant == 0 or occupant == false) then
-                        passenger = seat
-                        break
-                    end
+            for seat = 0, 5 do
+                local occupant = TArg(GetPedInVehicleSeat, veh, seat)
+                if occupant == 0 or occupant == false then
+                    passenger = seat
+                    break
                 end
             end
-            pcall(SetPedCanBeDraggedOut, me, true)
-            pcall(SetPedIntoVehicle, me, veh, passenger)
-            Wait(10)
-            pcall(NetworkRequestControlOfEntity, veh)
-            if driver ~= 0 and DoesEntityExist(driver) then
-                pcall(DeletePed, driver)
-            end
-            pcall(SetPedIntoVehicle, me, veh, -1)
-            Wait(25)
-            pcall(NetworkRequestControlOfEntity, veh)
+            pc(SetPedCanBeDraggedOut, me, true)
+            pc(SetPedIntoVehicle, me, veh, passenger)
+            Wait(10) pc(NetworkRequestControlOfEntity, veh)
+            if TAEnt(driver) then pc(DeletePed, driver) end
+            pc(SetPedIntoVehicle, me, veh, -1)
+            Wait(25) pc(NetworkRequestControlOfEntity, veh)
             if not keepSeat then
-                pcall(TaskLeaveVehicle, me, veh, 16)
-                Wait(450)
-                pcall(ClearPedTasksImmediately, me)
-                LFNotify("Player kicked from vehicle", LF_COLORS.green)
+                pc(TaskLeaveVehicle, me, veh, 16)
+                Wait(450) pc(ClearPedTasksImmediately, me)
+                notify("Player kicked from vehicle", green)
                 return true
             end
             local deadline = GetGameTimer() + 600
@@ -62655,22 +62603,20 @@ local function installLumiaFeatures()
                 Wait(0)
             end
             if GetVehiclePedIsIn(me, false) == veh then
-                LFNotify("Vehicle stolen", LF_COLORS.green)
+                notify("Vehicle stolen", green)
                 return true
             end
-            LFNotify("Vehicle seat refused", LF_COLORS.red)
+            notify("Vehicle seat refused", red)
             return false
         end
 
         local function TARunShoot(ctx)
             if not LFIsPed(ctx.ped) then return false end
             local w = TA_WEAPONS[ta.shootWeapon] or TA_WEAPONS[1]
-            local ok = LF.ExtraShootAt(ctx.ped, w[2], w[3], true)
-            if not ok then
-                LFNotify("Shoot failed", LF_COLORS.red)
-                return false
+            if not LF.ExtraShootAt(ctx.ped, w[2], w[3], true) then
+                notify("Shoot failed", red) return false
             end
-            LFNotify(("Shot %s [%s]"):format(TATargetName(ctx), w[1]), LF_COLORS.green)
+            notify(("Shot %s [%s]"):format(TATargetName(ctx), w[1]), green)
             return true
         end
 
@@ -62679,96 +62625,64 @@ local function installLumiaFeatures()
             if not LFIsPed(ped) then return false end
             local model = TA_VEHICLES[ta.shootVehicle] or TA_VEHICLES[1]
             local me = PlayerPedId()
-            local tc = GetEntityCoords(ped)
-            local mc = GetEntityCoords(me)
+            local tc, mc = GEC(ped), GEC(me)
             local dx, dy = tc.x - mc.x, tc.y - mc.y
             local len = math.sqrt(dx * dx + dy * dy)
-            if len < 1.5 then
-                dx, dy, len = 0.0, 1.0, 1.0
-            end
+            if len < 1.5 then dx, dy, len = 0.0, 1.0, 1.0 end
             dx, dy = dx / len, dy / len
-            local sx = tc.x - dx * 22.0
-            local sy = tc.y - dy * 22.0
-            local heading = math.deg(TAAtan2(-dx, dy))
-            local veh = LF.ExtraSpawnVehicle(model, sx, sy, tc.z + 0.5, heading, true)
-            if veh == 0 then
-                LFNotify("Vehicle spawn failed", LF_COLORS.red)
-                return false
-            end
-            pcall(SetVehicleEngineOn, veh, true, true, true)
-            pcall(SetVehicleForwardSpeed, veh, 95.0)
+            local veh = LF.ExtraSpawnVehicle(model, tc.x - dx * 22.0, tc.y - dy * 22.0,
+                tc.z + 0.5, math.deg(TAAtan2(-dx, dy)), true)
+            if veh == 0 then notify("Vehicle spawn failed", red) return false end
+            pc(SetVehicleEngineOn, veh, true, true, true)
             local deadline = GetGameTimer() + 1500
             while GetGameTimer() < deadline do
-                if not DoesEntityExist(veh) then break end
-                pcall(SetVehicleForwardSpeed, veh, 95.0)
-                Wait(50)
+                if not TAEnt(veh) then break end
+                pc(SetVehicleForwardSpeed, veh, 95.0) Wait(50)
             end
-            LFNotify(("Vehicle shot at %s [%s]"):format(TATargetName(ctx), model),
-                LF_COLORS.green)
+            notify(("Vehicle shot at %s [%s]"):format(TATargetName(ctx), model), green)
             return true
         end
 
         local function TARunBoostVehicle(ctx)
-            local veh = ctx.vehicle
-            if not veh or veh == 0 or not DoesEntityExist(veh) then
-                LFNotify("Target not in a vehicle", LF_COLORS.blue)
-                return false
-            end
+            local veh = TAReqVehicle(ctx)
+            if veh == 0 then return false end
             LF.ExtraControl(veh)
             local rad = math.rad(GetEntityHeading(veh))
             local fx, fy = -math.sin(rad), math.cos(rad)
-            pcall(SetEntityVelocity, veh, fx * 24.0, fy * 24.0, 42.0)
-            pcall(ApplyForceToEntity, veh, 1, fx * 90.0, fy * 90.0, 150.0,
+            pc(SetEntityVelocity, veh, fx * 24.0, fy * 24.0, 42.0)
+            pc(ApplyForceToEntity, veh, 1, fx * 90.0, fy * 90.0, 150.0,
                 0.0, 0.0, 0.0, 0, false, true, true, false, true)
-            LFNotify("Vehicle boosted", LF_COLORS.green)
+            notify("Vehicle boosted", green)
             return true
         end
 
         local function TARunBreakWheels(ctx)
-            local veh = ctx.vehicle
-            if not veh or veh == 0 or not DoesEntityExist(veh) then
-                LFNotify("Target not in a vehicle", LF_COLORS.blue)
-                return false
-            end
-            return LF.BreakWheelsOn(veh)
+            local veh = TAReqVehicle(ctx)
+            return veh ~= 0 and LF.BreakWheelsOn(veh) or false
         end
 
         local function TARunStealVehicle(ctx)
-            local veh = ctx.vehicle
-            if not veh or veh == 0 or not DoesEntityExist(veh) then
-                LFNotify("Target not in a vehicle", LF_COLORS.blue)
-                return false
-            end
-            return TAJackVehicle(veh, true)
+            local veh = TAReqVehicle(ctx)
+            return veh ~= 0 and TAJackVehicle(veh, true) or false
         end
 
         local function TARunKickVehicle(ctx)
-            local veh = ctx.vehicle
-            if not veh or veh == 0 or not DoesEntityExist(veh) then
-                LFNotify("Target not in a vehicle", LF_COLORS.blue)
-                return false
-            end
-            return TAJackVehicle(veh, false)
+            local veh = TAReqVehicle(ctx)
+            return veh ~= 0 and TAJackVehicle(veh, false) or false
         end
 
         local function TARunPunch(ctx)
             local ped = ctx.ped
             if not LFIsPed(ped) then return false end
-            local guid = 0
-            if type(GetEntityGuid) == "function" then
-                local ok, value = pcall(GetEntityGuid, ped)
-                if ok and type(value) == "number" then guid = value end
-            end
+            local guid = TArg(GetEntityGuid, ped) or 0
             local ragdolled = false
             if guid ~= 0 and type(Susano) == "table"
                 and type(Susano.RequestRagdoll) == "function" then
-                ragdolled = pcall(Susano.RequestRagdoll, guid)
+                ragdolled = pc(Susano.RequestRagdoll, guid)
             end
-            if not ragdolled then
-                pcall(SetPedToRagdoll, ped, 4000, 4000, 0, true, true, false)
-            end
-            pcall(LF.ExtraShootAt, ped, "WEAPON_UNARMED", 12, true)
-            LFNotify(("Punched %s"):format(TATargetName(ctx)), LF_COLORS.green)
+            if not ragdolled then pc(SetPedToRagdoll, ped, 4000, 4000, 0, true, true, false) end
+            pc(LF.ExtraShootAt, ped, "WEAPON_UNARMED", 12, true)
+            notify(("Punched %s"):format(TATargetName(ctx)), green)
             return true
         end
 
@@ -62778,27 +62692,23 @@ local function installLumiaFeatures()
             local name = TATargetName(ctx)
             if type(Menu.NetworkLaunchPed) ~= "function"
                 or type(LF.LaunchTargetPed) ~= "function" then
-                LFNotify("Launch unavailable", LF_COLORS.red)
-                return false
+                notify("Launch unavailable", red) return false
             end
-            local startZ = GetEntityCoords(ped).z
-            local ok, started, reason = pcall(LF.LaunchTargetPed, ped)
+            local startZ = GEC(ped).z
+            local ok, started, reason = pc(LF.LaunchTargetPed, ped)
             if not ok or started == false then
-                LFNotify("Launch failed: " .. tostring((not ok and "error") or reason or "refused"),
-                    LF_COLORS.red)
-                return false
+                notify("Launch failed: " .. tostring((not ok and "error") or reason or "refused"), red) return false
             end
-            LFNotify(("Launching %s..."):format(name), LF_COLORS.green)
+            notify(("Launching %s..."):format(name), green)
             local peak = startZ
             local deadline = GetGameTimer() + 7000
-            while GetGameTimer() < deadline do
-                if not DoesEntityExist(ped) then break end
-                local c = GetEntityCoords(ped)
+            while GetGameTimer() < deadline and TAEnt(ped) do
+                local c = GEC(ped)
                 if c.z > peak then peak = c.z end
                 Wait(100)
             end
             local metres = math.floor(math.max(0.0, peak - startZ) + 0.5)
-            LFNotify(("Launched %s : %d metres"):format(name, metres), LF_COLORS.green)
+            notify(("Launched %s : %d metres"):format(name, metres), green)
             return true
         end
 
@@ -62807,135 +62717,101 @@ local function installLumiaFeatures()
             if not LFIsPed(ped) then return false end
             local me = PlayerPedId()
             if not LFIsPed(me) or me == ped then return false end
-            local targetModel = GetEntityModel(ped)
-            local myModel = GetEntityModel(me)
-            if targetModel ~= myModel and type(targetModel) == "number" then
-                if LFLoadModel(targetModel) then
-                    pcall(SetPlayerModel, PlayerId(), targetModel)
-                    pcall(SetModelAsNoLongerNeeded, targetModel)
-                    Wait(350)
-                    me = PlayerPedId()
-                    if LFIsPed(me) then
-                        pcall(SetPedDefaultComponentVariation, me)
-                    end
-                end
+            local targetModel, myModel = GetEntityModel(ped), GetEntityModel(me)
+            if targetModel ~= myModel and type(targetModel) == "number" and LFLoadModel(targetModel) then
+                pc(SetPlayerModel, PlayerId(), targetModel) pc(SetModelAsNoLongerNeeded, targetModel)
+                Wait(350)
+                me = PlayerPedId()
+                if LFIsPed(me) then pc(SetPedDefaultComponentVariation, me) end
             end
             me = PlayerPedId()
             if not LFIsPed(me) then return false end
-            if type(ClonePedToTarget) == "function" then
-                pcall(ClonePedToTarget, ped, me)
-            end
+            pc(ClonePedToTarget, ped, me)
             for componentId = 0, 11 do
-                local dOk, drawable = pcall(GetPedDrawableVariation, ped, componentId)
-                local tOk, texture = pcall(GetPedTextureVariation, ped, componentId)
-                local pOk, palette = pcall(GetPedPaletteVariation, ped, componentId)
-                if dOk and tOk then
-                    pcall(SetPedComponentVariation, me, componentId,
-                        drawable or 0, texture or 0, (pOk and palette) or 0)
+                local drawable = TArg(GetPedDrawableVariation, ped, componentId)
+                local texture = TArg(GetPedTextureVariation, ped, componentId)
+                local palette = TArg(GetPedPaletteVariation, ped, componentId) or 0
+                if drawable ~= nil and texture ~= nil then
+                    pc(SetPedComponentVariation, me, componentId, drawable, texture, palette)
                 end
             end
             for propId = 0, 7 do
-                local iOk, index = pcall(GetPedPropIndex, ped, propId)
-                local tOk, texture = pcall(GetPedPropTextureIndex, ped, propId)
-                if iOk and type(index) == "number" and index >= 0 then
-                    pcall(SetPedPropIndex, me, propId, index, (tOk and texture) or 0, true)
-                else
-                    pcall(ClearPedProp, me, propId)
-                end
+                local index = TArg(GetPedPropIndex, ped, propId)
+                local texture = TArg(GetPedPropTextureIndex, ped, propId) or 0
+                if type(index) == "number" and index >= 0 then
+                    pc(SetPedPropIndex, me, propId, index, texture, true)
+                else pc(ClearPedProp, me, propId) end
             end
-            LFNotify(("Outfit copied from %s"):format(TATargetName(ctx)), LF_COLORS.green)
+            notify(("Outfit copied from %s"):format(TATargetName(ctx)), green)
             return true
         end
 
         local function TARunNpcHijack(ctx)
-            local veh = ctx.vehicle
-            if not veh or veh == 0 or not DoesEntityExist(veh) then
-                LFNotify("Target not in a vehicle", LF_COLORS.blue)
-                return false
-            end
-            return LF.NpcHijackVehicle(veh)
+            local veh = TAReqVehicle(ctx)
+            return veh ~= 0 and LF.NpcHijackVehicle(veh) or false
         end
 
         local function TARunHeliAttacker(ctx)
             local ped = ctx.ped
             if not LFIsPed(ped) then return false end
             local model = TA_HELIS[ta.heli] or TA_HELIS[1]
-            local c = GetEntityCoords(ped)
+            local c = GEC(ped)
             local heli = LF.ExtraSpawnVehicle(model, c.x, c.y, c.z + 1.0, 0.0, true)
-            if heli == 0 then
-                LFNotify("Heli spawn failed", LF_COLORS.red)
-                return false
-            end
+            if heli == 0 then notify("Heli spawn failed", red) return false end
             Wait(150)
-            if not DoesEntityExist(heli) then
-                LFNotify("Heli lost", LF_COLORS.red)
-                return false
-            end
-            pcall(SetEntityCoordsNoOffset, heli, c.x, c.y, c.z + 34.0, false, false, false)
-            pcall(SetVehicleEngineHealth, heli, -4000.0)
-            pcall(SetVehicleBodyHealth, heli, 0.0)
-            pcall(SetVehicleFuelLevel, heli, 1000.0)
-            pcall(SetEntityVelocity, heli, 0.0, 0.0, -90.0)
-            LFNotify(("Heli attacker: %s"):format(model), LF_COLORS.green)
+            if not TAEnt(heli) then notify("Heli lost", red) return false end
+            pc(SetEntityCoordsNoOffset, heli, c.x, c.y, c.z + 34.0, false, false, false)
+            pc(SetVehicleEngineHealth, heli, -4000.0) pc(SetVehicleBodyHealth, heli, 0.0)
+            pc(SetVehicleFuelLevel, heli, 1000.0) pc(SetEntityVelocity, heli, 0.0, 0.0, -90.0)
+            notify(("Heli attacker: %s"):format(model), green)
             local deadline = GetGameTimer() + 3000
-            while GetGameTimer() < deadline and DoesEntityExist(heli) do
-                local hc = GetEntityCoords(heli)
-                if hc.z <= c.z + 3.0 then break end
+            while GetGameTimer() < deadline and TAEnt(heli) do
+                if GEC(heli).z <= c.z + 3.0 then break end
                 Wait(50)
             end
-            if DoesEntityExist(heli) then
-                local hc = GetEntityCoords(heli)
-                pcall(NetworkExplodeVehicle, heli, true, true, true)
-                pcall(AddExplosion, hc.x, hc.y, hc.z, 7, 5.0, true, false, 1.0)
-                Wait(400)
-                LF.DeleteEntity(heli)
+            if TAEnt(heli) then
+                local hc = GEC(heli)
+                pc(NetworkExplodeVehicle, heli, true, true, true)
+                pc(AddExplosion, hc.x, hc.y, hc.z, 7, 5.0, true, false, 1.0)
+                Wait(400) LF.DeleteEntity(heli)
             end
             return true
         end
 
-        -- The eleven rows in the order shown in the reference clip.
-        local TA_ACTIONS = {
-            { id = "shoot", run = TARunShoot,
-              label = function()
-                  return "Shoot - [ " .. (TA_WEAPONS[ta.shootWeapon] or TA_WEAPONS[1])[1] .. " ]"
-              end },
-            { id = "shoot_vehicle", run = TARunShootVehicle,
-              label = function()
-                  return "Shoot Vehicle - [ " .. (TA_VEHICLES[ta.shootVehicle] or TA_VEHICLES[1]) .. " ]"
-              end },
-            { id = "boost_vehicle", run = TARunBoostVehicle,
-              label = function() return "Boost Vehicle" end },
-            { id = "break_wheels", run = TARunBreakWheels,
-              label = function() return "Break Wheels" end },
-            { id = "steal_vehicle", run = TARunStealVehicle,
-              label = function() return "Steal Vehicle" end },
-            { id = "kick_vehicle", run = TARunKickVehicle,
-              label = function() return "Kick From Vehicle" end },
-            { id = "punch", run = TARunPunch,
-              label = function() return "Punch Player" end },
-            { id = "launch", run = TARunLaunch,
-              label = function() return "Launch Player" end },
-            { id = "copy_outfit", run = TARunCopyOutfit,
-              label = function() return "Copy Outfit" end },
-            { id = "npc_hijack", run = TARunNpcHijack,
-              label = function() return "Npc Hijack" end },
-            { id = "heli_attacker", run = TARunHeliAttacker,
-              label = function()
-                  return "Heli Attacker - [ " .. (TA_HELIS[ta.heli] or TA_HELIS[1]) .. " ]"
-              end },
+        -- The eleven rows in the order shown in the reference clip. Option
+        -- rows carry their list, state field and whether the entry is a table.
+        local TA_DEFS = {
+            { "shoot", TARunShoot, "Shoot - [ ", TA_WEAPONS, "shootWeapon", true },
+            { "shoot_vehicle", TARunShootVehicle, "Shoot Vehicle - [ ", TA_VEHICLES, "shootVehicle" },
+            { "boost_vehicle", TARunBoostVehicle, "Boost Vehicle" },
+            { "break_wheels", TARunBreakWheels, "Break Wheels" },
+            { "steal_vehicle", TARunStealVehicle, "Steal Vehicle" },
+            { "kick_vehicle", TARunKickVehicle, "Kick From Vehicle" },
+            { "punch", TARunPunch, "Punch Player" },
+            { "launch", TARunLaunch, "Launch Player" },
+            { "copy_outfit", TARunCopyOutfit, "Copy Outfit" },
+            { "npc_hijack", TARunNpcHijack, "Npc Hijack" },
+            { "heli_attacker", TARunHeliAttacker, "Heli Attacker - [ ", TA_HELIS, "heli" },
         }
+        local function TAMakeLabel(d)
+            if not d[4] then return function() return d[3] end end
+            return function()
+                local entry = d[4][ta[d[5]]] or d[4][1]
+                if d[6] then entry = entry[1] end
+                return d[3] .. entry .. " ]"
+            end
+        end
+        local TA_ACTIONS = {}
+        for i = 1, #TA_DEFS do
+            local d = TA_DEFS[i]
+            TA_ACTIONS[i] = { id = d[1], run = d[2], label = TAMakeLabel(d) }
+        end
         ta.actions = TA_ACTIONS
 
         local function TAOptionStep(delta)
-            local action = TA_ACTIONS[ta.index]
-            if not action then return end
-            if action.id == "shoot" then
-                ta.shootWeapon = ((ta.shootWeapon - 1 + delta) % #TA_WEAPONS) + 1
-            elseif action.id == "shoot_vehicle" then
-                ta.shootVehicle = ((ta.shootVehicle - 1 + delta) % #TA_VEHICLES) + 1
-            elseif action.id == "heli_attacker" then
-                ta.heli = ((ta.heli - 1 + delta) % #TA_HELIS) + 1
-            end
+            local d = TA_DEFS[ta.index]
+            if not d or not d[4] then return end
+            ta[d[5]] = ((ta[d[5]] - 1 + delta) % #d[4]) + 1
         end
         ta.stepOption = TAOptionStep
 
@@ -62943,36 +62819,31 @@ local function installLumiaFeatures()
             local action = TA_ACTIONS[index]
             if not action or not ctx or not ctx.ped then return end
             local snapshot = {
-                ped = ctx.ped,
-                player = ctx.player,
-                vehicle = ctx.vehicle or 0,
-                entity = ctx.entity or ctx.ped,
-                dist = ctx.dist,
-                chest = ctx.chest,
+                ped = ctx.ped, player = ctx.player, vehicle = ctx.vehicle or 0,
+                entity = ctx.entity or ctx.ped, dist = ctx.dist, chest = ctx.chest,
             }
-            local spawned = pcall(Citizen.CreateThread, function()
-                local ok, err = pcall(action.run, snapshot)
+            local spawned = pc(Citizen.CreateThread, function()
+                local ok, err = pc(action.run, snapshot)
                 if not ok then
                     O.log("target actions %s: %s", tostring(action.id), tostring(err))
-                    LFNotify("Target action failed", LF_COLORS.red)
+                    notify("Target action failed", red)
                 end
             end)
-            if not spawned then
-                O.log("target actions: thread refused")
-            end
+            if not spawned then O.log("target actions: thread refused") end
         end
         ta.execute = TAExecuteAction
 
         LF.TargetActionsStop = function()
             TAOutlineClear()
-            ta.target = nil
-            ta.visible = false
-            ta.cam = nil
-            ta.los = nil
-            ta.losPed = nil
-            ta.losAt = 0
-            ta.scanAt = 0
-            ta.input = nil
+            ta.target, ta.visible, ta.cam = nil, false, nil
+            ta.los, ta.losPed, ta.losAt, ta.scanAt, ta.input = nil, nil, 0, 0, nil
+        end
+
+        LF.TargetActionsReset = function()
+            ta.index, ta.scroll = 1, 1
+            ta.shootWeapon, ta.shootVehicle, ta.heli = 1, 1, 1
+            LF.TargetActionsStop()
+            return true
         end
 
         LF.TargetActionsSetEnabled = function(value)
@@ -62982,8 +62853,7 @@ local function installLumiaFeatures()
             if not want then
                 LF.TargetActionsStop()
             elseif changed then
-                LFNotify("Target actions: aim, wheel to pick, click to run",
-                    LF_COLORS.blue)
+                notify("Target actions: aim, wheel to pick, click to run", blue)
             end
             return ta.enabled
         end
@@ -62995,9 +62865,7 @@ local function installLumiaFeatures()
         end
 
         LF.TargetActionsDraw = function()
-            if type(Susano) ~= "table" or type(Susano.DrawText) ~= "function" then
-                return
-            end
+            if type(Susano) ~= "table" or type(Susano.DrawText) ~= "function" then return end
             local width, height = TAScreenSize()
             local scale = height / 1080.0
             local index = tonumber(ta.index) or 1
@@ -63005,11 +62873,8 @@ local function installLumiaFeatures()
             if index > #TA_ACTIONS then index = #TA_ACTIONS end
             if type(ta.scroll) ~= "number" then ta.scroll = index end
             local delta = index - ta.scroll
-            if math.abs(delta) < 0.002 then
-                ta.scroll = index
-            else
-                ta.scroll = ta.scroll + delta * 0.2
-            end
+            if math.abs(delta) < 0.002 then ta.scroll = index
+            else ta.scroll = ta.scroll + delta * 0.2 end
             local scroll = ta.scroll
             local centerX = width * 0.5
             local baseY = height * 0.836
@@ -63030,20 +62895,11 @@ local function installLumiaFeatures()
                         local label = action.label()
                         local y = baseY + diff * rowH - size * 0.5
                         local r, g, b = 1.0, 1.0, 1.0
-                        if idx == index then
-                            r, g, b = TA_SELECTED[1], TA_SELECTED[2], TA_SELECTED[3]
-                        end
-                        local textWidth = 0
-                        if type(Susano.GetTextWidth) == "function" then
-                            local okW, value = pcall(Susano.GetTextWidth, label, size)
-                            if okW and type(value) == "number" and value > 0 then
-                                textWidth = value
-                            end
-                        end
-                        if textWidth <= 0 then textWidth = #label * size * 0.52 end
+                        if idx == index then r, g, b = TA_SELECTED[1], TA_SELECTED[2], TA_SELECTED[3] end
+                        local textWidth = TArg(Susano.GetTextWidth, label, size)
+                        if type(textWidth) ~= "number" or textWidth <= 0 then textWidth = #label * size * 0.52 end
                         local x = centerX - textWidth * 0.5
-                        Susano.DrawText(x + 1.5 * scale, y + 1.5 * scale, label, size,
-                            0.0, 0.0, 0.0, alpha * 0.8)
+                        Susano.DrawText(x + 1.5 * scale, y + 1.5 * scale, label, size, 0.0, 0.0, 0.0, alpha * 0.8)
                         Susano.DrawText(x, y, label, size, r, g, b, alpha)
                     end
                 end
@@ -63060,41 +62916,29 @@ local function installLumiaFeatures()
                 or Menu.__vgdLfNoclip == true or Menu.__vgdAirNoclip == true
                 or Menu.PlayerListSpectateEnabled == true
                 or Menu.__vgdLfTeleporting == true
-                or (type(FA) == "table" and type(FA.isActive) == "function"
-                    and FA.isActive() == true)
+                or (type(FA) == "table" and type(FA.isActive) == "function" and FA.isActive() == true)
             local me = PlayerPedId()
-            local dead = false
-            if LFIsPed(me) and type(IsPedDeadOrDying) == "function" then
-                local ok, value = pcall(IsPedDeadOrDying, me, true)
-                dead = ok and (value == true or value == 1)
-            end
-            local paused = false
-            if type(IsPauseMenuActive) == "function" then
-                local ok, value = pcall(IsPauseMenuActive)
-                paused = ok and (value == true or value == 1)
-            end
-            if blocked or dead or paused or not LFIsPed(me) then
+            local alive = LFIsPed(me)
+            local dv = alive and TArg(IsPedDeadOrDying, me, true) or nil
+            local dead = dv == true or dv == 1
+            local pv = TArg(IsPauseMenuActive)
+            local paused = pv == true or pv == 1
+            if blocked or dead or paused or not alive then
                 if ta.visible or ta.target then LF.TargetActionsStop() end
                 return
             end
-            if (not ta.target) or now - (ta.scanAt or 0) >= 50
-                or not DoesEntityExist(ta.target.ped) then
+            if (not ta.target) or now - (ta.scanAt or 0) >= 50 or not TAEnt(ta.target.ped) then
                 ta.scanAt = now
                 local width, height = TAScreenSize()
                 local cand, cam = TABestCandidate(width, height)
                 ta.cam = cam
                 if cand then
-                    if ta.target and ta.target.ped == cand.ped
-                        and ta.target.entity == cand.entity then
-                        ta.target.chest = cand.chest
-                        ta.target.vehicle = cand.vehicle
-                        ta.target.dist = cand.dist
-                        ta.target.player = cand.player
+                    if ta.target and ta.target.ped == cand.ped and ta.target.entity == cand.entity then
+                        ta.target.chest, ta.target.vehicle = cand.chest, cand.vehicle
+                        ta.target.dist, ta.target.player = cand.dist, cand.player
                     else
                         ta.target = cand
-                        ta.los = nil
-                        ta.losPed = nil
-                        ta.losAt = 0
+                        ta.los, ta.losPed, ta.losAt = nil, nil, 0
                     end
                 else
                     ta.target = nil
@@ -63103,15 +62947,14 @@ local function installLumiaFeatures()
             if ta.target then
                 if not LFIsPed(ta.target.ped) then
                     ta.target = nil
-                elseif type(IsPedDeadOrDying) == "function" then
-                    local ok, value = pcall(IsPedDeadOrDying, ta.target.ped, true)
-                    if ok and (value == true or value == 1) then ta.target = nil end
+                else
+                    local td = TArg(IsPedDeadOrDying, ta.target.ped, true)
+                    if td == true or td == 1 then ta.target = nil end
                 end
             end
             if ta.target then
                 if ta.losPed ~= ta.target.ped or now - (ta.losAt or 0) >= 180 then
-                    ta.losAt = now
-                    ta.losPed = ta.target.ped
+                    ta.losAt, ta.losPed = now, ta.target.ped
                     ta.los = TALineOfSight(ta.cam, ta.target)
                 end
                 if ta.los == false then ta.target = nil end
@@ -63126,32 +62969,22 @@ local function installLumiaFeatures()
         end
 
         local function TAJustPressed(control)
-            if type(IsDisabledControlJustPressed) ~= "function" then return false end
-            local ok, value = pcall(IsDisabledControlJustPressed, 0, control)
-            return ok and (value == true or value == 1)
+            local v = TArg(IsDisabledControlJustPressed, 0, control)
+            return v == true or v == 1
         end
 
         LF.TargetActionsFrame = function()
             if not ta.enabled then return end
-            if ta.visible ~= true or not ta.target then
-                ta.input = nil
-                return
-            end
+            if ta.visible ~= true or not ta.target then ta.input = nil return end
             local menuOpen = Menu.Visible == true
             local modal = Menu.InputOpen == true or Menu.SelectingKey == true
                 or Menu.SelectingBind == true
                 or (type(LF.prompt) == "table" and LF.prompt.active == true)
-            if menuOpen or modal then
-                ta.input = nil
-                LF.TargetActionsDraw()
-                return
-            end
+            if menuOpen or modal then ta.input = nil LF.TargetActionsDraw() return end
             if type(DisableControlAction) == "function" then
-                pcall(DisableControlAction, 0, 24, true)
-                pcall(DisableControlAction, 0, 14, true)
-                pcall(DisableControlAction, 0, 15, true)
-                pcall(DisableControlAction, 0, 16, true)
-                pcall(DisableControlAction, 0, 17, true)
+                for _, control in ipairs({ 24, 14, 15, 16, 17 }) do
+                    pc(DisableControlAction, 0, control, true)
+                end
             end
             local input = ta.input or {}
             ta.input = input
@@ -63168,53 +63001,39 @@ local function installLumiaFeatures()
                 TAOptionStep(-1)
             end
             input.left, input.right = left, right
-            if TAJustPressed(24) then
-                TAExecuteAction(ta.index, ta.target)
-            end
+            if TAJustPressed(24) then TAExecuteAction(ta.index, ta.target) end
             LF.TargetActionsDraw()
         end
-    end
 
-    -- Recovery rows from the reference Self tab: the four stacked toggles and
-    -- sliders are driven by this one tick, called from the existing lf_self
-    -- scheduler every 500 ms. They are additive to the older self loops and
-    -- each one only acts when its own row is checked.
-    function LF.SelfExtraTick(ped)
-        local self = LF.self
-        if type(self) ~= "table" then return end
-        if self.semiGod and not self.god then
-            local alive = true
-            if type(IsPedDeadOrDying) == "function" then
-                local ok, value = pcall(IsPedDeadOrDying, ped, true)
-                alive = not (ok and (value == true or value == 1))
+        -- Recovery rows from the reference Self tab: the four stacked toggles
+        -- and sliders are driven by this one tick, called from the existing
+        -- lf_self scheduler every 500 ms. Each one only acts when its row is on.
+        LF.SelfExtraTick = function(ped)
+            local self = LF.self
+            if type(self) ~= "table" then return end
+            local dv = TArg(IsPedDeadOrDying, ped, true)
+            local dead = dv == true or dv == 1
+            if self.semiGod and not self.god and not dead then
+                local health = TArg(GetEntityHealth, ped)
+                if type(health) == "number" and health < 100 then
+                    pc(SetEntityHealth, ped, 200)
+                    pc(ClearPedBloodDamage, ped)
+                end
             end
-            if alive then
-                local hOk, health = pcall(GetEntityHealth, ped)
-                if hOk and type(health) == "number" and health < 100 then
-                    pcall(SetEntityHealth, ped, 200)
-                    pcall(ClearPedBloodDamage, ped)
+            if self.autoArmour then
+                local armour = TArg(GetPedArmour, ped)
+                if type(armour) == "number" and armour < 100 then pc(SetPedArmour, ped, 100) end
+            end
+            if self.autoRevive and not self.god and dead then
+                local now = GetGameTimer()
+                if now - (self.autoReviveAt or 0) >= 1500 then
+                    self.autoReviveAt = now
+                    LFRunMenuAction("ActionRevive", false)
                 end
             end
         end
-        if self.autoArmour then
-            local aOk, armour = pcall(GetPedArmour, ped)
-            if aOk and type(armour) == "number" and armour < 100 then
-                pcall(SetPedArmour, ped, 100)
-            end
-        end
-        if self.autoRevive and not self.god then
-            local dead = false
-            if type(IsPedDeadOrDying) == "function" then
-                local ok, value = pcall(IsPedDeadOrDying, ped, true)
-                dead = ok and (value == true or value == 1)
-            end
-            local now = GetGameTimer()
-            if dead and now - (self.autoReviveAt or 0) >= 1500 then
-                self.autoReviveAt = now
-                LFRunMenuAction("ActionRevive", false)
-            end
-        end
     end
+
 
     function LF.ExtraInstallLoops()
         if X.loops then return end
@@ -64331,14 +64150,14 @@ function LF.LaunchTargetPed(ped, mode, opts)
         Add(selfTab, Action("Revive", function()
             LFRunMenuAction("ActionRevive", false)
         end))
-        Add(selfTab, Slider("Give Health", 100, 0, 100, 1, function(value)
+        LF.items.giveHealth = Add(selfTab, Slider("Give Health", 100, 0, 100, 1, function(value)
             local ped = PlayerPedId()
             if not LFIsPed(ped) then return end
             local health = math.floor(100 + (tonumber(value) or 0))
             if health > 200 then health = 200 end
             pcall(SetEntityHealth, ped, health)
         end))
-        Add(selfTab, Slider("Give Armour", 0, 0, 100, 1, function(value)
+        LF.items.giveArmour = Add(selfTab, Slider("Give Armour", 0, 0, 100, 1, function(value)
             local ped = PlayerPedId()
             if not LFIsPed(ped) then return end
             pcall(SetPedArmour, ped, math.floor(tonumber(value) or 0))
@@ -65480,10 +65299,13 @@ function LF.LaunchTargetPed(ped, mode, opts)
         end))
         Add(bulkTab, Action("Stop All Extra Loops", function()
             LF.ExtraReleaseExtra()
+            if type(LF.TargetActionsSetEnabled) == "function" then
+                pcall(LF.TargetActionsSetEnabled, false)
+            end
             local rows = {
                 "extraBringLocally", "extraBurn", "extraSoundSpam",
                 "extraTalkSpectated", "extraRemotePed",
-                "extraAttachCarry", "extraAttachDrag",
+                "extraAttachCarry", "extraAttachDrag", "extraTargetActions",
             }
             for i = 1, #rows do
                 local row = LF.items[rows[i]]
@@ -66407,7 +66229,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-15-r208"
+local MENU_REV = "2026-12-15-r209"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
