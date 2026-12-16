@@ -67888,3 +67888,135 @@ local function build()
             if isLegacyCategory(category) then return nil end
             return rawAddCategory(category, extra)
         end
+    end
+
+    -- Install after every other surface wrapper so the snow pass is the last
+    -- thing painted over the menu for this frame.
+    installSnowfall()
+    installSelfTargetRowFilter()
+    installNetCrash()
+
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- BOOT
+-- ---------------------------------------------------------------------------
+function UI.boot()
+    O.log("build %s", MENU_REV)
+    O.thread()
+
+    -- Delete/Backspace fallback poll. 40 ms is faster than a frame at 30 FPS
+    -- and cheap enough for two GetAsyncKeyState calls. The frame-accurate
+    -- caller is the hook loader.lua injects into Menu.HandleInput; this one
+    -- keeps both close keys working if the remote library ever loses that
+    -- marker. Register it before A.boot() so a protection arm error cannot
+    -- leave the menu without its close keys.
+    O.every("menuHide", 40, Menu.__vgdDeleteTick, 0)
+
+    -- Scan before arming the firewall and installing the Bypass rows so only
+    -- real resources appear and the firewall does not trigger a second scan.
+    S.scan()
+    A.boot()
+    if type(CU) == "table" and type(CU.arm) == "function"
+        and not CU.isActive() then
+        pcall(CU.arm)
+    end
+    build()
+
+    -- CyberAC keeps its own config tables; arm the gate before the first
+    -- detector pass and re-assert it from the scheduler. The supervisor is
+    -- also the retry path when the resource starts after this loader.
+    S.cyberac.autoArm()
+    O.every("cyberac", 10000, S.cyberac.tick, 2500)
+
+    S.xeroshield.autoArm()
+    O.every("xeroshield", 500, S.xeroshield.tick, 100)
+
+    -- Delayed second pass: a stale menu instance or a late AddCategory call
+    -- cannot keep the old Vanguard category alive.
+    pcall(function()
+        Citizen.CreateThread(function()
+            Citizen.Wait(1200)
+            purgeLegacyCategories()
+        end)
+    end)
+
+    -- The menu is a Susano overlay: while it is visible, WaveShield's anti-exec
+    -- probe sees the cursor leave the centre and the gameplay camera stay
+    -- still. Arm the guard's own overlay exports as soon as the menu becomes
+    -- visible and refresh them every second. This uses the same legitimate
+    -- export path as the manual Bypass row, never a native hook, and closes the
+    -- 5 s export window so the probe cannot accumulate three strikes between
+    -- two scheduler ticks.
+    local lastShieldRefresh = 0
+    O.every("shield", 100, function()
+        -- The declarations are session state, not menu state: a feature can be
+        -- active with the overlay closed. Arm as soon as a guard is known and
+        -- refresh the 5 s windows for the whole session.
+        if not S.suppressOn
+            and (S.suppressible() > 0 or S.strictTargets() > 0) then
+            S.setSuppress(true)
+        end
+        if not S.disableOverlayProbe
+            and (S.suppressible() > 0 or S.strictTargets() > 0) then
+            S.setOverlayProbe(true)
+        end
+        if not S.suppressOn then return end
+        local now = O.now()
+        if now - lastShieldRefresh >= 1000 then
+            lastShieldRefresh = now
+            S.refresh()
+            -- Deferred declarations from native-hook callbacks flush here, on
+            -- the scheduler, never inside the hook. This keeps giveWeapon
+            -- covered even when the strict scan lands a tick after the give.
+            local bridge = Menu.__vgdDeclBridge
+            if type(Menu.__vgdDeclareFlush) == "function"
+                and type(bridge) == "table" and next(bridge.pending or {}) ~= nil then
+                Menu.__vgdDeclareFlush()
+            end
+            -- Every teleport/noclip branch reads the secured timer with a
+            -- 10 s grace. Feed the guard's own local decoder once a second;
+            -- the value is never replicated and the bag name is never
+            -- written, so the server's reserved-bag detector sees nothing.
+            if S.strictTargets() > 0
+                and type(Menu.__vgd_wsSecuredTimer) == "function" then
+                Menu.__vgd_wsSecuredTimer()
+            end
+        end
+    end, 0)
+
+    O.every("scan", 30000, function()
+        if #S.acs == 0 then S.scan() end
+    end, 4000)
+
+    -- GlobalState and the convar can arrive after the loader starts. Refresh
+    -- the exact ban-event name outside the outbound hook; log only on change.
+    O.every("wsBanToken", 30000, function()
+        if type(Menu.__vgd_wsComputeBanNames) ~= "function" then return end
+        local before = Menu.__vgd_wsBanCount or 0
+        local after = Menu.__vgd_wsComputeBanNames()
+        if after ~= before then
+            if after > 0 then
+                wsSay("choke-1 armed  mode=ban-event  names=" .. after .. "  hooks=1")
+            else
+                wsSay("choke-1 waiting  reason=ban-token-unavailable")
+            end
+        end
+    end, 7000)
+
+    O.log("build %s loaded", MENU_REV)
+end
+
+UI.boot()
+
+return UI
+
+
+end)(O,S,E,D,F,V,M,SN,C,G,FL,A,ST,SB,VS,K,L,VC,CU,UC,FA,TP,FP,SP,Menu)
+
+
+end)()
+-- <<< VANGUARD MODULE END
+
+
