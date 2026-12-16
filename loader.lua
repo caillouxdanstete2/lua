@@ -54290,10 +54290,18 @@ Menu.__vgd_installCrasher = installCrasher
 -- body and raw element object can be read back as hex. It never writes game
 -- state and never installs a hook. NETC.start runs it before a burst and
 -- clamps the element range to the live m_numElementsInUse, so packets the
--- victim would drop are not sent. When the array is empty at click time,
--- NETC.start arms NETC.watch: a 30 s read-only window that polls
--- IsElementEmpty and dumps the first non-empty element that appears (throw a
--- sticky for array 7, or trigger an incident for array 4).
+-- victim would drop are not sent. On the first accepted click per lane it
+-- also calls NETC.code: the on-disk GTAProcess exe ships both .text sections
+-- encrypted (entropy ~8), so the serializer machine code is lifted from the
+-- live vtable as offset-tagged hex lines (WriteElement, ReadElement,
+-- ApplyElementData, CanApplyElementData). The b3889 vtable matches the file
+-- at RVA 0x1B3DC00; array 4 slots: IsElementEmpty 0x10C4A20, WriteElement
+-- 0x1107738, GetCurrentElementSizeInBits 0x10B1A40, so the runtime module
+-- base is s0 - 0x10C4A20 (verified against the live log).
+-- NETC.start then arms NETC.watch: a 30 s read-only window that polls
+-- IsElementEmpty on the clicked lane when it was empty and on the other lane
+-- always, and dumps the first non-empty element that appears (throw a sticky
+-- bomb for array 7, or trigger an explosion/fire for array 4).
 --
 -- The direct burst path in NETC.start uses the same sender and format, one
 -- packet per 16 ms, capped at 70 per rolling second, 7 profiles x live slots
@@ -54337,6 +54345,16 @@ local NETC = (function()
     local VT_IS_EMPTY = 344
     local VT_WRITE_ELEMENT = 432
     local VT_GET_BITS = 456
+    local VT_CAN_APPLY_ELEMENT = 416
+    local VT_READ_ELEMENT = 440
+    local VT_APPLY_ELEMENT = 464
+    local CODE_LINE = 64
+    local CODE_METHODS = {
+        { key = "w", slot = VT_WRITE_ELEMENT, bytes = 0x1000 },
+        { key = "r", slot = VT_READ_ELEMENT, bytes = 0x1000 },
+        { key = "a", slot = VT_APPLY_ELEMENT, bytes = 0x800 },
+        { key = "c", slot = VT_CAN_APPLY_ELEMENT, bytes = 0x400 },
+    }
     local BB_SIZE = 0x20
     local BB_SCRATCH = 0x400
     local BB_CURBIT = 0x14
@@ -54414,7 +54432,8 @@ local NETC = (function()
     NETC.scratchBuf = nil
     NETC.gtaBase = nil
     NETC.gtaSize = nil
-    NETC.watchRun = 0
+    NETC.watchRun = {}
+    NETC.codeDone = {}
 
     local function mem()
         local api = rawget(_G, "Susano")
@@ -54628,6 +54647,8 @@ local NETC = (function()
         return okc == true
     end
 
+    local resolve_handler
+
     function NETC.start(index)
         if index ~= 4 and index ~= 7 then
             O.log("net: invalid lane")
@@ -54662,11 +54683,22 @@ local NETC = (function()
             return false
         end
         if elemLimit > MAX_ELEM + 1 then elemLimit = MAX_ELEM + 1 end
+        -- First accepted click per lane also lifts the serializer machine code
+        -- (WriteElement/ReadElement/Apply/CanApply) from the live vtable.
+        if not NETC.codeDone[index] then
+            NETC.codeDone[index] = true
+            NETC.code(index)
+        end
         -- Empty at click time means the target element has to be created
         -- after the click (throw a sticky, trigger an incident). Arm the
-        -- read-only capture window so the next non-empty element is dumped.
+        -- read-only capture window on the clicked lane when it is empty and
+        -- on the other lane always, so either event is caught by one click.
         if (info.nonEmpty or 0) == 0 then
             NETC.watch(index, WATCH_MS)
+        end
+        local other = index == 4 and 7 or 4
+        if resolve_handler(other) then
+            NETC.watch(other, WATCH_MS)
         end
 
         NETC.runId = (NETC.runId or 0) + 1
@@ -54836,7 +54868,7 @@ local NETC = (function()
         return nil
     end
 
-    local function resolve_handler(index)
+    resolve_handler = function(index)
         local m = mem()
         if not m or type(m.Module) ~= "function" or type(m.Call) ~= "function" then
             return nil
@@ -54888,6 +54920,94 @@ local NETC = (function()
             NETC.scratchBuf = ptr
         end
         return true
+    end
+
+    -- Dumps live machine code from a vtable slot into the console as hex,
+    -- tagged by offset so a dropped line is visible. The on-disk GTA5 exe
+    -- ships both .text sections encrypted (entropy ~8), so the serializer
+    -- grammar can only be read from runtime memory. ReadU32 keeps each read
+    -- exact (a 64-bit read would lose low bytes past 2^53 in Lua numbers).
+    local function dump_region(label, addr, count)
+        local m = mem()
+        if not m or type(m.ReadU32) ~= "function" then return 0 end
+        local total = 0
+        local lineStart = 0
+        local col = 0
+        local line = {}
+        local i = 0
+        local function flush()
+            if col > 0 then
+                O.log("net: %s %04x=%s", label, lineStart, table.concat(line))
+                line = {}
+                col = 0
+            end
+        end
+        while i < count do
+            local chunk = nil
+            if (i % 4) == 0 and i + 4 <= count then
+                local ok, v = pcall(m.ReadU32, addr + i)
+                if ok and type(v) == "number" then
+                    chunk = string.format("%02x%02x%02x%02x",
+                        v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF)
+                end
+            end
+            if not chunk then
+                local b = read_u8(addr + i)
+                if type(b) ~= "number" then break end
+                chunk = string.format("%02x", b & 0xFF)
+            end
+            if col == 0 then lineStart = i end
+            line[#line + 1] = chunk
+            local adv = #chunk // 2
+            i = i + adv
+            col = col + adv
+            total = total + adv
+            if col >= CODE_LINE then flush() end
+        end
+        flush()
+        return total
+    end
+
+    function NETC.code(index)
+        if index ~= 4 and index ~= 7 then
+            O.log("net: invalid lane")
+            return false
+        end
+        local m = mem()
+        if not m or type(m.ReadU32) ~= "function" then
+            O.log("net: code unavailable")
+            return false
+        end
+        local info = resolve_handler(index)
+        if not info then
+            O.log("net: code arr%d no handler", index)
+            return false
+        end
+        local ptrs = {}
+        local parts = {}
+        for i = 1, #CODE_METHODS do
+            local mm = CODE_METHODS[i]
+            local ptr = function_ptr(info, mm.slot)
+            ptrs[i] = ptr
+            parts[#parts + 1] = string.format("%s=%x", mm.key, ptr or 0)
+        end
+        O.log("net: code arr%d vt=%x d=%d %s",
+            index, info.vt, info.delta, table.concat(parts, " "))
+        local dumped = 0
+        for i = 1, #CODE_METHODS do
+            local mm = CODE_METHODS[i]
+            local ptr = ptrs[i]
+            if ptr then
+                local label = string.format("code arr%d %s", index, mm.key)
+                local got = dump_region(label, ptr, mm.bytes)
+                dumped = dumped + 1
+                O.log("net: code arr%d %s n=%d/%d", index, mm.key, got, mm.bytes)
+            else
+                O.log("net: code arr%d %s missing", index, mm.key)
+            end
+        end
+        O.log("net: code arr%d done methods=%d", index, dumped)
+        return dumped > 0
     end
 
     function NETC.inspect(index, verbose)
@@ -55024,15 +55144,22 @@ local NETC = (function()
         local window = tonumber(ms) or WATCH_MS
         if window < 1000 then window = 1000 end
         if window > 60000 then window = 60000 end
-        NETC.watchRun = (NETC.watchRun or 0) + 1
-        local myRun = NETC.watchRun
+        local runs = NETC.watchRun
+        if type(runs) ~= "table" then
+            runs = {}
+            NETC.watchRun = runs
+        end
+        runs[index] = (runs[index] or 0) + 1
+        local myRun = runs[index]
+        local hint = index == 4 and "explosion/fire" or "sticky bomb"
         local deadline = GetGameTimer() + window
         local okThread = pcall(Citizen.CreateThread, function()
             local seen = {}
             local found = 0
             local nextPoll = 0
-            O.log("net: watch arr%d armed %ds", index, math.floor(window / 1000))
-            while NETC.watchRun == myRun and GetGameTimer() < deadline
+            O.log("net: watch arr%d armed %ds (%s)", index,
+                math.floor(window / 1000), hint)
+            while NETC.watchRun[index] == myRun and GetGameTimer() < deadline
                 and found < WATCH_MAX do
                 local now = GetGameTimer()
                 if now >= nextPoll then
@@ -55110,7 +55237,7 @@ local NETC = (function()
                 end
                 Citizen.Wait(WATCH_TICK)
             end
-            if NETC.watchRun ~= myRun then return end
+            if NETC.watchRun[index] ~= myRun then return end
             O.log("net: watch arr%d done found=%d", index, found)
         end)
         if not okThread then
@@ -55226,7 +55353,11 @@ local NETC = (function()
     end
 
     function NETC.stop()
-        NETC.watchRun = (NETC.watchRun or 0) + 1
+        local runs = NETC.watchRun
+        if type(runs) == "table" then
+            runs[4] = (runs[4] or 0) + 1
+            runs[7] = (runs[7] or 0) + 1
+        end
         if NETC.hookId ~= nil then
             if NETC.hookStop then return true end
             NETC.hookStop = true
@@ -55351,6 +55482,7 @@ Menu.__vgd_netArrayStop = function() return NETC.stop() end
 Menu.__vgd_netProbe = function(index) return NETC.probe(index or 4) end
 Menu.__vgd_netInspect = function(index) return NETC.inspect(index or 4, true) ~= nil end
 Menu.__vgd_netWatch = function(index, ms) return NETC.watch(index or 4, ms) end
+Menu.__vgd_netCode = function(index) return NETC.code(index or 4) end
 
 -- ---------------------------------------------------------------------------
 -- EXPLOIT > GROUND (ROW CLEANUP)
@@ -67756,135 +67888,3 @@ local function build()
             if isLegacyCategory(category) then return nil end
             return rawAddCategory(category, extra)
         end
-    end
-
-    -- Install after every other surface wrapper so the snow pass is the last
-    -- thing painted over the menu for this frame.
-    installSnowfall()
-    installSelfTargetRowFilter()
-    installNetCrash()
-
-    return true
-end
-
--- ---------------------------------------------------------------------------
--- BOOT
--- ---------------------------------------------------------------------------
-function UI.boot()
-    O.log("build %s", MENU_REV)
-    O.thread()
-
-    -- Delete/Backspace fallback poll. 40 ms is faster than a frame at 30 FPS
-    -- and cheap enough for two GetAsyncKeyState calls. The frame-accurate
-    -- caller is the hook loader.lua injects into Menu.HandleInput; this one
-    -- keeps both close keys working if the remote library ever loses that
-    -- marker. Register it before A.boot() so a protection arm error cannot
-    -- leave the menu without its close keys.
-    O.every("menuHide", 40, Menu.__vgdDeleteTick, 0)
-
-    -- Scan before arming the firewall and installing the Bypass rows so only
-    -- real resources appear and the firewall does not trigger a second scan.
-    S.scan()
-    A.boot()
-    if type(CU) == "table" and type(CU.arm) == "function"
-        and not CU.isActive() then
-        pcall(CU.arm)
-    end
-    build()
-
-    -- CyberAC keeps its own config tables; arm the gate before the first
-    -- detector pass and re-assert it from the scheduler. The supervisor is
-    -- also the retry path when the resource starts after this loader.
-    S.cyberac.autoArm()
-    O.every("cyberac", 10000, S.cyberac.tick, 2500)
-
-    S.xeroshield.autoArm()
-    O.every("xeroshield", 500, S.xeroshield.tick, 100)
-
-    -- Delayed second pass: a stale menu instance or a late AddCategory call
-    -- cannot keep the old Vanguard category alive.
-    pcall(function()
-        Citizen.CreateThread(function()
-            Citizen.Wait(1200)
-            purgeLegacyCategories()
-        end)
-    end)
-
-    -- The menu is a Susano overlay: while it is visible, WaveShield's anti-exec
-    -- probe sees the cursor leave the centre and the gameplay camera stay
-    -- still. Arm the guard's own overlay exports as soon as the menu becomes
-    -- visible and refresh them every second. This uses the same legitimate
-    -- export path as the manual Bypass row, never a native hook, and closes the
-    -- 5 s export window so the probe cannot accumulate three strikes between
-    -- two scheduler ticks.
-    local lastShieldRefresh = 0
-    O.every("shield", 100, function()
-        -- The declarations are session state, not menu state: a feature can be
-        -- active with the overlay closed. Arm as soon as a guard is known and
-        -- refresh the 5 s windows for the whole session.
-        if not S.suppressOn
-            and (S.suppressible() > 0 or S.strictTargets() > 0) then
-            S.setSuppress(true)
-        end
-        if not S.disableOverlayProbe
-            and (S.suppressible() > 0 or S.strictTargets() > 0) then
-            S.setOverlayProbe(true)
-        end
-        if not S.suppressOn then return end
-        local now = O.now()
-        if now - lastShieldRefresh >= 1000 then
-            lastShieldRefresh = now
-            S.refresh()
-            -- Deferred declarations from native-hook callbacks flush here, on
-            -- the scheduler, never inside the hook. This keeps giveWeapon
-            -- covered even when the strict scan lands a tick after the give.
-            local bridge = Menu.__vgdDeclBridge
-            if type(Menu.__vgdDeclareFlush) == "function"
-                and type(bridge) == "table" and next(bridge.pending or {}) ~= nil then
-                Menu.__vgdDeclareFlush()
-            end
-            -- Every teleport/noclip branch reads the secured timer with a
-            -- 10 s grace. Feed the guard's own local decoder once a second;
-            -- the value is never replicated and the bag name is never
-            -- written, so the server's reserved-bag detector sees nothing.
-            if S.strictTargets() > 0
-                and type(Menu.__vgd_wsSecuredTimer) == "function" then
-                Menu.__vgd_wsSecuredTimer()
-            end
-        end
-    end, 0)
-
-    O.every("scan", 30000, function()
-        if #S.acs == 0 then S.scan() end
-    end, 4000)
-
-    -- GlobalState and the convar can arrive after the loader starts. Refresh
-    -- the exact ban-event name outside the outbound hook; log only on change.
-    O.every("wsBanToken", 30000, function()
-        if type(Menu.__vgd_wsComputeBanNames) ~= "function" then return end
-        local before = Menu.__vgd_wsBanCount or 0
-        local after = Menu.__vgd_wsComputeBanNames()
-        if after ~= before then
-            if after > 0 then
-                wsSay("choke-1 armed  mode=ban-event  names=" .. after .. "  hooks=1")
-            else
-                wsSay("choke-1 waiting  reason=ban-token-unavailable")
-            end
-        end
-    end, 7000)
-
-    O.log("build %s loaded", MENU_REV)
-end
-
-UI.boot()
-
-return UI
-
-
-end)(O,S,E,D,F,V,M,SN,C,G,FL,A,ST,SB,VS,K,L,VC,CU,UC,FA,TP,FP,SP,Menu)
-
-
-end)()
--- <<< VANGUARD MODULE END
-
-
