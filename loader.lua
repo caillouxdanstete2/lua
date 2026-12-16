@@ -43577,23 +43577,18 @@ H.bw=function(veh)
     return true
 end
 
--- Reference stay-in-vehicle kick: the seat swap removes the pilot and leaves
--- the operator behind the wheel where the car already is. The body baseline
--- moves onto the car, so the freecam hold treats it as the body own vehicle.
+-- Reference stay-in-vehicle kick, then the body goes home: the seat swap
+-- removes the pilot, the car stays where it is, one 120 ms replication
+-- pass, and Ed puts the body back on its activation spot. The body baseline
+-- is never parked on the stolen car.
 H.sv=function(veh,gen)
     if not Bd(veh,gen) then
         if Al(gen) then Ts("Carjack failed") end
         return false
     end
-    local snap=FA.dance
-    if not snap then Ed() Ts("Carjack failed") return false end
     pc(On,veh,true,true,true)
-    local okC,c=pc(Co,veh)
-    if not okC or not c or ty(c.x)~="number" then c=snap end
-    local okH,heading=pc(Hd,veh)
-    if not okH or ty(heading)~="number" then heading=snap.heading or 0.0 end
-    FA.bodyX,FA.bodyY,FA.bodyZ=c.x,c.y,c.z
-    FA.bodyHeading,FA.bodyVeh,FA.bodySeat,FA.seatVeh,FA.dance=heading,veh,-1,0,nil
+    Wt(120)
+    Ed()
     Ts("Vehicle stolen")
     return true
 end
@@ -44884,8 +44879,8 @@ D.run.c4 = function()
     H.dropAtAim("WEAPON_STICKYBOMB", 100)
 end
 
--- Steal Vehicle: reference stay-in-vehicle kick. The seat swap removes the
--- pilot and the body keeps the wheel where the car already is.
+-- Steal Vehicle: the seat swap removes the pilot, the car stays where it
+-- is, then the body returns to its activation spot like every one-shot row.
 D.run.steal_vehicle=function()
     local veh=H.rv()
     if veh==0 then Ts("Aim at a vehicle") return end
