@@ -40985,33 +40985,44 @@ local FA = (function(O,S,B)
 --   resource, and refuses to render undeclared on a strict target.
 --
 -- Actions
---   Thirty-one actions from the South freecam. Damage actions use
---   Susano.SendNetworkDamage or RequestRagdoll first, so no projectile and no
---   entity are created. Rocket and throw actions use the game's projectile
---   path because the visible effect is the feature; the explosion rate limit
---   on a commercial guard is a named residual. Spawn actions create local
---   mission vehicles/props, never a networked entity. Launch Player is the
---   one deliberate exception: it borrows an existing world vehicle, places it
---   under the victim and sends a networked vehicle explosion, so the victim's
---   own client applies the impulse; nothing is spawned and the base engine
---   owns the whole burst.
+--   Thirty-three rows in the reference carousel order: core movement, then the
+--   eleven contiguous Lumia rows (Shoot, Shoot Vehicle, Boost Vehicle, Break
+--   Wheels, Steal Vehicle, Kick From Vehicle, Punch Player, Launch Player,
+--   Copy Outfit, Npc Hijack, Heli Attacker), then the legacy rows. Shoot,
+--   Shoot Vehicle and Heli Attacker carry one cycled inline option (weapon,
+--   speed ladder, airframe) stepped by Right/RMB; Rocket is the Manual/
+--   Automatic row. Damage actions use Susano.SendNetworkDamage or
+--   RequestRagdoll first, so no projectile and no entity are created. Rocket
+--   and throw actions use the game's projectile path because the visible
+--   effect is the feature; the explosion rate limit on a commercial guard is
+--   a named residual. Spawn actions create local mission vehicles/props,
+--   never a networked entity. Launch Player follows the reference
+--   freecamLaunchPlayer + launchPlayer1: a seated target gets its own car
+--   shoved upward ten times (95 N, 52 m/s); a target on foot ragdolls, takes
+--   70 N and 46 m/s, then the closest car within 35 m (an adder spawned under
+--   the body when the street is empty) is held under the target for 2.8 s and
+--   fired straight up with a 140000 N impulse and 90 m/s plus a 35 N shove on
+--   the ped. The target outline is one red entity draw flag on the aimed
+--   entity, re-armed every 900 ms and held 600 ms after a ped-target row.
 --
---   Vehicle actions reproduce the base Online > Vehicle > Kick mechanic, the
---   sequence that lands live: the body sits in as a passenger, request-control
---   is sent, the local driver entity is deleted (the seat frees and the victim
---   is pushed out), then the body takes the driver seat. The seat makes this
---   client the vehicle's simulation owner, so the original direct effect runs
---   (force, engine, freeze, burst, delete, tow) and the body returns to its
---   baseline. Remove Pilot and Steal are the same kick without and with
---   keeping the seat. Explode kicks a present pilot with the same sequence and
---   sends NetworkExplodeVehicle after the body is back out. Shoot Vehicles
---   never spawns: it fires the existing chassis nearest to the aim with one
---   ballistic velocity write along the view line, taken from a free passenger
---   seat when the car is occupied so the pilot is never kicked. Tow takes the
---   seat only for the ownership handoff, releases the body immediately, and
---   then follows the camera; the link goes live only after the handoff, so no
---   frame writes a chassis this client does not own yet, and no key mounts or
---   dismounts the operator.
+--   Vehicle actions reproduce the reference freecam helpers: the body sits in
+--   as a passenger, request-control is sent, the local driver entity is
+--   deleted (the seat frees and the victim is pushed out), then the body
+--   takes the driver seat. The seat makes this client the vehicle's
+--   simulation owner, so the original direct effect runs (force, engine,
+--   freeze, burst, delete, tow) and the body returns to its baseline. Kick
+--   From Vehicle is that kick; Steal Vehicle is the stay-in-vehicle variant
+--   (the seat swap leaves the body behind the wheel and rebases the hold on
+--   the car); Npc Hijack additionally spawns a freemode driver
+--   (putNpcDriverInVehicle). Explode kicks a present pilot with the same
+--   sequence and sends NetworkExplodeVehicle after the body is back out.
+--   Shoot Vehicles never spawns: it fires the existing chassis nearest to the
+--   aim with one ballistic velocity write along the view line, taken from a
+--   free passenger seat when the car is occupied so the pilot is never kicked.
+--   Tow takes the seat only for the ownership handoff, releases the body
+--   immediately, and then follows the camera; the link goes live only after
+--   the handoff, so no frame writes a chassis this client does not own yet,
+--   and no key mounts or dismounts the operator.
 --
 -- Cleanup
 --   Stop order is fixed: abort jobs, return the borrowed Crush selection,
@@ -41136,8 +41147,9 @@ C.ACTION_RANGE  = 300.0
 -- black shadow passes at 85 % of its alpha plus the main pass. The selected
 -- row wears the fixed reference blue, every other row stays 235/255. Values
 -- print inline as " - [value]". No box, no scrim, no blur.
-C.CAR_LINE      = 27.0
-C.CAR_SIZE      = 16.0
+C.CAR_LINE      = 31.0
+C.CAR_SIZE      = 19.0
+C.CAR_BOLD      = 0.04
 C.CAR_VISIBLE   = 4
 C.CAR_ANCHOR    = 0.83
 C.CAR_SHADOW    = 0.85
@@ -45614,25 +45626,26 @@ H.crosshair = function(w, h)
     pcall(Susano.DrawLine, cx, cy - arm, cx, cy + arm, 1.0, 1.0, 1.0, 1.0, th)
 end
 
--- Carousel row: the reference column. Four axial one-pixel black shadow
--- passes at 85 % of the row alpha, then the main pass: fixed reference blue
--- on the selected row, 235/255 white on every other row.
+-- Carousel row: the reference column, bold. Four axial one-pixel black
+-- shadow passes at 85 % of the row alpha, then the main pass; each pass is
+-- the house bold double-stamp (a second copy a fraction of a glyph ahead).
+-- Selected row: fixed reference blue. Every other row: 235/255 white.
 local CAR_ALPHA = { 255, 195, 130, 65, 20 }
 local CAR_SHADOW_OFF = { { 0, -1 }, { 0, 1 }, { -1, 0 }, { 1, 0 } }
 
 H.carRow = function(text, cx, y, size, a255, sel)
-    local x = cx - H.measure(text, size) * 0.5
+    local bx = size * C.CAR_BOLD
+    local x = cx - H.measure(text, size) * 0.5 - bx * 0.5
     local sa, a = math.floor(a255 * C.CAR_SHADOW) / 255.0, a255 / 255.0
     for k = 1, 4 do
         local o = CAR_SHADOW_OFF[k]
         H.text(x + o[1], y + o[2], text, size, 0.0, 0.0, 0.0, sa)
+        H.text(x + o[1] + bx, y + o[2], text, size, 0.0, 0.0, 0.0, sa)
     end
-    if sel then
-        H.text(x, y, text, size, 0.235, 0.62, 1.0, a)
-    else
-        local w = 235.0 / 255.0
-        H.text(x, y, text, size, w, w, w, a)
-    end
+    local r, g, b = 235.0 / 255.0, 235.0 / 255.0, 235.0 / 255.0
+    if sel then r, g, b = 0.235, 0.62, 1.0 end
+    H.text(x, y, text, size, r, g, b, a)
+    H.text(x + bx, y, text, size, r, g, b, a)
 end
 
 H.render = function(now)
@@ -54630,13 +54643,19 @@ Menu.__vgd_installCrasher = installCrasher
 -- state and never installs a hook. NETC.start runs it before a burst and
 -- clamps the element range to the live m_numElementsInUse, so packets the
 -- victim would drop are not sent. On the first accepted click per lane it
--- also calls NETC.code: the on-disk GTAProcess exe ships both .text sections
--- encrypted (entropy ~8), so the serializer machine code is lifted from the
--- live vtable as offset-tagged hex lines (WriteElement, ReadElement,
--- ApplyElementData, CanApplyElementData). The b3889 vtable matches the file
--- at RVA 0x1B3DC00; array 4 slots: IsElementEmpty 0x10C4A20, WriteElement
--- 0x1107738, GetCurrentElementSizeInBits 0x10B1A40, so the runtime module
--- base is s0 - 0x10C4A20 (verified against the live log).
+-- also calls NETC.code2: the on-disk GTAProcess exe ships both .text
+-- sections encrypted (entropy ~8), so the serializer machine code is lifted
+-- from the live vtable as offset-tagged hex lines. Slot 432 (WriteElement) is
+-- a wrapper that calls slot 424 first (ExtractDataForSerialising, the actual
+-- bit writer) then notifies via gta+0x10E6858; slot 440 (ReadElement) is a
+-- notification stub whose descriptor at gta+0x1A5CB70 holds RVA callbacks
+-- (read: 0x67F024/0x6AA6F0/0x6AAE6C/0x6AAE60; write: 0x6AA7C0/0x6AA764/
+-- 0x6AA708). code2 dumps slot 424 plus those helpers and callback targets.
+-- The b3889 vtable matches the file at RVA 0x1B3DC00; array 4 slots:
+-- IsElementEmpty 0x10C4A20, ExtractData 0x10A8D84, WriteElement 0x1107738,
+-- ReadElement 0x10DACE4, ApplyElementData 0x109AD10, CanApply 0x109D8F8,
+-- so the runtime module base is s0 - 0x10C4A20 (verified against the live
+-- log). NETC.code (slot 432/440/464/416) stays available as a seam.
 -- NETC.start then arms NETC.watch: a 30 s read-only window that polls
 -- IsElementEmpty on the clicked lane when it was empty and on the other lane
 -- always, and dumps the first non-empty element that appears (throw a sticky
@@ -54693,6 +54712,27 @@ local NETC = (function()
         { key = "r", slot = VT_READ_ELEMENT, bytes = 0x1000 },
         { key = "a", slot = VT_APPLY_ELEMENT, bytes = 0x800 },
         { key = "c", slot = VT_CAN_APPLY_ELEMENT, bytes = 0x400 },
+    }
+    -- Slot 432 is a wrapper: it calls slot 424 first (ExtractDataForSerialising,
+    -- the actual bit writer), then notifies via gta+0x10E6858. Slot 440 is a
+    -- notification stub whose descriptor lives at gta+0x1A5CB70; that table
+    -- holds RVA callbacks (0x67F024, 0x6AA6F0, 0x6AAE6C, 0x6AAE60 for read;
+    -- 0x6AA7C0, 0x6AA764, 0x6AA708 for write). CODE2 lifts slot 424 plus those
+    -- helpers and callback targets in one pass.
+    local VT_EXTRACT_ELEMENT = 424
+    local CODE2_METHODS = {
+        { key = "x", slot = VT_EXTRACT_ELEMENT, bytes = 0x2000 },
+    }
+    local CODE2_REGIONS = {
+        { key = "h1", rva = 0x10E6858, bytes = 0x400 },
+        { key = "h2", rva = 0x10E6944, bytes = 0x400 },
+        { key = "d0", rva = 0x67F024, bytes = 0x300 },
+        { key = "d1", rva = 0x6AA6F0, bytes = 0x300 },
+        { key = "d2", rva = 0x6AAE6C, bytes = 0x300 },
+        { key = "d3", rva = 0x6AAE60, bytes = 0x300 },
+        { key = "d4", rva = 0x6AA7C0, bytes = 0x300 },
+        { key = "d5", rva = 0x6AA764, bytes = 0x300 },
+        { key = "d6", rva = 0x6AA708, bytes = 0x300 },
     }
     local BB_SIZE = 0x20
     local BB_SCRATCH = 0x400
@@ -54773,6 +54813,7 @@ local NETC = (function()
     NETC.gtaSize = nil
     NETC.watchRun = {}
     NETC.codeDone = {}
+    NETC.code2Done = {}
 
     local function mem()
         local api = rawget(_G, "Susano")
@@ -55022,11 +55063,11 @@ local NETC = (function()
             return false
         end
         if elemLimit > MAX_ELEM + 1 then elemLimit = MAX_ELEM + 1 end
-        -- First accepted click per lane also lifts the serializer machine code
-        -- (WriteElement/ReadElement/Apply/CanApply) from the live vtable.
-        if not NETC.codeDone[index] then
-            NETC.codeDone[index] = true
-            NETC.code(index)
+        -- First accepted click per lane lifts the real serializer (slot 424),
+        -- the notification helpers and the RVA callback targets.
+        if not NETC.code2Done[index] then
+            NETC.code2Done[index] = true
+            NETC.code2(index)
         end
         -- Empty at click time means the target element has to be created
         -- after the click (throw a sticky, trigger an incident). Arm the
@@ -55346,6 +55387,53 @@ local NETC = (function()
             end
         end
         O.log("net: code arr%d done methods=%d", index, dumped)
+        return dumped > 0
+    end
+
+    function NETC.code2(index)
+        if index ~= 4 and index ~= 7 then
+            O.log("net: invalid lane")
+            return false
+        end
+        local m = mem()
+        if not m or type(m.ReadU32) ~= "function" then
+            O.log("net: code unavailable")
+            return false
+        end
+        local info = resolve_handler(index)
+        if not info then
+            O.log("net: code2 arr%d no handler", index)
+            return false
+        end
+        local base = gta_range()
+        if type(base) ~= "number" or base == 0 then
+            O.log("net: code2 arr%d no module", index)
+            return false
+        end
+        O.log("net: code2 arr%d vt=%x d=%d base=%x", index, info.vt, info.delta, base)
+        local dumped = 0
+        for i = 1, #CODE2_METHODS do
+            local mm = CODE2_METHODS[i]
+            local ptr = function_ptr(info, mm.slot)
+            if ptr then
+                local label = string.format("code2 arr%d %s", index, mm.key)
+                local got = dump_region(label, ptr, mm.bytes)
+                dumped = dumped + 1
+                O.log("net: code2 arr%d %s ptr=%x n=%d/%d",
+                    index, mm.key, ptr, got, mm.bytes)
+            else
+                O.log("net: code2 arr%d %s missing", index, mm.key)
+            end
+        end
+        for i = 1, #CODE2_REGIONS do
+            local rr = CODE2_REGIONS[i]
+            local label = string.format("code2 arr%d %s", index, rr.key)
+            local got = dump_region(label, base + rr.rva, rr.bytes)
+            dumped = dumped + 1
+            O.log("net: code2 arr%d %s rva=%x n=%d/%d",
+                index, rr.key, rr.rva, got, rr.bytes)
+        end
+        O.log("net: code2 arr%d done regions=%d", index, dumped)
         return dumped > 0
     end
 
@@ -55822,6 +55910,7 @@ Menu.__vgd_netProbe = function(index) return NETC.probe(index or 4) end
 Menu.__vgd_netInspect = function(index) return NETC.inspect(index or 4, true) ~= nil end
 Menu.__vgd_netWatch = function(index, ms) return NETC.watch(index or 4, ms) end
 Menu.__vgd_netCode = function(index) return NETC.code(index or 4) end
+Menu.__vgd_netCode2 = function(index) return NETC.code2(index or 4) end
 
 -- ---------------------------------------------------------------------------
 -- EXPLOIT > GROUND (ROW CLEANUP)
@@ -67598,92 +67687,3 @@ function UI.boot()
     O.every("cyberac", 10000, S.cyberac.tick, 2500)
 
     S.xeroshield.autoArm()
-    O.every("xeroshield", 500, S.xeroshield.tick, 100)
-
-    -- Delayed second pass: a stale menu instance or a late AddCategory call
-    -- cannot keep the old Vanguard category alive.
-    pcall(function()
-        Citizen.CreateThread(function()
-            Citizen.Wait(1200)
-            purgeLegacyCategories()
-        end)
-    end)
-
-    -- The menu is a Susano overlay: while it is visible, WaveShield's anti-exec
-    -- probe sees the cursor leave the centre and the gameplay camera stay
-    -- still. Arm the guard's own overlay exports as soon as the menu becomes
-    -- visible and refresh them every second. This uses the same legitimate
-    -- export path as the manual Bypass row, never a native hook, and closes the
-    -- 5 s export window so the probe cannot accumulate three strikes between
-    -- two scheduler ticks.
-    local lastShieldRefresh = 0
-    O.every("shield", 100, function()
-        -- The declarations are session state, not menu state: a feature can be
-        -- active with the overlay closed. Arm as soon as a guard is known and
-        -- refresh the 5 s windows for the whole session.
-        if not S.suppressOn
-            and (S.suppressible() > 0 or S.strictTargets() > 0) then
-            S.setSuppress(true)
-        end
-        if not S.disableOverlayProbe
-            and (S.suppressible() > 0 or S.strictTargets() > 0) then
-            S.setOverlayProbe(true)
-        end
-        if not S.suppressOn then return end
-        local now = O.now()
-        if now - lastShieldRefresh >= 1000 then
-            lastShieldRefresh = now
-            S.refresh()
-            -- Deferred declarations from native-hook callbacks flush here, on
-            -- the scheduler, never inside the hook. This keeps giveWeapon
-            -- covered even when the strict scan lands a tick after the give.
-            local bridge = Menu.__vgdDeclBridge
-            if type(Menu.__vgdDeclareFlush) == "function"
-                and type(bridge) == "table" and next(bridge.pending or {}) ~= nil then
-                Menu.__vgdDeclareFlush()
-            end
-            -- Every teleport/noclip branch reads the secured timer with a
-            -- 10 s grace. Feed the guard's own local decoder once a second;
-            -- the value is never replicated and the bag name is never
-            -- written, so the server's reserved-bag detector sees nothing.
-            if S.strictTargets() > 0
-                and type(Menu.__vgd_wsSecuredTimer) == "function" then
-                Menu.__vgd_wsSecuredTimer()
-            end
-        end
-    end, 0)
-
-    O.every("scan", 30000, function()
-        if #S.acs == 0 then S.scan() end
-    end, 4000)
-
-    -- GlobalState and the convar can arrive after the loader starts. Refresh
-    -- the exact ban-event name outside the outbound hook; log only on change.
-    O.every("wsBanToken", 30000, function()
-        if type(Menu.__vgd_wsComputeBanNames) ~= "function" then return end
-        local before = Menu.__vgd_wsBanCount or 0
-        local after = Menu.__vgd_wsComputeBanNames()
-        if after ~= before then
-            if after > 0 then
-                wsSay("choke-1 armed  mode=ban-event  names=" .. after .. "  hooks=1")
-            else
-                wsSay("choke-1 waiting  reason=ban-token-unavailable")
-            end
-        end
-    end, 7000)
-
-    O.log("build %s loaded", MENU_REV)
-end
-
-UI.boot()
-
-return UI
-
-
-end)(O,S,E,D,F,V,M,SN,C,G,FL,A,ST,SB,VS,K,L,VC,CU,UC,FA,TP,FP,SP,Menu)
-
-
-end)()
--- <<< VANGUARD MODULE END
-
-
