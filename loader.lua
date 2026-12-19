@@ -10236,6 +10236,11 @@ local function SpawnVehicle(modelName)
         networked = false
         Menu._lastVehicleAt = 0
     end
+    if networked and type(Menu.VgdNetGate) == "function"
+        and not Menu.VgdNetGate("vehicle", hash) then
+        networked = false
+        Menu._lastVehicleAt = 0
+    end
 
     local ok, gz = GetGroundZFor_3dCoord(x, y, z + 10.0, false)
     if ok and type(gz) == "number" then z = gz + 0.5 end
@@ -19533,11 +19538,15 @@ function LAUNCH.remoteBlast(ped, settle, depth)
     for i = 1, #LAUNCH.models do
         local h = LAUNCH.loadModel(LAUNCH.models[i])
         if h ~= 0 then
-            local okSpawn, spawned = pcall(CreateVehicle, h, coords.x, coords.y,
-                coords.z - depth, 0.0, true, false)
-            if okSpawn and type(spawned) == "number" and spawned ~= 0 then
-                hash, veh = h, spawned
-                break
+            local allowed = type(Menu.VgdNetGate) ~= "function"
+                or Menu.VgdNetGate("vehicle", h) == true
+            if allowed then
+                local okSpawn, spawned = pcall(CreateVehicle, h, coords.x, coords.y,
+                    coords.z - depth, 0.0, true, false)
+                if okSpawn and type(spawned) == "number" and spawned ~= 0 then
+                    hash, veh = h, spawned
+                    break
+                end
             end
         end
     end
@@ -21185,6 +21194,10 @@ function Menu.AttachBuggyRamp()
     for _, offsetX in ipairs({ -rampHalfWidth, rampHalfWidth }) do
         local pos = GetOffsetFromEntityInWorldCoords(veh, offsetX, vMax.y + 2.2, 0.0)
         local network = not Menu.VgdLocalEntityMode() and Menu.VgdNetworkToken()
+        if network and type(Menu.VgdNetGate) == "function"
+            and not Menu.VgdNetGate("object", hash, "CreateObject") then
+            network = false
+        end
         local obj = CreateObject(hash, pos.x, pos.y, pos.z + 0.5, network, network, false)
         if obj and obj ~= 0 and network then
             SetEntityAsMissionEntity(obj, true, true)
@@ -21494,6 +21507,10 @@ local function SpawnTubeProp(model, coords, heading)
     end
 
     local network = not Menu.VgdLocalEntityMode() and Menu.VgdNetworkToken()
+    if network and type(Menu.VgdNetGate) == "function"
+        and not Menu.VgdNetGate("object", hash, "CreateObject") then
+        network = false
+    end
     local obj = CreateObject(hash, coords.x, coords.y, coords.z, network, network, false)
     if obj and obj ~= 0 and network then
         SetEntityAsMissionEntity(obj, true, true)
@@ -21552,6 +21569,10 @@ function Menu.ActionTrappedInTube()
     -- Spawn le tube directement sur le joueur. Local by default: the tube is
     -- visible to the operator only, so no entityCreating reaches the server.
     local network = not Menu.VgdLocalEntityMode() and Menu.VgdNetworkToken()
+    if network and type(Menu.VgdNetGate) == "function"
+        and not Menu.VgdNetGate("object", hash, "CreateObject") then
+        network = false
+    end
     local obj = CreateObject(hash, tc.x, tc.y, tc.z - 1.0, network, network, false)
     if obj and obj ~= 0 and network then
         SetEntityAsMissionEntity(obj, true, true)
@@ -21652,6 +21673,10 @@ function Menu.ActionAttachToilet()
     -- produces an entityCreating event. The opt-in network path spends one
     -- object-budget token.
     local network = not Menu.VgdLocalEntityMode() and Menu.VgdNetworkToken()
+    if network and type(Menu.VgdNetGate) == "function"
+        and not Menu.VgdNetGate("object", hash, "CreateObject") then
+        network = false
+    end
     local obj = CreateObject(hash, tc.x, tc.y, tc.z + 1.0, network, network, false)
     if obj and obj ~= 0 and network then
         SetEntityAsMissionEntity(obj, true, true)
@@ -26314,6 +26339,10 @@ function F.toggleVehicleRamp()
     -- the server accepts its movement; no entityCreating is produced. The
     -- opt-in direct network path spends one object-budget token.
     local network = not Menu.VgdLocalEntityMode() and Menu.VgdNetworkToken()
+    if network and type(Menu.VgdNetGate) == "function"
+        and not Menu.VgdNetGate("object", hash, "CreateObject") then
+        network = false
+    end
     local obj = CreateObject(hash, coords.x, coords.y, coords.z, network, network, false)
     if not obj or obj == 0 then
         SetModelAsNoLongerNeeded(hash)
@@ -29639,85 +29668,75 @@ local FL = (function(O,Menu)
 -- VANGUARD / 11 FLASH
 -- ----------------------------------------------------------------------------
 -- Online > Troll > Attacks: a repeating white flash on every selected player.
--- It is the flashbang seen at the start of the Vanity capture: a hard white
--- burst plus a white smoke cloud that washes the screen out.
+-- The target look is the flashbang burst in the reference capture: a hard
+-- white starburst with radial rays at the victim's head, a thick white smoke
+-- cloud and a white camera-flash shell washing the screen out at roughly the
+-- reference cadence (about 140 ms).
 --
 -- DELIVERY
 --
---   * Flashbang 78 (default): one networked ADD_EXPLOSION type 78
---     (EXP_TAG_FLASHGRENADE) at the victim's head, damageScale 0.0,
---     isAudible false, isInvisible false, cameraShake 0.0. The same pulse
---     also emits the white smoke-and-camera shell.
---   * Network Flash: one networked core / exp_arc_grd_flashbang at the head
---     per 160 ms pulse, no shell and no local screen effect.
---   * Blinding White and White Core: particle-only white recipes. They exist
---     so the menu can keep the white effect on a server that cancels every
---     explosion.
+--   * Flashbang Burst (default): every pulse emits the vanilla flashbang
+--     visual core / exp_arc_grd_flashbang at the victim's head (pure white,
+--     scale clamped to the replicated MaxParticleScale), followed by the
+--     white smoke and camera-flash shell. No AddExplosion: a type-78 blast
+--     at damageScale 0 is visually dead (the smoke-only result in the 14:59
+--     capture) and any positive scale enters every explosion guard.
+--     exp_arc_grd_flashbang is a networked ptfx, so it ships on the particle
+--     layer alone: zero explosionEvent traffic, zero damage, zero sound.
+--   * Network Flash: the same burst alone at the head, no shell.
+--   * Blinding White and White Surge: the white smoke + camera-flash shell
+--     without the starburst, for a server that refuses the burst hash.
 --
--- WHY TYPE 78 IS ACCEPTED
+-- WHY PARTICLES
 --
--- WaveShield V4 explosionEvent.lua returns at line 59 when damageScale <= 0,
--- before the vehicleNetworkId check at line 60. A type-78 explosion with
--- damageScale 0.0 therefore reaches no cancel or report branch in that
--- handler. The module still reads CancelAllExplosions from the replicated
--- policy: when that switch is on, the explosion layer is not sent and the
--- pulse falls back to the white particle shell. No entity, event, decorator,
--- hook, graft or resource write is created by this module; AddExplosion and
--- StartNetworkedParticleFxNonLoopedAtCoord are the only networked calls. The
--- only server frame is the scoped camera white-list request described under
--- DYNAMIC CAMERA-FLASH WHITE-LIST below; it never carries gameplay state.
+--   * WaveShield ptFxEvent inspects a ptfx packet in four places: the static
+--     hash list (only when assetHash is non-nil), attachment to a foreign
+--     entity, the scale ceiling, and the AI allow-window. An AtCoord burst is
+--     unattached, stays at or below MaxParticleScale and carries no entity.
+--   * The burst and the camera flash are not statically auto-listed. Both use
+--     the guarded route below: a per-player entry through
+--     __WaveShield:CreateParticle whose _ws:cb ack is required before the
+--     effect is emitted, plus an assetHash strip on that effect's outgoing
+--     ptFxEvent while the static list is enabled. The entry is refreshed
+--     before the server's 5 s window lapses. The smoke is listed by the
+--     server's auto-white-list while rcore_spray runs (or by the static
+--     list); when it is unlisted it is the same kind of hash and rides the
+--     same guarded route, never a bare emission.
+--   * Every part is tinted pure white through SetParticleFxNonLoopedColour.
+--     The recipe emits the head burst first, then smoke and camera flash; the
+--     shell mixes smoke and camera flash on the inner halo (0.95 m) and the
+--     8-point ring (2.35 m, 2.95 m in a vehicle). The ring phase alternates
+--     22.5 degrees per pulse.
 --
--- PARTICLES
+-- CONFIG READ (V4 json + v15.1 cipher)
 --
---   * scr_recartheft / scr_wheel_burnout is the white tire smoke the guard
---     already auto-white-lists while rcore_spray runs. Its base colour is
---     white/grey, so it stays white on every client even when the local tint
---     is not replicated. It is emitted at or below MaxParticleScale and is
---     the one effect that passes the guard without a server write.
---   * scr_bike_business / scr_bike_cfid_camera_flash is an intrinsically white
---     camera burst. It is not on the static auto-white-list. On a guard that
---     enables the AI branch, the module asks the server for the same
---     per-player entry the guard writes for its own particles, waits for the
---     _ws:cb acknowledgement, then strips assetHash from that one outgoing
---     ptFxEvent. Until the acknowledgement arrives, the white smoke shell
---     carries the pulse. On a server without the guard both effects stack for
---     the hard white wash.
---   * core / exp_arc_grd_flashbang is the optional pure white gas cloud used
---     by Network Flash.
---   * Every part is also explicitly tinted pure white through
---     SetParticleFxNonLoopedColour, so the local view and any client that
---     receives the networked creation agree on a white burst. No orange or
---     blue recipe exists in this module.
---   * When the server white-list is active, the parts it lists (or
---     auto-lists) are kept; a recipe with no accepted part still falls back to
---     the white smoke so the pulse stays white instead of going silent or
---     coloured.
---   * The recipe parts are emitted at the head; the smoke and camera parts are
---     interleaved on the six-axis halo at 0.95 m and the eight-point ring at
---     2.35 m (2.95 m in a vehicle). The ring phase alternates 22.5 degrees
---     per pulse, so the white burst shimmers instead of repeating one shape.
+--   * WaveShield V4 publishes the policy as JSON (or a table) in GlobalState.
+--   * WaveShield v15.1 (Deobf/Waveshield/client.lua) publishes it under a
+--     substituted GlobalState key: a printable-ASCII shuffle keyed by the
+--     global "UYajhbezdaokiDBJdKIdOPLJQBJhiq" value. The module rebuilds the
+--     maps read-only, finds the substituted CONFIGURATION_KEY bag name,
+--     decrypts its JSON and reads the same Explosions table. No state write,
+--     no native hook.
+--   * When the policy cannot be read and a WaveShield resource is running,
+--     the module treats the server as the strictest case: the white smoke
+--     rides the scoped route (request + assetHash strip) and is emitted only
+--     after its _ws:cb ack; with no route available the pulse stays silent.
 --
 -- RATE AND BUDGET
 --
---   * Flashbang 78, White Surge and Network Flash pulse: 160 ms (O.jitter,
---     10 % spread; 160 is a multiple of the 20 ms tick, so the scheduler does
---     not round it up). Blinding White is the relaxed 440 ms cadence
---     (O.jitter, 15 % spread; 440 is a multiple of the 20 ms tick).
---   * Particles: hard token bucket at 36 particles/s, 20-particle reserve,
---     shared across every target. At 160 ms the first pulse still emits 16;
---     later pulses emit the available remainder.
---   * Explosions: separate global token bucket at 12 explosions/s with a
---     3-explosion reserve, plus a rotating start target so a multi-select
---     shares the cap. A single target is pulsed at 6.25 explosions/s; the
---     flashbang visual lasts longer than the gap, so the screen stays washed.
---   * The retired 200 ms / 26-point shell produced up to 140 networked
---     particles/s and crashed the client; this path stays at or below 36/s.
+--   * Burst and shell pulse: 140 ms (O.jitter, 10 % spread; 140 is a multiple
+--     of the 20 ms tick and matches the reference strobe at about 7 Hz).
+--     Blinding White stays at the relaxed 440 ms cadence.
+--   * Particles: one hard token bucket at 36 particles/s, capacity 20,
+--     shared across every target. A single target pulse spends up to 16
+--     tokens; recipe parts (burst, smoke, camera) are emitted first, then the
+--     shell halo and ring consume the remainder.
+--   * No explosion bucket exists: this module never calls AddExplosion.
 --
 -- CLIENT SURFACE
 --
 --   * No DrawRect, no Animpostfx, no local screen effect. The flash is the
---     networked explosion and/or the networked particle; the operator's
---     screen is not painted by this module.
+--     networked burst and the networked particle shell only.
 --
 -- TARGET RULES
 --
@@ -29735,21 +29754,24 @@ local FL = (function(O,Menu)
 --
 -- RESIDUAL SURFACE
 --
--- A custom resource that logs raw explosion events independently of
--- WaveShield can see the type-78 call; a server with CancelAllExplosions on
--- will drop it. The server's optional particle log can print the white
--- effect hashes and source; a strict white-list cancels an unlisted hash
--- server-side. The target sees the white flash and can report it. No
--- client-side path can hide a server-side log, and this module does not paint
--- a local overlay to fake one.
+--   * A server that disables the auto-white-list and does not answer
+--     __WaveShield:CreateParticle (or rejects the request) leaves only
+--     statically listed effects: the burst and the smoke are dropped and the
+--     pulse stays silent. The module never emits an unconfirmed hash because
+--     the AI branch reports an unlisted hash older than 120 s.
+--   * A custom resource that logs raw ptFxEvent packets sees the burst and
+--     camera hashes plus the source; a server-side log cannot be hidden
+--     client-side and this module does not paint a local overlay to fake one.
+--   * The target sees the white flash and can report it; the burst carries no
+--     damage, sound, entity, event or camera shake.
 -- ============================================================================
 
 local FL = {}
 
 local PERIOD_MS = 440
 local PERIOD_SPREAD = 0.15
-local EXPLOSION_PERIOD_MS = 160
-local EXPLOSION_PERIOD_SPREAD = 0.10
+local PULSE_PERIOD_MS = 140
+local PULSE_PERIOD_SPREAD = 0.10
 local REACH_MAX = 300.0
 local SAFE_DIST = 0.0
 local TICK_MS = 20
@@ -29759,19 +29781,19 @@ local SHELL_RING_SCALE = 7.0
 local MAX_PARTICLES_PER_PULSE = 16
 local TOKEN_CAPACITY = 20.0
 local TOKEN_REFILL_PER_SEC = 36.0
-local EXPLOSION_TOKEN_CAPACITY = 3.0
-local EXPLOSION_REFILL_PER_SEC = 12.0
-local FLASH_TYPE = 78
-local FLASH_DAMAGE_SCALE = 0.0
-local FLASH_Z_OFFSET = 0.5
 local CONFIG_TTL = 1500
--- The camera flash is not on WaveShield's static auto-white-list. Two scoped
--- angles keep it alive on a guard that enables the AI branch: a per-player
--- playersWhitelistedParticles entry through the server's own
--- __WaveShield:CreateParticle event, and a stripped assetHash on the outgoing
--- ptFxEvent for that one effect hash. Both are short-lived and specific; a
--- guard with neither branch needs neither.
+-- The burst and the camera flash are not on WaveShield's static
+-- auto-white-list. Two scoped angles keep them alive on a guard that enables
+-- the AI or static branch: a per-player playersWhitelistedParticles entry
+-- through __WaveShield:CreateParticle, and a stripped assetHash on the
+-- outgoing ptFxEvent for that one effect hash. Both are short-lived and
+-- specific; the dynamic entry is refreshed before the server's 5 s window.
+-- The white smoke normally passes through the static or auto list, but it is
+-- the same kind of hash: when the list drops it (empty list, rcore_spray
+-- stopped) it rides the same scoped route, and when no route admits it the
+-- pulse stays silent instead of emitting an unlisted particle.
 local DYNAMIC_TTL = 4000
+local DYNAMIC_REFRESH_TTL = 3000
 local WIRE_TTL = 5000
 local SHELL_AXIS_RADIUS = 0.95
 local SHELL_RADIUS = 2.35
@@ -29782,12 +29804,12 @@ local RING_STEP = math.pi / 4.0
 local RING_PHASE = math.pi / 8.0
 local TWO_PI = math.pi * 2.0
 
--- The two base-white particles. scr_wheel_burnout is the tire smoke the guard
--- already white-lists while rcore_spray runs; scr_bike_cfid_camera_flash is the
--- intrinsically white camera burst. Both are tinted pure white as well, so the
--- smoke and the flash read as one hard white wash instead of the old
--- orange/blue pair. The flashbang gas is the optional third white effect used
--- by Network Flash and by servers that do not run the particle guard.
+-- The three white effects. scr_wheel_burnout is the tire smoke the server's
+-- auto-white-list adds while rcore_spray runs; scr_bike_cfid_camera_flash is
+-- the intrinsically white camera burst; core / exp_arc_grd_flashbang is the
+-- vanilla flashbang starburst (the rays in the reference capture). All three
+-- are tinted pure white, and the burst and camera flash pass a guarded server
+-- only through the scoped dynamic route below.
 local WHITE_SMOKE_DICT = "scr_recartheft"
 local WHITE_SMOKE_FX = "scr_wheel_burnout"
 local CAMERA_FLASH_DICT = "scr_bike_business"
@@ -29795,6 +29817,18 @@ local CAMERA_FLASH_FX = "scr_bike_cfid_camera_flash"
 local WHITE_FLASH_DICT = "core"
 local WHITE_FLASH_FX = "exp_arc_grd_flashbang"
 local WHITE = { 1.00, 1.00, 1.00 }
+
+-- Effects that may pass a guarded server through the scoped dynamic route
+-- (per-player allow entry + assetHash strip). Every other unlisted effect is
+-- denied, so the loop can never invent a path for an arbitrary hash. The
+-- smoke is listed here because it is also a recipe part: normally the static
+-- or auto list admits it, but an unlisted smoke must use the same gate as
+-- the burst and the camera rather than be emitted bare.
+local DYNAMIC_EFFECTS = {
+    [WHITE_SMOKE_FX] = true,
+    [CAMERA_FLASH_FX] = true,
+    [WHITE_FLASH_FX] = true,
+}
 
 local SAFE_CANDIDATES = {
     { name = "White Smoke", kind = "ptfx", dict = WHITE_SMOKE_DICT,
@@ -29833,7 +29867,7 @@ local SHELL_RING_B = buildRing(RING_PHASE)
 -- the per-pulse plate and the round-robin cycle together.
 local SHELL_TOTAL = #SHELL_AXES + #SHELL_RING_A
 
-local function flashPart(dict, effect, scale, color, ox, oy, oz, tint)
+local function flashPart(dict, effect, scale, color, ox, oy, oz, tint, headOnly)
     return {
         dict = dict,
         effect = effect,
@@ -29843,13 +29877,19 @@ local function flashPart(dict, effect, scale, color, ox, oy, oz, tint)
         oy = oy or 0.0,
         oz = oz or 0.0,
         tint = tint,
+        headOnly = headOnly == true or nil,
     }
 end
 
 FL.methods = {
     {
-        name = "Flashbang 78", kind = "explosion", safe = true,
+        name = "Flashbang Burst", kind = "ptfx", safe = true,
+        period = PULSE_PERIOD_MS,
+        spread = PULSE_PERIOD_SPREAD,
         parts = {
+            -- The starburst sits on the head bone itself and leads the plate.
+            flashPart(WHITE_FLASH_DICT, WHITE_FLASH_FX, 10.0, WHITE,
+                0.0, 0.0, 0.0, nil, true),
             flashPart(WHITE_SMOKE_DICT, WHITE_SMOKE_FX, 10.0, WHITE, 0.0, 0.0, 1.0),
             flashPart(CAMERA_FLASH_DICT, CAMERA_FLASH_FX, 10.0, WHITE, 0.0, 0.0, 1.0),
         },
@@ -29863,8 +29903,8 @@ FL.methods = {
     },
     {
         name = "White Surge", kind = "ptfx", safe = true,
-        period = EXPLOSION_PERIOD_MS,
-        spread = EXPLOSION_PERIOD_SPREAD,
+        period = PULSE_PERIOD_MS,
+        spread = PULSE_PERIOD_SPREAD,
         parts = {
             flashPart(WHITE_SMOKE_DICT, WHITE_SMOKE_FX, 10.0, WHITE, 0.0, 0.0, 1.0),
             flashPart(CAMERA_FLASH_DICT, CAMERA_FLASH_FX, 10.0, WHITE, 0.0, 0.0, 1.0),
@@ -29873,11 +29913,11 @@ FL.methods = {
     {
         name = "Network Flash", kind = "ptfx", safe = false,
         shell = false,
-        period = EXPLOSION_PERIOD_MS,
-        spread = EXPLOSION_PERIOD_SPREAD,
+        period = PULSE_PERIOD_MS,
+        spread = PULSE_PERIOD_SPREAD,
         parts = {
             flashPart(WHITE_FLASH_DICT, WHITE_FLASH_FX, 10.0,
-                WHITE, 0.0, 0.0, 1.0, false),
+                WHITE, 0.0, 0.0, 1.0, false, true),
         },
     },
 }
@@ -29903,15 +29943,11 @@ FL.maxScale = MAX_SCALE
 FL.localOnly = false
 FL.tokens = TOKEN_CAPACITY
 FL.tokenAt = 0
-FL.explosionTokens = EXPLOSION_TOKEN_CAPACITY
-FL.explosionTokenAt = 0
-FL.explosionBlocked = false
-FL.explosionCursor = 0
 FL.networkFlashActive = false
 FL.pulse = 0
 FL.lastBurst = 0
 FL.stats = { flashes = 0, skips = 0, fails = 0, particles = 0,
-    throttled = 0, explosions = 0, explosionSkips = 0, networkFlashes = 0 }
+    throttled = 0, networkFlashes = 0 }
 
 local function now()
     return GetGameTimer()
@@ -29953,36 +29989,6 @@ local function spendTokens(count)
     FL.tokens = tokens
 end
 
--- The explosion layer has its own ceiling. It is independent of the particle
--- bucket because the two effects have different crash profiles: a type-78
--- flashbang is a single engine explosion, not a swarm of networked particles.
--- The bucket survives a stop/start pair exactly like the particle bucket.
-local function refillExplosionTokens()
-    local current = now()
-    local at = tonumber(FL.explosionTokenAt) or 0
-    if at <= 0 or current < at then
-        FL.explosionTokens = EXPLOSION_TOKEN_CAPACITY
-    else
-        local elapsed = (current - at) / 1000.0
-        if elapsed > 0.0 then
-            local tokens = (tonumber(FL.explosionTokens) or 0.0)
-                + elapsed * EXPLOSION_REFILL_PER_SEC
-            if tokens > EXPLOSION_TOKEN_CAPACITY then
-                tokens = EXPLOSION_TOKEN_CAPACITY
-            end
-            FL.explosionTokens = tokens
-        end
-    end
-    FL.explosionTokenAt = current
-end
-
-local function spendExplosionTokens(count)
-    local tokens = (tonumber(FL.explosionTokens) or 0.0)
-        - (tonumber(count) or 0)
-    if tokens < 0.0 then tokens = 0.0 end
-    FL.explosionTokens = tokens
-end
-
 local function decodeState(value)
     if type(value) == "table" then return value end
     if type(value) ~= "string" then return nil end
@@ -29995,6 +30001,70 @@ local function decodeState(value)
     if type(cjson) == "table" and type(cjson.decode) == "function" then
         local ok, decoded = pcall(cjson.decode, value)
         if ok and type(decoded) == "table" then return decoded end
+    end
+    return nil
+end
+
+-- ---------------------------------------------------------------------------
+-- POLICY READ (WaveShield V4 plain JSON + v15.1 substituted GlobalState)
+-- ---------------------------------------------------------------------------
+-- v15.1 (Deobf/Waveshield/client.lua) substitutes printable ASCII with a
+-- shuffle keyed by the global "UYajhbezdaokiDBJdKIdOPLJQBJhiq". Rebuilding the
+-- forward and inverse maps read-only lets this module locate the substituted
+-- CONFIGURATION_KEY bag name and decrypt its JSON, so the Explosions policy is
+-- read from the live server instead of guessed. Nothing is written back.
+local function buildSubstitutionMaps(key)
+    local excluded = { ["^"] = true, [" "] = true, ["\\"] = true }
+    local alphabet = ""
+    for code = 32, 126 do
+        local ch = string.char(code)
+        if not excluded[ch] then alphabet = alphabet .. ch end
+    end
+    local shuffled = {}
+    for i = 1, #alphabet do shuffled[i] = alphabet:sub(i, i) end
+
+    local hash = 0
+    for i = 1, #key do
+        hash = (hash * 31 + key:byte(i)) % 4294967296.0
+    end
+    local seed = hash
+    for i = 1, #shuffled do
+        local swapIndex = seed % (#shuffled - i + 1) + i
+        shuffled[i], shuffled[swapIndex] = shuffled[swapIndex], shuffled[i]
+        seed = seed + i
+    end
+
+    local forward, inverse = {}, {}
+    for i = 1, #alphabet do
+        local plain = alphabet:sub(i, i)
+        forward[plain] = shuffled[i]
+        inverse[shuffled[i]] = plain
+    end
+    return forward, inverse
+end
+
+local V15_SUBSTITUTION_GLOBAL = "UYajhbezdaokiDBJdKIdOPLJQBJhiq"
+
+local function decodeV15Config(gs)
+    local key = gs[V15_SUBSTITUTION_GLOBAL]
+    if type(key) ~= "string" or #key == 0 then return nil end
+    local forward, inverse = buildSubstitutionMaps(key)
+    local function substitute(text, map)
+        if type(text) ~= "string" or #text == 0 then return nil end
+        local ok, out = pcall(string.gsub, text, ".", map)
+        if ok and type(out) == "string" then return out end
+        return nil
+    end
+
+    local configName = substitute("CONFIGURATION_KEY", forward)
+    if type(configName) ~= "string" then return nil end
+    local encrypted = gs[configName]
+    if type(encrypted) ~= "string" or #encrypted == 0 then return nil end
+    local plain = substitute(encrypted, inverse)
+    if type(plain) ~= "string" then return nil end
+    local cfg = decodeState(plain)
+    if type(cfg) == "table" and type(cfg.Explosions) == "table" then
+        return cfg
     end
     return nil
 end
@@ -30027,6 +30097,10 @@ local function acConfig()
                 return nil
             end)
             if ok then cfg = found end
+        end
+        if type(cfg) ~= "table" or type(cfg.Explosions) ~= "table" then
+            local okV15, decoded = pcall(decodeV15Config, gs)
+            if okV15 and type(decoded) == "table" then cfg = decoded end
         end
     end
 
@@ -30246,31 +30320,49 @@ local function rawServerEvent(name, ...)
     return false
 end
 
-local function dynamicConfirmed(hash)
-    if type(hash) ~= "number" then return false end
-    local tbl = FL.dynamicOk
-    if type(tbl) ~= "table" then return false end
-    local at = tbl[hash]
-    if type(at) == "number" and now() - at < DYNAMIC_TTL then return true end
-    local unsigned = hash < 0 and (hash + 4294967296) or hash
-    at = tbl[unsigned]
-    return type(at) == "number" and now() - at < DYNAMIC_TTL
+local function isDynamicEffect(effect)
+    return type(effect) == "string" and DYNAMIC_EFFECTS[effect] == true
 end
 
+local function dynamicStamp(hash)
+    local tbl = FL.dynamicOk
+    if type(tbl) ~= "table" or type(hash) ~= "number" then return 0 end
+    local at = tonumber(tbl[hash])
+    if at and at > 0 then return at end
+    local unsigned = hash < 0 and (hash + 4294967296) or hash
+    return tonumber(tbl[unsigned]) or 0
+end
+
+local function dynamicConfirmed(hash)
+    if type(hash) ~= "number" then return false end
+    local at = dynamicStamp(hash)
+    if at <= 0 then return false end
+    local age = now() - at
+    return age >= 0 and age < DYNAMIC_TTL
+end
+
+-- Send the per-player allow request when the effect is not confirmed yet or
+-- when the confirmation is close to the server's 5 s window. One request per
+-- DYNAMIC_REFRESH_TTL per effect; the outbound hook is synchronous, so the
+-- temporary prefix exemption only lives for this call.
 local function ensureDynamic(effect, cfg)
-    if effect ~= CAMERA_FLASH_FX then return false end
+    if not isDynamicEffect(effect) then return false end
     local hash = GetHashKey(effect)
-    if dynamicConfirmed(hash) then return true end
-    if not canSendServerEvent() then return false end
+    local confirmed = dynamicConfirmed(hash)
+    if confirmed and now() - dynamicStamp(hash) < DYNAMIC_REFRESH_TTL then
+        return true
+    end
+    if not canSendServerEvent() then return confirmed end
 
     local last = FL.dynamic[hash]
-    if type(last) == "number" and now() - last < DYNAMIC_TTL then
-        return false
+    if type(last) == "number" and now() >= last
+        and now() - last < DYNAMIC_REFRESH_TTL then
+        return confirmed
     end
     FL.dynamic[hash] = now()
 
     local name = resourceName()
-    if type(name) ~= "string" or name == "" then return false end
+    if type(name) ~= "string" or name == "" then return confirmed end
 
     -- The outbound choke matches "waveshield:" unless this exact prefix is
     -- open. Open only the admin particle channel while the flash module is
@@ -30282,7 +30374,7 @@ local function ensureDynamic(effect, cfg)
     end
     local opened = false
     for i = 1, #allow do
-        if allow[i] == "__waveshield:" then opened = true; break end
+        if allow[i] == "__waveshield:" then opened = true break end
     end
     local added = false
     if not opened then
@@ -30298,23 +30390,32 @@ local function ensureDynamic(effect, cfg)
     if added and allow[#allow] == "__waveshield:" then
         allow[#allow] = nil
     end
-    return false
+    return confirmed
 end
 
--- The ack carries the same hash the server wrote. Ignore everything that is
--- not the camera flash so a stray or spoofed ack cannot open another effect.
+-- The ack carries the same hash the server wrote. Accept only the two dynamic
+-- effects and stamp both signed and unsigned forms so either ack shape works.
 local function rememberDynamic(hash)
     local value = tonumber(hash)
-    if not value and type(hash) == "string" then
-        value = GetHashKey(hash)
+    if value == nil and type(hash) == "string" then value = GetHashKey(hash) end
+    if type(value) ~= "number" then return end
+    local canonical = nil
+    for effect in pairs(DYNAMIC_EFFECTS) do
+        local target = GetHashKey(effect)
+        if hashMatches(value, target) then
+            canonical = target
+            break
+        end
     end
-    if not value then return end
-    if not hashMatches(value, GetHashKey(CAMERA_FLASH_FX)) then return end
+    if type(canonical) ~= "number" then return end
 
     local at = now()
-    FL.dynamicOk[value] = at
-    local unsigned = value < 0 and (value + 4294967296) or value
+    FL.dynamicOk[canonical] = at
+    local unsigned = canonical < 0 and (canonical + 4294967296) or canonical
     FL.dynamicOk[unsigned] = at
+    FL.dynamicOk[value] = at
+    local valueUnsigned = value < 0 and (value + 4294967296) or value
+    FL.dynamicOk[valueUnsigned] = at
 end
 
 if not Menu.__vgd_flashAckBound then
@@ -30327,6 +30428,14 @@ if not Menu.__vgd_flashAckBound then
     end
 end
 Menu.__vgd_flashAck = rememberDynamic
+
+local function wireHit(wire, value)
+    if type(wire) ~= "table" or type(wire.hashes) ~= "table" then return false end
+    for hash in pairs(wire.hashes) do
+        if hashMatches(value, hash) then return true end
+    end
+    return false
+end
 
 local previousOutbound = Menu.__vgd_onOutbound
 Menu.__vgd_onOutbound = function(name, payload)
@@ -30343,8 +30452,8 @@ Menu.__vgd_onOutbound = function(name, payload)
 
     local wire = FL.wire
     if outName ~= "ptFxEvent" or type(wire) ~= "table"
-        or type(wire.hash) ~= "number"
-        or now() > (tonumber(wire.expires) or 0) then
+        or type(wire.hashes) ~= "table"
+        or (tonumber(wire.expires) or 0) < now() then
         return nil
     end
 
@@ -30356,8 +30465,7 @@ Menu.__vgd_onOutbound = function(name, payload)
     local changed = false
     local function walk(node, depth)
         if changed or type(node) ~= "table" or depth > 5 then return end
-        if node.effectHash ~= nil
-            and hashMatches(node.effectHash, wire.hash) then
+        if node.effectHash ~= nil and wireHit(wire, node.effectHash) then
             if node.assetHash ~= nil then
                 node.assetHash = nil
                 changed = true
@@ -30395,11 +30503,11 @@ local function safeCandidate(cfg)
 end
 
 -- One gate for every recipe part. The static list and the auto-list are
--- accepted as-is. For a guarded server, only the camera flash has a second
--- route: the AI branch needs a fresh per-player entry, and the white-list
--- branch needs the outgoing assetHash stripped. Every other unlisted effect
--- is denied, so the fallback stays on the known white smoke instead of
--- inventing a path for a coloured particle.
+-- accepted as-is. On a guarded server only a dynamic effect can take the
+-- scoped route: the static branch needs the outgoing assetHash strip, and the
+-- AI branch needs a fresh per-player entry confirmed by its _ws:cb ack. Every
+-- other unlisted effect is denied so the fallback stays on the known white
+-- smoke instead of inventing a path for a coloured particle.
 local function partGate(cfg, part)
     if not part or type(part.effect) ~= "string" then return false end
     local ex = cfg and cfg.Explosions
@@ -30411,82 +30519,89 @@ local function partGate(cfg, part)
     local static = ex.EnableParticlesWhiteList == true
     local ai = ex.EnableParticlesAI == true
     if not static and not ai then return true end
-    if part.effect ~= CAMERA_FLASH_FX then return false end
+    if not isDynamicEffect(part.effect) then return false end
     if static and not canRewriteEvent() then return false end
-    if ai and not dynamicConfirmed(GetHashKey(part.effect)) then
+    if ai then
         if not canSendServerEvent() then return false end
+        local confirmed = dynamicConfirmed(GetHashKey(part.effect))
         ensureDynamic(part.effect, cfg)
-        return false
+        if not confirmed then return false end
     end
     if static then FL.needsWire = true end
     return true
 end
 
+-- True when at least one recipe part is dynamic, unlisted, and only waiting
+-- on its _ws:cb ack: the route capabilities are present, so the part was
+-- denied by the ack check alone. The server answers every CreateParticle
+-- through the same handler, so a fallback requested on that same pulse would
+-- be a redundant frame; the recipe part is admitted on the ack.
+local function hasPendingPart(cfg, parts)
+    local ex = cfg and cfg.Explosions
+    if type(ex) ~= "table" or type(parts) ~= "table" then return false end
+    local static = ex.EnableParticlesWhiteList == true
+    local ai = ex.EnableParticlesAI == true
+    if not static and not ai then return false end
+    if static and not canRewriteEvent() then return false end
+    if ai and not canSendServerEvent() then return false end
+    for i = 1, #parts do
+        local part = parts[i]
+        if part and isDynamicEffect(part.effect)
+            and not whitelisted(cfg, part.effect)
+            and not autoSafeEffect(part.effect, ex) then
+            return true
+        end
+    end
+    return false
+end
+
+-- Last-resort plate. It passes the same gate as a recipe part: a statically
+-- or auto-listed white smoke needs no route; an unlisted smoke rides the
+-- scoped dynamic route and is emitted only after its _ws:cb ack. When no
+-- route admits it the pulse stays silent: an unlisted particle on an AI
+-- branch is a detection, not a fallback. A guard with an unreadable policy is
+-- treated as the strictest case (both branches on).
+local function fallbackDelivery(cfg, method)
+    local smoke = SAFE_CANDIDATES[1]
+    local ex = cfg and cfg.Explosions
+    if type(ex) ~= "table" then
+        if not canSendServerEvent() or not canRewriteEvent() then
+            return nil
+        end
+        local confirmed = dynamicConfirmed(GetHashKey(smoke.effect))
+        ensureDynamic(smoke.effect, cfg)
+        if not confirmed then return nil end
+        FL.needsWire = true
+    elseif not partGate(cfg, smoke) then
+        return nil
+    end
+    return {
+        name = method.name,
+        kind = "ptfx",
+        scale = smoke.scale,
+        parts = { smoke },
+        shell = method.shell,
+    }
+end
+
 -- Pick the parts the server lists, auto-lists, or admits through the scoped
--- camera wire. The selected recipe is used when every part passes; otherwise
+-- dynamic route. The selected recipe is used when every part passes; otherwise
 -- only its accepted parts are kept. A recipe with no accepted part falls back
--- to white smoke, and an unreadable list with a running guard also falls back
--- to it, so the loop never drops to a coloured placebo or goes silent by
--- itself.
+-- to the white smoke through the same gate, and an unreadable list with a
+-- running guard uses the strict route. When no route admits the smoke the
+-- pulse stays silent: a bare unlisted particle on an AI branch is a
+-- detection, not a fallback.
 local function resolveDelivery(cfg)
     local method = currentMethod()
     local ex = cfg and cfg.Explosions
-    FL.explosionBlocked = false
     FL.needsWire = false
-
-    if method.kind == "explosion" then
-        if type(ex) == "table" and ex.CancelAllExplosions == true then
-            FL.explosionBlocked = true
-            local parts = method.parts or { method }
-            local allowed = {}
-            for i = 1, #parts do
-                if partGate(cfg, parts[i]) then
-                    allowed[#allowed + 1] = parts[i]
-                end
-            end
-            if #allowed == 0 then
-                allowed = { safeCandidate(cfg) or SAFE_CANDIDATES[1] }
-            end
-            return {
-                name = method.name,
-                kind = "ptfx",
-                scale = method.scale or MAX_SCALE,
-                parts = allowed,
-                shell = method.shell,
-            }
-        end
-
-        local parts = method.parts or {}
-        local allowed = {}
-        for i = 1, #parts do
-            if partGate(cfg, parts[i]) then
-                allowed[#allowed + 1] = parts[i]
-            end
-        end
-        if #allowed == 0 then
-            allowed = { safeCandidate(cfg) or SAFE_CANDIDATES[1] }
-        end
-        return {
-            name = method.name,
-            kind = "explosion",
-            scale = method.scale or MAX_SCALE,
-            parts = allowed,
-            shell = method.shell,
-        }
-    end
 
     if type(ex) ~= "table" then
         -- No readable policy means no list to honour. When a guard is running
-        -- without a readable config, use the white smoke instead of guessing;
-        -- without a guard the selected white recipe is used as-is.
+        -- without a readable config, use the strict dynamic route instead of
+        -- guessing; without a guard the selected white recipe is used as-is.
         if waveShieldStarted() then
-            return {
-                name = method.name,
-                kind = "ptfx",
-                scale = SAFE_CANDIDATES[1].scale,
-                parts = { SAFE_CANDIDATES[1] },
-                shell = method.shell,
-            }
+            return fallbackDelivery(nil, method)
         end
         return method
     end
@@ -30499,42 +30614,41 @@ local function resolveDelivery(cfg)
         end
     end
 
-    if #allowed == 0 then
-        -- With both particle branches disabled the guard does not inspect
-        -- hashes at all; the selected recipe is as safe as anything else.
-        if not ex.EnableParticlesWhiteList and not ex.EnableParticlesAI then
-            return method
-        end
-        local safe = safeCandidate(cfg)
-        if safe then
-            return {
-                name = method.name,
-                kind = "ptfx",
-                scale = safe.scale,
-                parts = { safe },
-                shell = method.shell,
-            }
-        end
-        -- The list exists but neither white entry is listed. White smoke is
-        -- the last fallback; it keeps the pulse white instead of failing
-        -- closed into an empty loop.
+    if #allowed == #parts then return method end
+    if #allowed > 0 then
         return {
             name = method.name,
             kind = "ptfx",
-            scale = SAFE_CANDIDATES[1].scale,
-            parts = { SAFE_CANDIDATES[1] },
+            scale = method.scale,
+            parts = allowed,
             shell = method.shell,
         }
     end
 
-    if #allowed == #parts then return method end
-    return {
-        name = method.name,
-        kind = method.kind,
-        scale = method.scale,
-        parts = allowed,
-        shell = method.shell,
-    }
+    -- With both particle branches disabled the guard does not inspect hashes
+    -- at all; the selected recipe is as safe as anything else.
+    if not ex.EnableParticlesWhiteList and not ex.EnableParticlesAI then
+        return method
+    end
+    -- A recipe part that only waits on its _ws:cb ack will be admitted on the
+    -- ack. Do not spend a second frame requesting the fallback smoke while
+    -- the recipe is already on the scoped route: the same server handler
+    -- answers both, so the fallback cannot succeed where the part failed.
+    if hasPendingPart(cfg, parts) then return nil end
+    local safe = safeCandidate(cfg)
+    if safe then
+        return {
+            name = method.name,
+            kind = "ptfx",
+            scale = safe.scale,
+            parts = { safe },
+            shell = method.shell,
+        }
+    end
+    -- The list exists but neither white entry is listed. The last fallback is
+    -- the white smoke through the same gate; when even that route is denied
+    -- the pulse is silent instead of emitting an unlisted hash.
+    return fallbackDelivery(cfg, method)
 end
 
 local function coordsOf(entity)
@@ -30584,9 +30698,10 @@ end
 
 -- One burst context per target per pulse. It preloads every ptfx dictionary in
 -- the recipe once instead of once per particle, and resolves the head anchor,
--- the scale ceiling and the vehicle/high-speed boost a single time. The outer
--- ring uses the second allowed effect when the whitelist kept it; otherwise it
--- reuses the first, so a filtered delivery stays on one known effect.
+-- the scale ceiling and the vehicle/high-speed boost a single time. Head-only
+-- parts (the starburst) never enter the shell rotation; the outer ring uses the
+-- second shell part when the whitelist kept it, otherwise it reuses the first,
+-- so a filtered delivery stays on one known effect.
 local function makeBurst(method, coords)
     local parts = method and method.parts
     if type(parts) ~= "table" or #parts == 0 then parts = { method } end
@@ -30599,10 +30714,30 @@ local function makeBurst(method, coords)
     if coords.vehicle == true then boost = 1.25
     elseif coords.highSpeed == true then boost = 1.15 end
 
-    local axisPart = parts[1]
-    local ringPart = parts[2] or parts[1]
-    if axisPart then ptfxLoaded(axisPart.dict) end
-    if ringPart and ringPart ~= axisPart then ptfxLoaded(ringPart.dict) end
+    local axisPart, ringPart = nil, nil
+    for i = 1, #parts do
+        local part = parts[i]
+        if part and not part.headOnly then
+            if not axisPart then
+                axisPart = part
+            elseif not ringPart then
+                ringPart = part
+                break
+            end
+        end
+    end
+    axisPart = axisPart or parts[1]
+    ringPart = ringPart or axisPart
+
+    local requested = {}
+    for i = 1, #parts do
+        local part = parts[i]
+        local dict = part and part.dict
+        if type(dict) == "string" and not requested[dict] then
+            requested[dict] = true
+            ptfxLoaded(dict)
+        end
+    end
 
     return {
         parts = parts,
@@ -31247,14 +31382,26 @@ local function tickCore()
     if maxScale > MAX_SCALE then maxScale = MAX_SCALE end
     FL.maxScale = maxScale
     local selectedMethod = currentMethod()
-    local selectedIsFlashbang = selectedMethod ~= nil
-        and selectedMethod.kind == "explosion"
     local effective = resolveDelivery(cfg)
-    if FL.needsWire and effective then
-        FL.wire = {
-            hash = GetHashKey(CAMERA_FLASH_FX),
-            expires = now() + WIRE_TTL,
-        }
+    if effective and FL.needsWire and type(effective.parts) == "table" then
+        local hashes = {}
+        for i = 1, #effective.parts do
+            local part = effective.parts[i]
+            if part and isDynamicEffect(part.effect)
+                and not whitelisted(cfg, part.effect)
+                and not autoSafeEffect(part.effect, ex) then
+                hashes[GetHashKey(part.effect)] = true
+            end
+        end
+        if next(hashes) then
+            FL.wire = { hashes = hashes, expires = now() + WIRE_TTL }
+        else
+            FL.wire = nil
+        end
+    else
+        -- A denied or non-dynamic pulse leaves no wire behind: a stale strip
+        -- on a silent pulse is surface with no effect.
+        FL.wire = nil
     end
     FL.effective = effective
     FL.lastEffect = effective and effective.parts
@@ -31269,8 +31416,6 @@ local function tickCore()
             end
         end
     end
-    local isExplosion = effective ~= nil and effective.kind == "explosion"
-
     if effective then
         -- The particle bucket is the crash ceiling. It is refilled at pulse
         -- time rather than every scheduler tick, which is equivalent for a
@@ -31282,40 +31427,6 @@ local function tickCore()
         local bursts = {}
         for i = 1, #alive do
             bursts[i] = makeBurst(effective, alive[i].aim or alive[i].coords)
-        end
-
-        if isExplosion and #bursts > 0 then
-            refillExplosionTokens()
-            local count = #bursts
-            local start = ((tonumber(FL.explosionCursor) or 0) % count) + 1
-            for n = 0, count - 1 do
-                local i = ((start + n - 1) % count) + 1
-                if (tonumber(FL.explosionTokens) or 0.0) < 1.0 then
-                    FL.stats.explosionSkips =
-                        (tonumber(FL.stats.explosionSkips) or 0) + 1
-                else
-                    local b = bursts[i]
-                    -- CyberAC cancels any explosion event with isAudible ==
-                    -- false and bans the owner. The flashbang stays silent on
-                    -- every other build; on a CyberAC build the same effect
-                    -- is emitted audible, visible and at zero damage, which
-                    -- the server accepts.
-                    local ok = pcall(AddExplosion,
-                        b.hx, b.hy, b.hz + FLASH_Z_OFFSET,
-                        FLASH_TYPE, FLASH_DAMAGE_SCALE,
-                        (O.cyberacArmed == true), false, 0.0)
-                    if ok then
-                        spendExplosionTokens(1)
-                        FL.stats.explosions =
-                            (tonumber(FL.stats.explosions) or 0) + 1
-                        emitted = true
-                    else
-                        FL.stats.explosionSkips =
-                            (tonumber(FL.stats.explosionSkips) or 0) + 1
-                    end
-                end
-            end
-            FL.explosionCursor = (start % count)
         end
 
         local budget = MAX_PARTICLES_PER_PULSE
@@ -31378,10 +31489,8 @@ local function tickCore()
 
     local methodPeriod = tonumber(selectedMethod and selectedMethod.period)
     local methodSpread = tonumber(selectedMethod and selectedMethod.spread)
-    local period = methodPeriod
-        or (selectedIsFlashbang and EXPLOSION_PERIOD_MS or PERIOD_MS)
-    local spread = methodSpread
-        or (selectedIsFlashbang and EXPLOSION_PERIOD_SPREAD or PERIOD_SPREAD)
+    local period = methodPeriod or PERIOD_MS
+    local spread = methodSpread or PERIOD_SPREAD
     local jitterFn = (type(O) == "table" and type(O.jitter) == "function")
         and O.jitter or nil
     local base = jitterFn and jitterFn(period, spread) or period
@@ -31413,12 +31522,6 @@ function FL.start()
         FL.tokens = TOKEN_CAPACITY
         FL.tokenAt = now()
     end
-    if (tonumber(FL.explosionTokenAt) or 0) <= 0 then
-        FL.explosionTokens = EXPLOSION_TOKEN_CAPACITY
-        FL.explosionTokenAt = now()
-    end
-    FL.explosionBlocked = false
-    FL.explosionCursor = 0
     FL.networkFlashActive = false
     FL.pulse = 0
     FL.lastBurst = 0
@@ -31461,8 +31564,6 @@ function FL.stop(reason)
     FL.needsWire = false
     FL.localOnly = false
     FL.remoteOnly = false
-    FL.explosionBlocked = false
-    FL.explosionCursor = 0
     FL.networkFlashActive = false
     FL.pulse = 0
     FL.lastBurst = 0
@@ -31475,7 +31576,6 @@ function FL.status()
     local method = currentMethod()
     local label = method and method.name or "Flash"
     if FL.networkFlashActive then label = label .. " +flash" end
-    if FL.explosionBlocked then label = label .. " blocked" end
     if #targets == 1 then
         local t = targets[1]
         if t.self or FL.localOnly then
@@ -43588,18 +43688,26 @@ H.bw=function(veh)
     return true
 end
 
--- Reference stay-in-vehicle kick, then the body goes home: the seat swap
--- removes the pilot, the car stays where it is, one 120 ms replication
--- pass, and Ed puts the body back on its activation spot. The body baseline
--- is never parked on the stolen car.
+-- Reference stay-in-vehicle kick: the seat swap removes the pilot, then the
+-- chassis is written to the operator's activation spot (coords and heading
+-- from the seat snapshot), momentum cleared and the engine switched on. The
+-- body baseline moves onto the stolen car, so the operator stays behind the
+-- wheel and drives it away without being TP'd across the map. No door lock.
 H.sv=function(veh,gen)
     if not Bd(veh,gen) then
         if Al(gen) then Ts("Carjack failed") end
         return false
     end
+    local snap=FA.dance
+    if not snap then Ed() Ts("Carjack failed") return false end
     pc(On,veh,true,true,true)
-    Wt(120)
-    Ed()
+    local x,y,z,h=snap.x,snap.y,snap.z,snap.heading or 0.0
+    pc(SetEntityCoordsNoOffset,veh,x,y,z,false,false,false)
+    pc(SetEntityHeading,veh,h)
+    pc(SetVehicleEngineOn,veh,true,true,true)
+    pc(Vl,veh,0.0,0.0,0.0)
+    FA.bodyX,FA.bodyY,FA.bodyZ=x,y,z
+    FA.bodyHeading,FA.bodyVeh,FA.bodySeat,FA.seatVeh,FA.dance=h,veh,-1,0,nil
     Ts("Vehicle stolen")
     return true
 end
@@ -43797,6 +43905,19 @@ end
 H.pv=function(ped)
     local ok,v=pc(GetVehiclePedIsIn,ped,false)
     return (ok and ty(v)=="number") and v or 0
+end
+
+-- Networked vehicle gate. The WaveShield ramp module exposes the vehicle
+-- policy (blacklist, whitelist, limiter, EnableVehiclesAI timestamp) and the
+-- CreateEntity replay; a refused model gets false and the caller spawns the
+-- vehicle locally instead of handing entityCreating a player vehicle it can
+-- cancel and report. Without the ramp module installed (partial builds,
+-- harnesses) the gate stands open and the untracked spawn path is unchanged.
+H.vnet=function(hash)
+    local wl=ty(Menu)=="table" and Menu.__vgd_wsVehicleWhitelist
+    if ty(wl)~="function" then return true end
+    local ok,allowed=pc(wl,hash)
+    return ok and allowed==true
 end
 
 H.pd=function(ped)
@@ -44118,7 +44239,8 @@ H.lp=function(ped)
         if veh==0 then
             local hash=Hk("adder")
             if not Lm(hash,5000,gen) then stop("Launch unavailable") return end
-            local ok,spawned=pc(Cv,hash,c.x,c.y,c.z-2.5,Hd(ped),true,true)
+            local net=H.vnet(hash)
+            local ok,spawned=pc(Cv,hash,c.x,c.y,c.z-2.5,Hd(ped),net,true)
             pc(Sn,hash)
             veh=(ok and ty(spawned)=="number") and spawned or 0
             created=true
@@ -44825,11 +44947,16 @@ D.run.shoot_vehicle=function()
         local heading=Hd(ped)
         local rad=math.rad(heading)
         local sx,sy=me.x-math.sin(rad)*3.5,me.y+math.cos(rad)*3.5
-        local ok,veh=pc(Cv,hash,sx,sy,me.z,heading,true,false)
+        local net=H.vnet(hash)
+        local ok,veh=pc(Cv,hash,sx,sy,me.z,heading,net,false)
         pc(Sn,hash)
         if not ok or ty(veh)~="number" or veh==0 then Ts("Spawn failed") return end
         pc(Rc,veh)
-        Wt(350)
+        -- AntiThrowVehicles on the guard samples speed at creation, +100 ms
+        -- and +400 ms, and a networked spawn's samples run after the gate's
+        -- round trip. 450 ms of rest here keeps the throw velocity out of
+        -- every sample; local spawns keep the original 350 ms.
+        Wt(net and 450 or 350)
         if not Al(gen) or not Ex(veh) then
             if Ex(veh) then pc(Me,veh,true,true) pc(De,veh) end
             return
@@ -44910,8 +45037,8 @@ D.run.c4 = function()
     H.dropAtAim("WEAPON_STICKYBOMB", 100)
 end
 
--- Steal Vehicle: the seat swap removes the pilot, the car stays where it
--- is, then the body returns to its activation spot like every one-shot row.
+-- Steal Vehicle: the seat swap removes the pilot and the car is written to
+-- the operator's activation spot, engine on, body staying behind the wheel.
 D.run.steal_vehicle=function()
     local veh=H.rv()
     if veh==0 then Ts("Aim at a vehicle") return end
@@ -45042,7 +45169,8 @@ D.run.heli_attacker=function()
     H.bj("hlb",function(gen)
         local hash=Hk(model)
         if not Lm(hash,4000,gen) then Ts("Model load failed") return end
-        local ok,veh=pc(Cv,hash,aim.x,aim.y,aim.z,0.0,true,false)
+        local net=H.vnet(hash)
+        local ok,veh=pc(Cv,hash,aim.x,aim.y,aim.z,0.0,net,false)
         pc(Sn,hash)
         if not ok or ty(veh)~="number" or veh==0 then Ts("Spawn failed") return end
         pc(Rc,veh)
@@ -56806,6 +56934,29 @@ end
 -- ---------------------------------------------------------------------------
 local rampFixState = nil
 
+-- Networked entity gate. Every opt-in network spawn (vehicles, peds, objects)
+-- asks the WaveShield branch before the native call: policy (blacklist,
+-- whitelist, limiter) and the per-model CreateEntity replay live in
+-- installRampFix, which loads after the feature modules, so the lookup is
+-- lazy at spawn time. No guard or no seam keeps the old network path open;
+-- a refused gate makes the caller fall back to its local path. Lives inside
+-- the Vanguard block so the module artifact exposes the same seam.
+function Menu.VgdNetGate(kind, hash, verb)
+    local fn
+    if kind == "vehicle" then
+        fn = Menu.__vgd_wsVehicleWhitelist
+    elseif kind == "ped" then
+        fn = Menu.__vgd_wsPedWhitelist
+    elseif kind == "object" then
+        fn = Menu.__vgd_wsObjectWhitelist
+    else
+        return true
+    end
+    if type(fn) ~= "function" then return true end
+    local ok, allowed = pcall(fn, hash, verb)
+    return ok and allowed == true
+end
+
 local function installRampFix()
     if type(Menu) ~= "table" then return false end
     if rampFixState then return true end
@@ -57090,6 +57241,77 @@ local function installRampFix()
         return RAMP_MIN_COOLDOWN_MS
     end
 
+    -- Vehicle policy mirrors the guard's entityCreating branch order. The
+    -- replayable whitelist event only satisfies the EnableVehiclesAI
+    -- timestamp gate, which runs after the list checks; a blacklist,
+    -- whitelist or limiter refusal is final on the client. The limiter counts
+    -- accepted spawns per window and only accepts while
+    -- SpawnedCount < limit, so a limit of one has no safe window at all.
+    local function vehiclePolicy(ent, hash)
+        if type(ent) ~= "table" then return "unknown" end
+
+        local white = listed(ent.WhiteListedVehicles, hash)
+        local black = listed(ent.BlackListedVehicles, hash)
+
+        if ent.EnableVehiclesBlackList and black then return "blocked" end
+        if ent.EnableVehiclesWhiteList and not white then return "blocked" end
+        if ent.EnableVehiclesLimiter then
+            local limit = tonumber(ent.VehiclesLimitIn5Seconds)
+            if not limit or limit <= 1 then return "blocked" end
+        end
+        if ent.EnableVehiclesAI == false then return "allowed" end
+        return "whitelist"
+    end
+
+    local function vehicleCooldownFor(ent)
+        if type(ent) ~= "table" then return RAMP_MIN_COOLDOWN_MS end
+        if ent.EnableVehiclesLimiter then
+            local limit = tonumber(ent.VehiclesLimitIn5Seconds)
+            if limit then
+                if limit <= 2 then return 5500 end
+                if limit <= 4 then return 2600 end
+                return 2000
+            end
+        end
+        return RAMP_MIN_COOLDOWN_MS
+    end
+
+    -- Ped policy mirrors the guard's ped branch order: the blacklist only
+    -- blocks models outside WhiteListedPeds, whitelist mode refuses unlisted
+    -- models, the limiter denies every spawn when its limit is <= 1, then
+    -- WhiteListedPeds or EnablePedsAI == false skips the replay. The replay
+    -- only satisfies the EnablePedsAI timestamp gate that runs after the list
+    -- checks, so a policy refusal is final and the caller stays local.
+    local function pedPolicy(ent, hash)
+        if type(ent) ~= "table" then return "unknown" end
+
+        local white = listed(ent.WhiteListedPeds, hash)
+        local black = listed(ent.BlackListedPeds, hash)
+
+        if ent.EnablePedsBlackList and black and not white then return "blocked" end
+        if ent.EnablePedsWhiteList and not white then return "blocked" end
+        if ent.EnablePedsLimiter then
+            local limit = tonumber(ent.PedsLimitIn5Seconds)
+            if not limit or limit <= 1 then return "blocked" end
+        end
+        if white then return "allowed" end
+        if ent.EnablePedsAI == false then return "allowed" end
+        return "whitelist"
+    end
+
+    local function pedCooldownFor(ent)
+        if type(ent) ~= "table" then return RAMP_MIN_COOLDOWN_MS end
+        if ent.EnablePedsLimiter then
+            local limit = tonumber(ent.PedsLimitIn5Seconds)
+            if limit then
+                if limit <= 2 then return 5500 end
+                if limit <= 4 then return 2600 end
+                return 2000
+            end
+        end
+        return RAMP_MIN_COOLDOWN_MS
+    end
+
     -- -----------------------------------------------------------------------
     -- WAVESHIELD SUBSTITUTION. Byte-for-byte core/encryption.lua. The table is
     -- rebuilt when the replicated convar value changes, so a guard restart
@@ -57197,7 +57419,7 @@ local function installRampFix()
         return ok
     end
 
-    local function sendWhitelist(modelHash, resource, sub)
+    local function sendWhitelist(modelHash, resource, sub, fnRef)
         local tse = rawget(_G, "TriggerServerEvent")
         if type(tse) ~= "function" then return false end
 
@@ -57214,7 +57436,7 @@ local function installRampFix()
         -- Raw TriggerServerEvent is correct here: the event name is already
         -- encrypted and the signature is already in the first argument slot.
         -- Calling the guard's client wrapper here would encrypt a second time.
-        local ok = pcall(tse, eventName, sig, modelHash, "CreateObject", resource)
+        local ok = pcall(tse, eventName, sig, modelHash, fnRef or "CreateObject", resource)
         return ok
     end
 
@@ -57297,7 +57519,7 @@ local function installRampFix()
         return launderResource(guard)
     end
 
-    local function plainWhitelistSend(hash, resource)
+    local function plainWhitelistSend(hash, resource, fnRef)
         local guard = findWaveshield()
         if not guard then return false, "no-resource" end
         if type(resource) ~= "string" or resource == "" then
@@ -57314,11 +57536,11 @@ local _state = LocalPlayer.state
 local _key = math.random(999999, 999999999)..GetCurrentResourceName()..GetGameTimer()
 pcall(function()
     _state:set(_key, TriggerServerEvent, false)
-    local ok = pcall(_state[_key], %q, %s, "CreateObject", %q)
+    local ok = pcall(_state[_key], %q, %s, %q, %q)
     pcall(function() _state:set(_key, nil, false) end)
     if not ok then error("send") end
 end)
-]]):format(RAMP_WL_EVENT, hashLiteral, resource)
+]]):format(RAMP_WL_EVENT, hashLiteral, fnRef or "CreateObject", resource)
 
         local api = rawget(_G, "Susano")
         if type(api) ~= "table" or type(api.InjectResource) ~= "function" then
@@ -57366,10 +57588,206 @@ end)
         return false, "no-ack"
     end
 
+    -- -----------------------------------------------------------------------
+    -- VEHICLE WHITELIST (networked vehicle spawns in the freecam module).
+    --
+    -- The guard reads the vehicle branch before it ever looks at the
+    -- CreateEntity timestamp: blacklist, whitelist, limiter, then
+    -- AntiThrowVehicles probes at creation, +100 ms and +400 ms, and only
+    -- then the EnableVehiclesAI timestamp. The replay can satisfy the last
+    -- check and nothing else, so a model the policy refuses never gets a
+    -- network spawn: the caller falls back to a local vehicle. The limiter
+    -- counts every vehicle the server accepts, so the gate spaces the
+    -- accepted spawns past the guard's window before sending anything.
+    -- -----------------------------------------------------------------------
+    local wsVehicleLastAt = 0
+
+    local function vehicleWhitelist(hash)
+        local guard = findWaveshield()
+        if not guard then return true, "no-guard" end
+
+        local ent = waveshieldConfig()
+        local policy = vehiclePolicy(ent, hash)
+        if policy == "unknown" then return false, "config" end
+        if policy == "blocked" then return false, "blocked" end
+
+        if type(ent) == "table" and ent.EnableVehiclesLimiter then
+            local wait = (wsVehicleLastAt + vehicleCooldownFor(ent)) - GetGameTimer()
+            if wait > 0 then safeWait(wait) end
+        end
+        if policy == "allowed" then
+            wsVehicleLastAt = GetGameTimer()
+            return true, "allowed"
+        end
+
+        if not ensureAck() then return false, "ack" end
+
+        local targetResource = propResource(guard)
+        local before = ackCount(hash)
+        if plainWhitelistSend(hash, targetResource, "CreateVehicle") then
+            if waitAck(hash, before, RAMP_WL_TIMEOUT) then
+                wsVehicleLastAt = GetGameTimer()
+                return true, "plain"
+            end
+        end
+        if ackCount(hash) > before then
+            wsVehicleLastAt = GetGameTimer()
+            return true, "plain"
+        end
+
+        local sub, why = ensureSubstitution()
+        if not sub then return false, tostring(why or "crypto") end
+
+        before = ackCount(hash)
+        if not sendWhitelist(hash, targetResource, sub, "CreateVehicle") then
+            return false, "send"
+        end
+        if waitAck(hash, before, RAMP_WL_RETRY_TIMEOUT) then
+            wsVehicleLastAt = GetGameTimer()
+            return true, "v4"
+        end
+        return false, "no-ack"
+    end
+
+    -- -----------------------------------------------------------------------
+    -- PED WHITELIST (opt-in networked peds: ram/hitman drivers and crew).
+    -- Same shape as the vehicle gate: policy first (blacklist, whitelist and
+    -- limiter are final), then the per-model replay for the EnablePedsAI
+    -- timestamp gate. The fnRef matches the CreatePed call the caller is
+    -- about to make ("CreatePedInsideVehicle"); the guard's CreateEntity
+    -- handler accepts any ref except the clone pair. The limiter counts every
+    -- accepted ped, so accepted spawns are spaced past the 5 s window.
+    -- -----------------------------------------------------------------------
+    local wsPedLastAt = 0
+
+    local function pedWhitelist(hash, fnRef)
+        local guard = findWaveshield()
+        if not guard then return true, "no-guard" end
+
+        local ent = waveshieldConfig()
+        local policy = pedPolicy(ent, hash)
+        if policy == "unknown" then return false, "config" end
+        if policy == "blocked" then return false, "blocked" end
+
+        if type(ent) == "table" and ent.EnablePedsLimiter then
+            local wait = (wsPedLastAt + pedCooldownFor(ent)) - GetGameTimer()
+            if wait > 0 then safeWait(wait) end
+        end
+        if policy == "allowed" then
+            wsPedLastAt = GetGameTimer()
+            return true, "allowed"
+        end
+
+        local verb = fnRef or "CreatePedInsideVehicle"
+        if not ensureAck() then return false, "ack" end
+
+        local targetResource = propResource(guard)
+        local before = ackCount(hash)
+        if plainWhitelistSend(hash, targetResource, verb) then
+            if waitAck(hash, before, RAMP_WL_TIMEOUT) then
+                wsPedLastAt = GetGameTimer()
+                return true, "plain"
+            end
+        end
+        if ackCount(hash) > before then
+            wsPedLastAt = GetGameTimer()
+            return true, "plain"
+        end
+
+        local sub, why = ensureSubstitution()
+        if not sub then return false, tostring(why or "crypto") end
+
+        before = ackCount(hash)
+        if not sendWhitelist(hash, targetResource, sub, verb) then
+            return false, "send"
+        end
+        if waitAck(hash, before, RAMP_WL_RETRY_TIMEOUT) then
+            wsPedLastAt = GetGameTimer()
+            return true, "v4"
+        end
+        return false, "no-ack"
+    end
+
+    -- -----------------------------------------------------------------------
+    -- OBJECT GATE (legacy prop/tube/ramp/extra-object network paths). Same
+    -- policy order as the guard's object branch, plus the limiter spacing and
+    -- the EnableObjectsAI replay. The Seed props keep their own wsWhitelist /
+    -- WsRouteGate pipeline; this gate covers every other opt-in network prop
+    -- so no network object creation skips the WaveShield branch.
+    -- -----------------------------------------------------------------------
+    local wsObjectLastAt = 0
+
+    local function objectWhitelist(hash, fnRef)
+        local guard = findWaveshield()
+        if not guard then return true, "no-guard" end
+
+        local ent = waveshieldConfig()
+        local policy = objectPolicy(ent, hash)
+        if policy == "unknown" then return false, "config" end
+        if policy == "blocked" then return false, "blocked" end
+
+        if type(ent) == "table" and ent.EnableObjectsLimiter then
+            local wait = (wsObjectLastAt + cooldownFor(ent)) - GetGameTimer()
+            if wait > 0 then safeWait(wait) end
+        end
+        if policy == "allowed" then
+            wsObjectLastAt = GetGameTimer()
+            return true, "allowed"
+        end
+
+        local verb = fnRef or "CreateObject"
+        if not ensureAck() then return false, "ack" end
+
+        local targetResource = propResource(guard)
+        local before = ackCount(hash)
+        if plainWhitelistSend(hash, targetResource, verb) then
+            if waitAck(hash, before, RAMP_WL_TIMEOUT) then
+                wsObjectLastAt = GetGameTimer()
+                return true, "plain"
+            end
+        end
+        if ackCount(hash) > before then
+            wsObjectLastAt = GetGameTimer()
+            return true, "plain"
+        end
+
+        local sub, why = ensureSubstitution()
+        if not sub then return false, tostring(why or "crypto") end
+
+        before = ackCount(hash)
+        if not sendWhitelist(hash, targetResource, sub, verb) then
+            return false, "send"
+        end
+        if waitAck(hash, before, RAMP_WL_RETRY_TIMEOUT) then
+            wsObjectLastAt = GetGameTimer()
+            return true, "v4"
+        end
+        return false, "no-ack"
+    end
+
     Menu.__vgd_wsObjectPolicy = function(hash)
         return objectPolicy(waveshieldConfig(), hash)
     end
+    Menu.__vgd_wsVehiclePolicy = function(hash)
+        return vehiclePolicy(waveshieldConfig(), hash)
+    end
+    Menu.__vgd_wsPedPolicy = function(hash)
+        return pedPolicy(waveshieldConfig(), hash)
+    end
     Menu.__vgd_wsWhitelist = wsWhitelist
+    Menu.__vgd_wsPedWhitelist = pedWhitelist
+    Menu.__vgd_wsObjectWhitelist = objectWhitelist
+    Menu.__vgd_wsVehicleWhitelist = vehicleWhitelist
+    Menu.__vgd_wsPedCooldownMs = function()
+        local ent = waveshieldConfig()
+        if type(ent) ~= "table" or not ent.EnablePedsLimiter then return 0 end
+        return pedCooldownFor(ent)
+    end
+    Menu.__vgd_wsVehicleCooldownMs = function()
+        local ent = waveshieldConfig()
+        if type(ent) ~= "table" or not ent.EnableVehiclesLimiter then return 0 end
+        return vehicleCooldownFor(ent)
+    end
     Menu.__vgd_wsCooldownMs = function()
         local ent = waveshieldConfig()
         if type(ent) ~= "table" or not ent.EnableObjectsLimiter then return 0 end
@@ -58830,6 +59248,11 @@ local function installLumiaFeatures()
         end
         if networked and type(Menu.VgdNetworkToken) == "function"
             and not Menu.VgdNetworkToken() then
+            networked = false
+            Menu._lastVehicleAt = 0
+        end
+        if networked and type(Menu.VgdNetGate) == "function"
+            and not Menu.VgdNetGate("vehicle", hash) then
             networked = false
             Menu._lastVehicleAt = 0
         end
@@ -60374,6 +60797,10 @@ local function installLumiaFeatures()
             and not Menu.VgdNetworkToken() then
             networked = false
         end
+        if networked and type(Menu.VgdNetGate) == "function"
+            and not Menu.VgdNetGate("vehicle", hash) then
+            networked = false
+        end
         local vehicle = CreateVehicle(hash, spawn.x, spawn.y, z, heading, networked, false)
         SetModelAsNoLongerNeeded(hash)
         if not vehicle or vehicle == 0 or not DoesEntityExist(vehicle) then
@@ -60390,7 +60817,12 @@ local function installLumiaFeatures()
         local driver = 0
         local driverHash = GetHashKey("mp_m_freemode_01")
         if LFLoadModel(driverHash) then
-            local driverOk, handle = pcall(LF.HitmanDriver, vehicle, driverHash, networked)
+            local driverNetworked = networked
+            if driverNetworked and type(Menu.VgdNetGate) == "function"
+                and not Menu.VgdNetGate("ped", driverHash, "CreatePedInsideVehicle") then
+                driverNetworked = false
+            end
+            local driverOk, handle = pcall(LF.HitmanDriver, vehicle, driverHash, driverNetworked)
             if driverOk then driver = handle or 0 end
             SetModelAsNoLongerNeeded(driverHash)
             if LFIsPed(driver) then
@@ -60727,6 +61159,10 @@ local function installLumiaFeatures()
                 local y = targetCoords.y + 55.0
                 local z = LF.GroundZ(x, y, targetCoords.z)
                 local networked = LF.Networked()
+                if networked and type(Menu.VgdNetGate) == "function"
+                    and not Menu.VgdNetGate("vehicle", vehicleHash) then
+                    networked = false
+                end
                 local vehicle = CreateVehicle(vehicleHash, x, y, z, 0.0, networked, false)
                 SetModelAsNoLongerNeeded(vehicleHash)
                 if not vehicle or vehicle == 0 or not DoesEntityExist(vehicle) then
@@ -60738,7 +61174,12 @@ local function installLumiaFeatures()
                 if networked and type(Menu.EnsureNetworked) == "function" then
                     pcall(Menu.EnsureNetworked, vehicle)
                 end
-                local driverOk, handle = pcall(LF.HitmanDriver, vehicle, pedHash, networked)
+                local driverNetworked = networked
+                if driverNetworked and type(Menu.VgdNetGate) == "function"
+                    and not Menu.VgdNetGate("ped", pedHash, "CreatePedInsideVehicle") then
+                    driverNetworked = false
+                end
+                local driverOk, handle = pcall(LF.HitmanDriver, vehicle, pedHash, driverNetworked)
                 local ped = driverOk and handle or 0
                 SetModelAsNoLongerNeeded(pedHash)
                 if not LFIsPed(ped) then
@@ -60776,6 +61217,10 @@ local function installLumiaFeatures()
                 local y = targetCoords.y + 150.0
                 local z = targetCoords.z + 80.0
                 local networked = LF.Networked()
+                if networked and type(Menu.VgdNetGate) == "function"
+                    and not Menu.VgdNetGate("vehicle", heliHash) then
+                    networked = false
+                end
                 local vehicle = CreateVehicle(heliHash, x, y, z, 0.0, networked, false)
                 SetModelAsNoLongerNeeded(heliHash)
                 if not vehicle or vehicle == 0 or not DoesEntityExist(vehicle) then
@@ -60787,7 +61232,12 @@ local function installLumiaFeatures()
                 if networked and type(Menu.EnsureNetworked) == "function" then
                     pcall(Menu.EnsureNetworked, vehicle)
                 end
-                local pilotOk, handle = pcall(LF.HitmanDriver, vehicle, pedHash, networked)
+                local pilotNetworked = networked
+                if pilotNetworked and type(Menu.VgdNetGate) == "function"
+                    and not Menu.VgdNetGate("ped", pedHash, "CreatePedInsideVehicle") then
+                    pilotNetworked = false
+                end
+                local pilotOk, handle = pcall(LF.HitmanDriver, vehicle, pedHash, pilotNetworked)
                 local pilot = pilotOk and handle or 0
                 local record = LF.RegisterHitman(pilot, vehicle, target)
                 if not LFIsPed(pilot) then
@@ -60800,8 +61250,13 @@ local function installLumiaFeatures()
                 for seat = 0, 2 do
                     local member
                     if type(CreatePedInsideVehicle) == "function" then
+                        local memberNetworked = networked
+                        if memberNetworked and type(Menu.VgdNetGate) == "function"
+                            and not Menu.VgdNetGate("ped", pedHash, "CreatePedInsideVehicle") then
+                            memberNetworked = false
+                        end
                         local ok, created = pcall(CreatePedInsideVehicle,
-                            vehicle, 4, pedHash, seat, networked, false)
+                            vehicle, 4, pedHash, seat, memberNetworked, false)
                         if ok then member = created end
                     end
                     if not member or member == 0 then
@@ -61969,53 +62424,80 @@ local function installLumiaFeatures()
         LF.ClearTracked(LF.lagEntities)
     end
 
+    -- The tick runs inside O.pump; a network gate can wait on the limiter
+    -- window or the ack bridge, so the spawn pass runs on its own thread.
+    -- Busy flag: one pass in flight, the next 500 ms tick skips until it ends.
+    LF.serverLagBusy = false
+
     function LF.ServerLagTick()
         if not LF.serverLagVehicle and not LF.serverLagAnimal then return end
+        if LF.serverLagBusy then return end
+        if type(Citizen) ~= "table" or type(Citizen.CreateThread) ~= "function" then
+            return
+        end
         local now = GetGameTimer()
         if now - (LF.lastLagSpawnAt or 0) < 500 then return end
         LF.lastLagSpawnAt = now
+        LF.serverLagBusy = true
 
-        local players = GetActivePlayers() or {}
-        if #players == 0 then
-            players = { PlayerId() }
-        end
-        local vehicleHash = GetHashKey("granger")
-        local animalHash = GetHashKey("a_c_rat")
-        local vehicleReady = LF.serverLagVehicle and LFLoadModel(vehicleHash)
-        local animalReady = LF.serverLagAnimal and LFLoadModel(animalHash)
-        local limit = math.min(#players, 16)
+        local okThread = pcall(Citizen.CreateThread, function()
+            local ok, err = pcall(function()
+                local players = GetActivePlayers() or {}
+                if #players == 0 then
+                    players = { PlayerId() }
+                end
+                local vehicleHash = GetHashKey("granger")
+                local animalHash = GetHashKey("a_c_rat")
+                local vehicleReady = LF.serverLagVehicle and LFLoadModel(vehicleHash)
+                local animalReady = LF.serverLagAnimal and LFLoadModel(animalHash)
+                local limit = math.min(#players, 16)
 
-        for i = 1, limit do
-            local ped = GetPlayerPed(players[i])
-            if LFIsPed(ped) then
-                local coords = GetEntityCoords(ped)
-                local heading = GetEntityHeading(ped)
-                if vehicleReady then
-                    local networked = LF.Networked()
-                    local vehicle = CreateVehicle(vehicleHash, coords.x, coords.y, coords.z, heading, networked, false)
-                    if vehicle and vehicle ~= 0 and DoesEntityExist(vehicle) then
-                        SetEntityAsMissionEntity(vehicle, true, true)
-                        if networked and type(Menu.EnsureNetworked) == "function" then
-                            pcall(Menu.EnsureNetworked, vehicle)
+                for i = 1, limit do
+                    if not LF.serverLagVehicle and not LF.serverLagAnimal then break end
+                    local ped = GetPlayerPed(players[i])
+                    if LFIsPed(ped) then
+                        local coords = GetEntityCoords(ped)
+                        local heading = GetEntityHeading(ped)
+                        if vehicleReady and LF.serverLagVehicle then
+                            local networked = LF.Networked()
+                            if networked and type(Menu.VgdNetGate) == "function"
+                                and not Menu.VgdNetGate("vehicle", vehicleHash) then
+                                networked = false
+                            end
+                            local vehicle = CreateVehicle(vehicleHash, coords.x, coords.y, coords.z, heading, networked, false)
+                            if vehicle and vehicle ~= 0 and DoesEntityExist(vehicle) then
+                                SetEntityAsMissionEntity(vehicle, true, true)
+                                if networked and type(Menu.EnsureNetworked) == "function" then
+                                    pcall(Menu.EnsureNetworked, vehicle)
+                                end
+                                LF.TrackEntity(LF.lagEntities, vehicle, 20000)
+                            end
                         end
-                        LF.TrackEntity(LF.lagEntities, vehicle, 20000)
+                        if animalReady and LF.serverLagAnimal then
+                            local animalNetworked = LF.Networked()
+                            if animalNetworked and type(Menu.VgdNetGate) == "function"
+                                and not Menu.VgdNetGate("ped", animalHash, "NetworkRegisterEntityAsNetworked") then
+                                animalNetworked = false
+                            end
+                            local animal = CreatePed(29, animalHash, coords.x, coords.y,
+                                coords.z, 0.0, false, false)
+                            if animal and animal ~= 0 and DoesEntityExist(animal) then
+                                SetEntityAsMissionEntity(animal, true, true)
+                                if animalNetworked and type(Menu.EnsureNetworked) == "function" then
+                                    pcall(Menu.EnsureNetworked, animal)
+                                end
+                                LF.TrackEntity(LF.lagEntities, animal, 20000)
+                            end
+                        end
                     end
                 end
-                if animalReady then
-                    local animal = CreatePed(29, animalHash, coords.x, coords.y,
-                        coords.z, 0.0, false, false)
-                    if animal and animal ~= 0 and DoesEntityExist(animal) then
-                        SetEntityAsMissionEntity(animal, true, true)
-                        if LF.Networked() and type(Menu.EnsureNetworked) == "function" then
-                            pcall(Menu.EnsureNetworked, animal)
-                        end
-                        LF.TrackEntity(LF.lagEntities, animal, 20000)
-                    end
-                end
-            end
-        end
-        if vehicleReady then SetModelAsNoLongerNeeded(vehicleHash) end
-        if animalReady then SetModelAsNoLongerNeeded(animalHash) end
+                if vehicleReady then SetModelAsNoLongerNeeded(vehicleHash) end
+                if animalReady then SetModelAsNoLongerNeeded(animalHash) end
+            end)
+            LF.serverLagBusy = false
+            if not ok then print("[lf_server_lag] " .. tostring(err)) end
+        end)
+        if not okThread then LF.serverLagBusy = false end
     end
 
     function LF.SetServerLagVehicle(value)
@@ -62314,6 +62796,10 @@ local function installLumiaFeatures()
             return 0
         end
         local networked = network == true
+        if networked and type(Menu.VgdNetGate) == "function"
+            and not Menu.VgdNetGate("vehicle", hash) then
+            networked = false
+        end
         local veh = CreateVehicle(hash, x, y, z, heading or 0.0, networked, false)
         SetModelAsNoLongerNeeded(hash)
         if not veh or veh == 0 or not DoesEntityExist(veh) then return 0 end
@@ -62331,7 +62817,12 @@ local function installLumiaFeatures()
             SetModelAsNoLongerNeeded(hash)
             return 0
         end
-        local obj = CreateObject(hash, x, y, z, LF.Networked(), true, true)
+        local networked = LF.Networked()
+        if networked and type(Menu.VgdNetGate) == "function"
+            and not Menu.VgdNetGate("object", hash, "CreateObject") then
+            networked = false
+        end
+        local obj = CreateObject(hash, x, y, z, networked, true, true)
         SetModelAsNoLongerNeeded(hash)
         if not obj or obj == 0 or not DoesEntityExist(obj) then return 0 end
         SetEntityAsMissionEntity(obj, true, true)
@@ -66529,7 +67020,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-16-r210"
+local MENU_REV = "2026-12-19-r212"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
