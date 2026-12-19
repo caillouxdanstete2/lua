@@ -9890,7 +9890,7 @@ local SoloSession = (function()
     local IN_TUT  = (0xADA2 << 48) | (0x4309 << 32) | (0xFE08 << 16) | 0xDACF
     local PENDING = (0x35F0 << 48) | (0xB98A << 32) | (0x8387 << 16) | 0x274D
 
-    local state = { active = false, byNoclip = false }
+    local state = { active = false, byNoclip = false, byFreecam = false }
 
     local function call(hash)
         local citizen = rawget(_G, "Citizen")
@@ -9908,26 +9908,26 @@ local SoloSession = (function()
     end
 
     local function apply(enable)
-        if flag(PENDING) then return state.active end
+        if flag(PENDING) then return state.active, false end
 
         local inTutorial = flag(IN_TUT)
         if enable then
             if inTutorial or state.active then
                 state.active = true
-                return true
+                return true, false
             end
             call(START)
             state.active = true
-            return true
+            return true, true
         end
 
         if not inTutorial and not state.active then
             state.active = false
-            return false
+            return false, false
         end
         call(STOP)
         state.active = false
-        return false
+        return false, true
     end
 
     local function refreshRow()
@@ -9943,6 +9943,7 @@ local SoloSession = (function()
         local ok, active = pcall(apply, enable and true or false)
         if not ok then return false end
         state.byNoclip = false
+        state.byFreecam = false
         refreshRow()
         return active
     end
@@ -9966,7 +9967,28 @@ local SoloSession = (function()
         return state.active
     end
 
-    return { toggle = toggle, noclip = noclip }
+    -- Freecam seat window. Same ownership rule as the No Clip modifier, plus
+    -- one stricter gate: the freecam only owns the session when its own START
+    -- actually opened it - a tutorial session the game already runs, or one
+    -- the operator started from the standalone row, is left alone when the
+    -- seat window closes.
+    local function freecam(enable)
+        if enable then
+            if state.active then return true end
+            local ok, active, started = pcall(apply, true)
+            state.byFreecam = (ok and active and started) and true or false
+            refreshRow()
+            return active
+        end
+        if state.byFreecam then
+            state.byFreecam = false
+            pcall(apply, false)
+            refreshRow()
+        end
+        return state.active
+    end
+
+    return { toggle = toggle, noclip = noclip, freecam = freecam }
 end)()
 
 
@@ -41975,7 +41997,7 @@ local FA = (function(O,S,B)
 --   (Shoot, Rocket, Drop C4), then every vehicle row in one contiguous block
 --   (Shoot Vehicle, Shoot Vehicles, Boost Vehicle, Break Wheels, Steal
 --   Vehicle, Kick From Vehicle, Npc Hijack, Explode Vehicle, Delete Vehicle,
---   Launch Vehicle, Freeze Player Vehicle, Tow vehicle, Disable vehicle P1,
+--   Launch Vehicle, Freeze Player Vehicle, Grab Vehicle, Disable vehicle P1,
 --   Vehicle Lock, Heli Attacker, Helicopter Rain, Plane Rain, Shoot Plane,
 --   Shoot Boat, Shoot Tank), then world rows (Spawn Objects, Black Hole,
 --   Destroy Map, Fight Party last). Shoot, Shoot Vehicle and Heli Attacker
@@ -42072,6 +42094,7 @@ C.VK_Z       = 0x5A
 C.VK_S       = 0x53
 C.VK_Q       = 0x51
 C.VK_D       = 0x44
+C.VK_E       = 0x45
 C.VK_SPACE   = 0x20
 C.VK_CONTROL = 0x11
 C.VK_SHIFT   = 0x10
@@ -42113,6 +42136,12 @@ C.HOLD_MS       = 1000
 C.SEAT_MS       = 1500
 C.SEAT_POLL_MS  = 16
 C.SEAT_POLLS    = 100
+-- E on a live tow throws the towed chassis with the Self > Throw Vehicle
+-- impulse (force type 1, 500 along the camera vector) and stands the follow
+-- down for this window so the impulse is not zeroed by the next coordinate
+-- write; the link stays and the follow resumes by itself.
+C.TOW_THROW_FORCE = 500.0
+C.TOW_THROW_MS    = 2000
 -- The local guards (bounded anti-teleport, LF anti-bring) read one shared
 -- window. A seat entry and its return are declared menu moves; the window is
 -- short on purpose, the guards resume right after the handoff.
@@ -44427,6 +44456,11 @@ H.beginDance = function(veh, gen)
         }
     end
 
+    -- The seat entry is the freecam's solo window: while the handoff takes the
+    -- body into the car the session is solo, and H.endDance releases it the
+    -- moment the body is home (a session that was already on is not touched).
+    SoloSession.freecam(true)
+
     -- The seat entry from a held body is a teleport from the guard's point of
     -- view; declare it exactly the way the body teleport does, so the local
     -- anti-teleport and anti-bring stand down for this handoff. The hold is
@@ -44447,14 +44481,22 @@ H.endDance = function(keepChassis)
     local snap = FA.dance
     FA.seatVeh = 0
     FA.dance = nil
-    if not snap then return end
+    if not snap then
+        -- No handoff snapshot: nothing was armed, but a stale ownership flag
+        -- would otherwise survive a teardown that lost its snapshot.
+        SoloSession.freecam(false)
+        return
+    end
 
     -- The return is the second declared move: the guards stand down until the
     -- body is exactly back on its activation spot.
     H.declareTeleport()
 
     local ped = PlayerPedId()
-    if not ped or ped == 0 or not DoesEntityExist(ped) then return end
+    if not ped or ped == 0 or not DoesEntityExist(ped) then
+        SoloSession.freecam(false)
+        return
+    end
 
     local carCoords = nil
     if veh and veh ~= 0 and DoesEntityExist(veh) then
@@ -44489,6 +44531,9 @@ H.endDance = function(keepChassis)
         and type(FA.bodySeat) == "number" and FA.bodySeat >= -1 then
         pcall(SetPedIntoVehicle, ped, FA.bodyVeh, FA.bodySeat)
     end
+    -- The body is home: the seat window is over and the freecam solo session
+    -- closes with it. A session the freecam did not start is left to its owner.
+    SoloSession.freecam(false)
 end
 
 -- Vehicle Lock's ownership primitive. An empty car keeps the proven driver
@@ -44601,6 +44646,9 @@ H.beginPassengerDance = function(veh, gen)
             veh = FA.bodyVeh, seat = FA.bodySeat,
         }
     end
+    -- Same solo window as the driver seat: armed before the body enters the
+    -- car, released by H.endDance when the body is back out.
+    SoloSession.freecam(true)
     H.declareTeleport()
     H.releaseBody()
     local seated, why = H.takePassengerSeat(veh, gen)
@@ -45633,6 +45681,24 @@ H.startTow = function(veh)
     end)
 end
 
+-- E on a live tow: the towed chassis leaves along the camera vector with
+-- the exact Self > Throw Vehicle impulse (ApplyForceToEntity type 1, 500),
+-- no velocity write and no event. Ownership is requested on the throw
+-- frame so the impulse is applied by the owner; the link stays and the
+-- follow resumes once C.TOW_THROW_MS has passed.
+H.throwTow = function(now)
+    local veh = FA.tow
+    if veh == 0 or not DoesEntityExist(veh) then return end
+    local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
+    pcall(NetworkRequestControlOfEntity, veh)
+    pcall(ApplyForceToEntity, veh, 1,
+        dir.x * C.TOW_THROW_FORCE, dir.y * C.TOW_THROW_FORCE,
+        dir.z * C.TOW_THROW_FORCE,
+        0.0, 0.0, 0.0, 0, false, true, true, false, true)
+    FA.towThrowUntil = now + C.TOW_THROW_MS
+    FA.towCtrlAt = now + 4000
+end
+
 H.tickTow = function(now)
     local veh = FA.tow
     if veh == 0 then return end
@@ -45642,6 +45708,10 @@ H.tickTow = function(now)
         H.toast("Tow target gone")
         return
     end
+    -- E threw the chassis: the follow stands down for the throw window so
+    -- the impulse is not zeroed by the next coordinate write; the link
+    -- stays and the follow resumes by itself.
+    if now < (FA.towThrowUntil or 0) then return end
     local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
     pcall(SetEntityCoordsNoOffset, veh,
         FA.x + dir.x * 6.0, FA.y + dir.y * 6.0, FA.z - 1.5,
@@ -45677,6 +45747,7 @@ H.clearTow = function()
     FA.towReq = 0
     FA.towCtrlAt = 0
     FA.towRetake = 0
+    FA.towThrowUntil = 0
     -- clearTow can land while the handoff dance is still in flight; close it
     -- if and only if it is the towed car's seat, never another action's.
     if veh ~= 0 and FA.seatVeh == veh then H.endDance() end
@@ -45872,7 +45943,7 @@ D.actions={
     {"delete_veh","Delete Vehicle"},
     {"launch_veh","Launch Vehicle"},
     {"freeze_veh","Freeze Player Vehicle"},
-    {"tow","Tow vehicle"},
+    {"tow","Grab Vehicle"},
     {"disable_p1","Disable vehicle P1"},
     {"vehicle_lock","Vehicle Lock"},
     {"heli_attacker","Heli Attacker",pad="heli"},
@@ -47130,6 +47201,10 @@ H.tick = function(now, dt)
     local rightPressed = rightKey and not FA.keyRight
     FA.keyRight = rightKey
 
+    local eKey = H.keyDown(api, C.VK_E)
+    local ePressed = eKey and not FA.keyE
+    FA.keyE = eKey
+
     if not FA.active then
         if f6Pressed and not H.menuOpen() then pcall(FA.arm) end
         return
@@ -47155,9 +47230,9 @@ H.tick = function(now, dt)
     if type(Menu) == "table" then
         Menu.PreventResetFrame = true
         -- Mute the library's A/E tab branches while the free camera lives:
-        -- A is inert in the camera (left strafe is Q) and E belongs to
-        -- nothing else here. The stamp lapses on its own the moment this
-        -- loop stops ticking.
+        -- A is inert in the camera (left strafe is Q) and E only throws a
+        -- live tow link. The stamp lapses on its own the moment this loop
+        -- stops ticking.
         Menu.FreecamTabBlockUntil = GetGameTimer() + 120
     end
 
@@ -47298,6 +47373,7 @@ H.tick = function(now, dt)
     end
 
     if FA.tow ~= 0 then
+        if ePressed then H.throwTow(now) end
         H.tickTow(now)
     end
 end
@@ -68502,7 +68578,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-19-r225"
+local MENU_REV = "2026-12-19-r227"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
