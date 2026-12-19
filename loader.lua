@@ -41010,8 +41010,10 @@ local FA = (function(O,S,B)
 --   70 N and 46 m/s, then the closest car within 35 m (an adder spawned under
 --   the body when the street is empty) is held under the target for 2.8 s and
 --   fired straight up with a 140000 N impulse and 90 m/s plus a 35 N shove on
---   the ped. The target outline is one red entity draw flag on the aimed
---   entity, re-armed every 900 ms and held 600 ms after a ped-target row.
+--   the ped. The target outline is one red entity draw flag on an aimed
+--   vehicle only, re-armed every 900 ms and held 600 ms after a vehicle row.
+--   Peds are never outlined: the stock CFX outline native is unstable on ped
+--   entities and crashes the client when aiming at a player even without a click.
 --
 --   Vehicle actions reproduce the reference freecam helpers: the body sits in
 --   as a passenger, request-control is sent, the local driver entity is
@@ -41161,9 +41163,10 @@ C.CAR_BOLD      = 0.04
 C.CAR_VISIBLE   = 4
 C.CAR_ANCHOR    = 0.83
 C.CAR_SHADOW    = 0.85
--- Target outline: red highlight on the aimed entity (player, ped or vehicle)
--- while a ped-target row is held; refreshed every 900 ms, cleared on release
--- or disarm.
+-- Vehicle-only target outline: red highlight on the aimed vehicle while a
+-- vehicle-target row is held; refreshed every 900 ms, cleared on release or
+-- disarm. Never applied to peds: the stock CFX outline path is unstable on
+-- ped entities and crashes the client when a player is aimed at without a click.
 C.OUTLINE_RGB = { 255, 70, 70, 255 }
 C.OUTLINE_REFRESH_MS = 900
 C.OUTLINE_HOLD_MS = 600
@@ -43884,8 +43887,23 @@ H.rc = function(entity, frames, gen)
     return Hc(entity)
 end
 
--- Target outline: one red entity draw flag on the aimed body. Re-armed every
--- 900 ms, held on a ped target after a hit, cleared on release or disarm.
+-- Target outline: one red entity draw flag on an aimed vehicle only. Re-armed
+-- every 900 ms, held on a vehicle target after a hit, cleared on release or
+-- disarm. Peds never take the stock CFX outline path: it crashes the client
+-- when the crosshair lands on a player, even with no click on the action row.
+H.outlineSafe = function(ent)
+    if not ent or ent == 0 or not Ex(ent) then return false end
+    if type(IsEntityAVehicle) == "function" then
+        local ok, isVeh = pc(IsEntityAVehicle, ent)
+        return ok and (isVeh == true or isVeh == 1)
+    end
+    if type(GetEntityType) == "function" then
+        local ok, kind = pc(GetEntityType, ent)
+        return ok and kind == 2
+    end
+    return false
+end
+
 H.oc = function()
     local ent = FA.oE
     FA.oE = 0
@@ -43893,35 +43911,40 @@ H.oc = function()
 end
 
 H.oa = function(ent, force)
-    if not ent or ent == 0 or not Ex(ent) then return end
+    if not H.outlineSafe(ent) then
+        if FA.oE ~= 0 then H.oc() end
+        return
+    end
     if FA.oE ~= ent then
         H.oc()
         FA.oE = ent
     elseif not force then return end
     FA.oA = O.now()
-    pc(SetEntityDrawOutline, ent, true)
     local c = C.OUTLINE_RGB
-    if not pc(SetEntityDrawOutlineColor, ent, c[1], c[2], c[3], c[4]) then
-        pc(SetEntityDrawOutlineColor, c[1], c[2], c[3], c[4], ent)
-    end
+    -- SET_ENTITY_DRAW_OUTLINE_COLOR is global RGBA, four args, no entity handle.
+    pc(SetEntityDrawOutlineColor, c[1], c[2], c[3], c[4])
+    pc(SetEntityDrawOutline, ent, true)
 end
 
 H.oh = function(ped)
-    FA.oH, FA.oU = ped or 0, O.now() + C.OUTLINE_HOLD_MS
+    if not H.outlineSafe(ped) then
+        FA.oH, FA.oU = 0, 0
+        if FA.oE ~= 0 then H.oc() end
+        return
+    end
+    FA.oH, FA.oU = ped, O.now() + C.OUTLINE_HOLD_MS
     H.oa(ped, true)
 end
 
 H.uo = function(now)
     local ent, hold = 0, FA.oH
     if hold ~= 0 and now < FA.oU and Ex(hold) then
-        ent = hold
+        if H.outlineSafe(hold) then ent = hold end
     else
         FA.oH = 0
         local aim = FA.aimEntity
-        if aim and aim ~= 0 and Ex(aim) then
-            local _, isVeh = pc(IsEntityAVehicle, aim)
-            local _, isPed = pc(IsEntityAPed, aim)
-            if isVeh or isPed then ent = aim end
+        if aim and aim ~= 0 and Ex(aim) and H.outlineSafe(aim) then
+            ent = aim
         end
     end
     if ent == 0 then
