@@ -1318,8 +1318,27 @@ function Menu.DrawFooter()
         if category and category.hasTabs and category.tabs then
             local currentTab = category.tabs[Menu.CurrentTab]
             if currentTab and currentTab.items then
-                displayIndex = Menu.CurrentItem
-                totalItems = #currentTab.items
+                -- Page counter: separators are chrome, not rows. Count only
+                -- selectable items for both the position and the total; a
+                -- cursor parked on a separator keeps the last real ordinal.
+                local _vgdItems = currentTab.items
+                local _vgdCursor = tonumber(Menu.CurrentItem) or 1
+                local _vgdReal, _vgdShown = 0, 0
+                for _vgdIndex = 1, #_vgdItems do
+                    local _vgdRow = _vgdItems[_vgdIndex]
+                    if type(_vgdRow) == "table" and not _vgdRow.isSeparator then
+                        _vgdReal = _vgdReal + 1
+                        if _vgdIndex <= _vgdCursor then _vgdShown = _vgdShown + 1 end
+                    end
+                end
+                if _vgdReal > 0 then
+                    if _vgdShown < 1 then _vgdShown = 1 end
+                    displayIndex = _vgdShown
+                    totalItems = _vgdReal
+                else
+                    displayIndex = 1
+                    totalItems = 1
+                end
             else
                 displayIndex = 1
                 totalItems = 1
