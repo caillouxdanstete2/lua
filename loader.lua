@@ -9041,6 +9041,7 @@ local FOV_POINTER_FIELDS = { 0x10, 0x50, 0x230 }
 local FOV_META_FIELDS = { 0x20, 0x24, 0x28, 0x2C, 0x30, 0x34, 0x22C, 0x23C }
 
 local fovItem = FindItem("Player", "Self", "FOV")
+local fovArmed = false
 local fovMode = "idle"
 local fovTargets = {}
 local fovCameras = {}
@@ -9381,6 +9382,9 @@ local function FovWriteOutputs(memory, desired)
 end
 
 local function FovDesired()
+    if not fovArmed then
+        return nil
+    end
     if not fovItem then
         fovItem = FindItem("Player", "Self", "FOV")
     end
@@ -9505,6 +9509,33 @@ local function FovTick()
         end
     end
     FovWriteOutputs(memory, desired)
+end
+
+local function FovRowActive()
+    if type(Menu) ~= "table" or not Menu.OpenedCategory then
+        return false
+    end
+    local category = Menu.Categories and Menu.Categories[Menu.OpenedCategory]
+    local tab = category and category.hasTabs and category.tabs
+        and category.tabs[Menu.CurrentTab] or nil
+    local row = tab and tab.items and tab.items[Menu.CurrentItem] or nil
+    return row ~= nil and row == fovItem
+end
+
+if type(Menu) == "table" and type(Menu.HandleInput) == "function"
+    and not Menu.__vgdFovInputWrapped then
+    local baseHandleInput = Menu.HandleInput
+    Menu.HandleInput = function()
+        local wasOnRow = FovRowActive()
+        local previous = fovItem and fovItem.selected
+        local result = baseHandleInput()
+        if wasOnRow and FovRowActive() and fovItem
+            and fovItem.selected ~= previous then
+            fovArmed = fovItem.selected ~= 1
+        end
+        return result
+    end
+    Menu.__vgdFovInputWrapped = true
 end
 
 CreateThread(function()
@@ -20493,6 +20524,20 @@ end
         
         -- Collect items that need to be activated (for sequential activation)
         local itemsToActivate = {}
+        -- These rows are read directly as live state by always-running loops.
+        -- Restoring them true would arm a feature without a click, so Load Config
+        -- leaves them off and the user turns them on deliberately.
+        local forcedOffToggles = {
+            ["Magic Bullet"] = true,
+            ["No Recoil"] = true,
+            ["No Spread"] = true,
+            ["No Reload"] = true,
+            ["FOV Warp"] = true,
+            ["FPS Boost"] = true,
+            ["Freeze Time"] = true,
+            ["Blackout"] = true,
+            ["Gravitate Vehicle"] = true,
+        }
         
         for key, data in pairs(config) do
             if not key or type(key) ~= "string" then
@@ -20521,12 +20566,12 @@ end
                                         elseif type(data.value) == "number" then
                                             boolValue = (data.value ~= 0)
                                         end
-                                        -- Set the value
+                                        if forcedOffToggles[itemName] then
+                                            boolValue = false
+                                        end
+                                        -- Set the value. No onClick here: Load Config must
+                                        -- never arm a feature on its own.
                                         item.value = boolValue
-                                        
-                                        -- DISABLED: Automatic activation causes crashes
-                                        -- Values are restored in menu, user must click manually to activate
-                                        -- This prevents crashes while still restoring config state
                                         
                                         -- Restore bind if it exists in saved config
                                         if data.bindKey then
@@ -20543,7 +20588,10 @@ end
                                         elseif type(selectedIndex) ~= "number" then
                                             selectedIndex = 1
                                         end
-                                        if item.options and type(item.options) == "table" and type(selectedIndex) == "number" then
+                                        -- FOV is live state: a restored non-Normal index
+                                        -- arms the camera memory scan without a click.
+                                        if item.options and type(item.options) == "table" and type(selectedIndex) == "number"
+                                            and not (categoryName == "Player" and tabName == "Self" and itemName == "FOV") then
                                             local maxIndex = #item.options
                                             if selectedIndex >= 1 and selectedIndex <= maxIndex then
                                                 -- Just set the selected index, don't call onClick to avoid crashes
@@ -20580,65 +20628,27 @@ end
                             end
                         end
                     end
+                    -- These flags feed always-running loops. Load Config leaves
+                    -- every one false; the feature's own click arms it.
                 elseif key == "Menu.magicbulletEnabled" then
                     if Menu then
-                        local boolValue = false
-                        if type(data) == "boolean" then
-                            boolValue = data
-                        elseif type(data) == "string" then
-                            boolValue = (data == "true" or data == "1")
-                        elseif type(data) == "number" then
-                            boolValue = (data ~= 0)
-                        end
-                        Menu.magicbulletEnabled = boolValue
+                        Menu.magicbulletEnabled = false
                     end
                 elseif key == "Menu.noReloadEnabled" then
                     if Menu then
-                        local boolValue = false
-                        if type(data) == "boolean" then
-                            boolValue = data
-                        elseif type(data) == "string" then
-                            boolValue = (data == "true" or data == "1")
-                        elseif type(data) == "number" then
-                            boolValue = (data ~= 0)
-                        end
-                        Menu.noReloadEnabled = boolValue
+                        Menu.noReloadEnabled = false
                     end
                 elseif key == "Menu.noRecoilEnabled" then
                     if Menu then
-                        local boolValue = false
-                        if type(data) == "boolean" then
-                            boolValue = data
-                        elseif type(data) == "string" then
-                            boolValue = (data == "true" or data == "1")
-                        elseif type(data) == "number" then
-                            boolValue = (data ~= 0)
-                        end
-                        Menu.noRecoilEnabled = boolValue
+                        Menu.noRecoilEnabled = false
                     end
                 elseif key == "Menu.noSpreadEnabled" then
                     if Menu then
-                        local boolValue = false
-                        if type(data) == "boolean" then
-                            boolValue = data
-                        elseif type(data) == "string" then
-                            boolValue = (data == "true" or data == "1")
-                        elseif type(data) == "number" then
-                            boolValue = (data ~= 0)
-                        end
-                        Menu.noSpreadEnabled = boolValue
+                        Menu.noSpreadEnabled = false
                     end
                 elseif key == "Menu.FOVWarp" then
                     if Menu then
-                        local boolValue = false
-                        if type(data) == "boolean" then
-                            boolValue = data
-                        elseif type(data) == "string" then
-                            boolValue = (data == "true" or data == "1")
-                        elseif type(data) == "number" then
-                            boolValue = (data ~= 0)
-                        end
-                        Menu.FOVWarp = boolValue
+                        Menu.FOVWarp = false
                     end
                 elseif key == "Menu.ShowKeybinds" then
                     if Menu then
@@ -20661,11 +20671,9 @@ end
             end
         end
         
-        -- DISABLED: Automatic activation causes crashes
-        -- All values are restored in the menu correctly
-        -- User must manually click on each option in the menu to activate it
-        -- This prevents crashes while still restoring the full config state
-        print("[Config Load] Config values restored. Please click on options in menu to activate them.")
+        -- Load Config restores safe values only. Live toggles, flags and the
+        -- FOV selector start off; the user arms each feature with a click.
+        print("[Config Load] Safe values restored. Live features start off; click to activate.")
     end
     
     Actions.createConfigItem = FindItem("Settings", "Config", "Create Config")
@@ -41258,12 +41266,12 @@ D.destroyProps = {
     { label = "Mega Ramp", model = "stt_prop_ramp_adj_flip_m" },
     { label = "Super Flat Track", model = "stt_prop_track_straight_lm" },
 }
-D.lists={plane=D.planes,tank=D.tanks,boat=D.boats,prop=D.props,destroy=D.destroyProps}
+D.lists = { plane = D.planes, tank = D.tanks, boat = D.boats, prop = D.props, destroy = D.destroyProps }
 -- Reference option tables for the pad rows (Shoot, Shoot Vehicle, Heli
 -- Attacker): exact reference labels and hashes, speed ladder default index 2.
-D.shootWeapons={{"Pistol","WEAPON_PISTOL"},{"Rpg","WEAPON_VEHICLE_ROCKET"},{"Tazer","WEAPON_STUNGUN_MP"},{"Raypistol","WEAPON_RAYPISTOL"}}
-D.shootSpeeds={{"Slow",50.0},{"Medium",120.0},{"Fast",200.0},{"Super Fast",350.0}}
-D.helis={"volatus","supervolito2","swift","seasparrow2","maverick","hunter","havok"}
+D.shootWeapons = { { "Pistol", "WEAPON_PISTOL" }, { "Rpg", "WEAPON_VEHICLE_ROCKET" }, { "Tazer", "WEAPON_STUNGUN_MP" }, { "Raypistol", "WEAPON_RAYPISTOL" } }
+D.shootSpeeds = { { "Slow", 50.0 }, { "Medium", 120.0 }, { "Fast", 200.0 }, { "Super Fast", 350.0 } }
+D.helis = { "volatus", "supervolito2", "swift", "seasparrow2", "maverick", "hunter", "havok" }
 
 FA.active = false
 FA.pending = false
@@ -41288,6 +41296,8 @@ FA.range = C.LISTEN_MAX
 FA.action = 1
 FA.targetMode = "manual"
 FA.choices = {}
+FA.carPos = nil
+FA.carAt = 0
 FA.models = { plane = 1, tank = 1, boat = 1, prop = 1, destroy = 1 }
 FA.hoverPed = 0
 FA.hoverVeh = 0
@@ -42804,33 +42814,33 @@ end
 -- printed inline as " - [value]": Shoot picks the weapon, Shoot Vehicle the
 -- launch speed, Heli Attacker the airframe. Right and RMB step forward, Left
 -- steps back; the selection is per row and survives carousel moves.
-local ty,Ts=type,H.toast
+local ty, Ts = type, H.toast
 
-H.pl=function(a)
-    if ty(a)~="table" then return nil end
-    local list,index
-    if a.pad=="weapon" then list,index=D.shootWeapons,FA.wp
-    elseif a.pad=="speed" then list,index=D.shootSpeeds,FA.sp
-    elseif a.pad=="heli" then list,index=D.helis,FA.hi
+H.pl = function(a)
+    if ty(a) ~= "table" then return nil end
+    local list, index
+    if a.pad == "weapon" then list, index = D.shootWeapons, FA.wp
+    elseif a.pad == "speed" then list, index = D.shootSpeeds, FA.sp
+    elseif a.pad == "heli" then list, index = D.helis, FA.hi
     else return nil end
-    local e=list[index] or list[1]
-    return ty(e)=="table" and e[1] or e
+    local e = list[index] or list[1]
+    return ty(e) == "table" and e[1] or e
 end
 
-H.ip=function() return H.pl(H.selectedAction())~=nil end
+H.ip = function() return H.pl(H.selectedAction()) ~= nil end
 
-H.cp=function(d)
-    local a=H.selectedAction()
-    if ty(a)~="table" then return end
-    if a.pad=="weapon" then
-        FA.wp=((FA.wp-1+d)%#D.shootWeapons)+1
-        Ts("Shoot weapon: "..H.pl(a))
-    elseif a.pad=="speed" then
-        FA.sp=((FA.sp-1+d)%#D.shootSpeeds)+1
-        Ts("Shoot Vehicle speed: "..H.pl(a))
-    elseif a.pad=="heli" then
-        FA.hi=((FA.hi-1+d)%#D.helis)+1
-        Ts("Heli: "..H.pl(a))
+H.cp = function(d)
+    local a = H.selectedAction()
+    if ty(a) ~= "table" then return end
+    if a.pad == "weapon" then
+        FA.wp = ((FA.wp - 1 + d) % #D.shootWeapons) + 1
+        Ts("Shoot weapon: " .. H.pl(a))
+    elseif a.pad == "speed" then
+        FA.sp = ((FA.sp - 1 + d) % #D.shootSpeeds) + 1
+        Ts("Shoot Vehicle speed: " .. H.pl(a))
+    elseif a.pad == "heli" then
+        FA.hi = ((FA.hi - 1 + d) % #D.helis) + 1
+        Ts("Heli: " .. H.pl(a))
     end
 end
 
@@ -43561,34 +43571,39 @@ end
 
 -- Compact aliases for the Lumia rows below: one local per native or helper
 -- called more than once, so the artifact keeps its size headroom.
-local pc,ty,Ex,Co,Cs,Rr,Vl,Af,Fz,Me,Rc,On,Hk,Cv,Cp,Tm,Hd=pcall,type,DoesEntityExist,GetEntityCoords,SetEntityCoords,SetEntityRotation,SetEntityVelocity,ApplyForceToEntity,FreezeEntityPosition,SetEntityAsMissionEntity,NetworkRequestControlOfEntity,SetVehicleEngineOn,GetHashKey,CreateVehicle,CreatePed,GetGameTimer,GetEntityHeading
-local Pp,Sn,De,Se,Nm,Gi,Tw,Si,Vf,Bh,Vu,Ia,Iv=PlayerPedId,SetModelAsNoLongerNeeded,DeleteEntity,SetEntityVisible,SetNetworkIdCanMigrate,NetworkGetNetworkIdFromEntity,TaskWarpPedIntoVehicle,SetPedIntoVehicle,SetVehicleForwardSpeed,SetVehicleHandbrake,SetVehicleUndriveable,IsPedAPlayer,IsPedInVehicle
-local Ts,Wt,Al,Hc,Rd,Bd,Ed,Ra,Jb=H.toast,H.wait,H.alive,H.hasControl,O.rotToDir,H.beginDance,H.endDance,H.rayAim,H.job
+local pc, ty, Ex, Co, Cs, Rr, Vl, Af, Fz, Me, Rc, On, Hk, Cv, Cp, Tm, Hd = pcall, type, DoesEntityExist, GetEntityCoords, SetEntityCoords, SetEntityRotation, SetEntityVelocity, ApplyForceToEntity, FreezeEntityPosition, SetEntityAsMissionEntity, NetworkRequestControlOfEntity, SetVehicleEngineOn, GetHashKey, CreateVehicle, CreatePed, GetGameTimer, GetEntityHeading
+local Pp, Sn, De, Se, Nm, Gi, Tw, Si, Vf, Bh, Vu, Ia, Iv = PlayerPedId, SetModelAsNoLongerNeeded, DeleteEntity, SetEntityVisible, SetNetworkIdCanMigrate, NetworkGetNetworkIdFromEntity, TaskWarpPedIntoVehicle, SetPedIntoVehicle, SetVehicleForwardSpeed, SetVehicleHandbrake, SetVehicleUndriveable, IsPedAPlayer, IsPedInVehicle
+local Ts, Wt, Al, Hc, Rd, Bd, Ed, Ra, Jb = H.toast, H.wait, H.alive, H.hasControl, O.rotToDir, H.beginDance, H.endDance, H.rayAim, H.job
 
 -- Reference breakVehicleWheels: one owned pass over all eight wheel slots,
 -- exact burst calls: the wheel breaks off, the tyre bursts, health to 0.
-H.bw=function(veh)
-    if not veh or veh==0 or not Ex(veh) then return false end
-    for wheel=0,7 do
-        pc(BreakOffVehicleWheel,veh,wheel,true,false,false,true)
-        pc(SetVehicleTyreBurst,veh,wheel,true,1000.0)
-        pc(SetVehicleWheelHealth,veh,wheel,0.0)
+H.bw = function(veh)
+    if not veh or veh == 0 or not Ex(veh) then return false end
+    for wheel = 0, 7 do
+        pc(BreakOffVehicleWheel, veh, wheel, true, false, false, true)
+        pc(SetVehicleTyreBurst, veh, wheel, true, 1000.0)
+        pc(SetVehicleWheelHealth, veh, wheel, 0.0)
     end
     return true
 end
 
--- Reference stay-in-vehicle kick, then the body goes home: the seat swap
--- removes the pilot, the car stays where it is, one 120 ms replication
--- pass, and Ed puts the body back on its activation spot. The body baseline
--- is never parked on the stolen car.
-H.sv=function(veh,gen)
-    if not Bd(veh,gen) then
+-- Reference stay-in-vehicle kick: the seat swap removes the pilot and leaves
+-- the operator behind the wheel where the car already is. The body baseline
+-- moves onto the car, so the freecam hold treats it as the body own vehicle.
+H.sv = function(veh, gen)
+    if not Bd(veh, gen) then
         if Al(gen) then Ts("Carjack failed") end
         return false
     end
-    pc(On,veh,true,true,true)
-    Wt(120)
-    Ed()
+    local snap = FA.dance
+    if not snap then Ed() Ts("Carjack failed") return false end
+    pc(On, veh, true, true, true)
+    local okC, c = pc(Co, veh)
+    if not okC or not c or ty(c.x) ~= "number" then c = snap end
+    local okH, heading = pc(Hd, veh)
+    if not okH or ty(heading) ~= "number" then heading = snap.heading or 0.0 end
+    FA.bodyX, FA.bodyY, FA.bodyZ = c.x, c.y, c.z
+    FA.bodyHeading, FA.bodyVeh, FA.bodySeat, FA.seatVeh, FA.dance = heading, veh, -1, 0, nil
     Ts("Vehicle stolen")
     return true
 end
@@ -43764,59 +43779,59 @@ H.createProp = function(model, x, y, z)
     end)
 end
 
-local Lm,Sw=H.loadModel,H.shootWeapon
+local Lm, Sw = H.loadModel, H.shootWeapon
 
 -- One job behind a named busy flag: a click while the flag is up is refused
 -- with a toast, and the flag clears when the job ends or never started.
-H.bj=function(key,fn)
+H.bj = function(key, fn)
     if FA[key] then Ts("Busy") return end
-    FA[key]=true
+    FA[key] = true
     if not Jb(function(gen)
-        local ok,err=pc(fn,gen)
-        FA[key]=false
-        if not ok then H.emit("job %s: %s",tostring(key),tostring(err)) end
-    end) then FA[key]=false end
+        local ok, err = pc(fn, gen)
+        FA[key] = false
+        if not ok then H.emit("job %s: %s", tostring(key), tostring(err)) end
+    end) then FA[key] = false end
 end
 
-H.dv=function(veh)
-    local ok,p=pc(GetPedInVehicleSeat,veh,-1)
-    return (ok and ty(p)=="number") and p or 0
+H.dv = function(veh)
+    local ok, p = pc(GetPedInVehicleSeat, veh, -1)
+    return (ok and ty(p) == "number") and p or 0
 end
 
-H.pv=function(ped)
-    local ok,v=pc(GetVehiclePedIsIn,ped,false)
-    return (ok and ty(v)=="number") and v or 0
+H.pv = function(ped)
+    local ok, v = pc(GetVehiclePedIsIn, ped, false)
+    return (ok and ty(v) == "number") and v or 0
 end
 
-H.pd=function(ped)
-    if not ped or ped==0 then return false end
-    local ok,d=pc(IsEntityDead,ped)
-    return ok and (d==true or d==1)
+H.pd = function(ped)
+    if not ped or ped == 0 then return false end
+    local ok, d = pc(IsEntityDead, ped)
+    return ok and (d == true or d == 1)
 end
 
 -- Reference fcAimVehicle: a hit vehicle answers itself, a hit ped the car it
 -- sits in, anything else 0.
-H.av=function(ent)
-    if not ent or ent==0 or not Ex(ent) then return 0 end
-    local ok,isVeh=pc(IsEntityAVehicle,ent)
+H.av = function(ent)
+    if not ent or ent == 0 or not Ex(ent) then return 0 end
+    local ok, isVeh = pc(IsEntityAVehicle, ent)
     if ok and isVeh then return ent end
-    local okP,isPed=pc(IsEntityAPed,ent)
+    local okP, isPed = pc(IsEntityAPed, ent)
     if okP and isPed then
-        local v=H.pv(ent)
-        if v~=0 and Ex(v) then return v end
+        local v = H.pv(ent)
+        if v ~= 0 and Ex(v) then return v end
     end
     return 0
 end
 
-H.fv=function(coords,radius)
-    local best,bestD=0,radius
-    local okPool,pool=pc(GetGamePool,"CVehicle")
-    if not okPool or ty(pool)~="table" then return 0 end
-    for i=1,#pool do
-        local v=pool[i]
-        if ty(v)=="number" and v~=0 and Ex(v) then
-            local d=O.distance(Co(v),coords)
-            if d < bestD then bestD,best=d,v end
+H.fv = function(coords, radius)
+    local best, bestD = 0, radius
+    local okPool, pool = pc(GetGamePool, "CVehicle")
+    if not okPool or ty(pool) ~= "table" then return 0 end
+    for i = 1, #pool do
+        local v = pool[i]
+        if ty(v) == "number" and v ~= 0 and Ex(v) then
+            local d = O.distance(Co(v), coords)
+            if d < bestD then bestD, best = d, v end
         end
     end
     return best
@@ -43825,45 +43840,45 @@ end
 -- Reference fcResolveVehicle: aimed entity first, then the nearest car to the
 -- aim point inside 32 m, then the nearest car to a point 12 m down the view
 -- line inside 36 m.
-H.rv=function()
-    local aim,ent=Ra()
-    local v=H.av(ent)
-    if v~=0 then return v end
-    v=H.fv(aim,32.0)
-    if v~=0 then return v end
-    local dir=Rd({x=FA.pitch,y=0.0,z=FA.yaw})
-    return H.fv({x=FA.x+dir.x*12.0,y=FA.y+dir.y*12.0,z=FA.z+dir.z*12.0},36.0)
+H.rv = function()
+    local aim, ent = Ra()
+    local v = H.av(ent)
+    if v ~= 0 then return v end
+    v = H.fv(aim, 32.0)
+    if v ~= 0 then return v end
+    local dir = Rd({ x = FA.pitch, y = 0.0, z = FA.yaw })
+    return H.fv({ x = FA.x + dir.x * 12.0, y = FA.y + dir.y * 12.0, z = FA.z + dir.z * 12.0 }, 36.0)
 end
 
 -- Reference fcResolvePlayerPed: a hit other player answers himself, otherwise
 -- the nearest other active player inside 8 m of the aim point.
-H.qp=function()
-    local aim,ent=Ra()
-    local me=Pp()
-    if ent and ent~=0 and ent~=me and Ex(ent) then
-        local _,isPed=pc(IsEntityAPed,ent)
-        local _,isPl=pc(Ia,ent)
+H.qp = function()
+    local aim, ent = Ra()
+    local me = Pp()
+    if ent and ent ~= 0 and ent ~= me and Ex(ent) then
+        local _, isPed = pc(IsEntityAPed, ent)
+        local _, isPl = pc(Ia, ent)
         if isPed and isPl then return ent end
     end
-    local best,bestD=0,8.0
-    local players=GetActivePlayers() or {}
-    for i=1,#players do
-        local ped=GetPlayerPed(players[i])
-        if ty(ped)=="number" and ped~=0 and ped~=me and Ex(ped) then
-            local d=O.distance(aim,Co(ped))
-            if d < bestD then bestD,best=d,ped end
+    local best, bestD = 0, 8.0
+    local players = GetActivePlayers() or {}
+    for i = 1, #players do
+        local ped = GetPlayerPed(players[i])
+        if ty(ped) == "number" and ped ~= 0 and ped ~= me and Ex(ped) then
+            local d = O.distance(aim, Co(ped))
+            if d < bestD then bestD, best = d, ped end
         end
     end
-    if best==0 then Ts("Aim at a player") return nil end
+    if best == 0 then Ts("Aim at a player") return nil end
     return best
 end
 
-H.rc=function(entity,frames,gen)
-    if not entity or entity==0 then return false end
-    for _=1,frames or 12 do
+H.rc = function(entity, frames, gen)
+    if not entity or entity == 0 then return false end
+    for _ = 1, frames or 12 do
         if Hc(entity) then return true end
         if not Al(gen) then break end
-        pc(Rc,entity)
+        pc(Rc, entity)
         Wt(0)
     end
     return Hc(entity)
@@ -43871,50 +43886,50 @@ end
 
 -- Target outline: one red entity draw flag on the aimed body. Re-armed every
 -- 900 ms, held on a ped target after a hit, cleared on release or disarm.
-H.oc=function()
-    local ent=FA.oE
-    FA.oE=0
-    if ent and ent~=0 and Ex(ent) then pc(SetEntityDrawOutline,ent,false) end
+H.oc = function()
+    local ent = FA.oE
+    FA.oE = 0
+    if ent and ent ~= 0 and Ex(ent) then pc(SetEntityDrawOutline, ent, false) end
 end
 
-H.oa=function(ent,force)
-    if not ent or ent==0 or not Ex(ent) then return end
-    if FA.oE~=ent then
+H.oa = function(ent, force)
+    if not ent or ent == 0 or not Ex(ent) then return end
+    if FA.oE ~= ent then
         H.oc()
-        FA.oE=ent
+        FA.oE = ent
     elseif not force then return end
-    FA.oA=O.now()
-    pc(SetEntityDrawOutline,ent,true)
-    local c=C.OUTLINE_RGB
-    if not pc(SetEntityDrawOutlineColor,ent,c[1],c[2],c[3],c[4]) then
-        pc(SetEntityDrawOutlineColor,c[1],c[2],c[3],c[4],ent)
+    FA.oA = O.now()
+    pc(SetEntityDrawOutline, ent, true)
+    local c = C.OUTLINE_RGB
+    if not pc(SetEntityDrawOutlineColor, ent, c[1], c[2], c[3], c[4]) then
+        pc(SetEntityDrawOutlineColor, c[1], c[2], c[3], c[4], ent)
     end
 end
 
-H.oh=function(ped)
-    FA.oH,FA.oU=ped or 0,O.now()+C.OUTLINE_HOLD_MS
-    H.oa(ped,true)
+H.oh = function(ped)
+    FA.oH, FA.oU = ped or 0, O.now() + C.OUTLINE_HOLD_MS
+    H.oa(ped, true)
 end
 
-H.uo=function(now)
-    local ent,hold=0,FA.oH
-    if hold~=0 and now < FA.oU and Ex(hold) then
-        ent=hold
+H.uo = function(now)
+    local ent, hold = 0, FA.oH
+    if hold ~= 0 and now < FA.oU and Ex(hold) then
+        ent = hold
     else
-        FA.oH=0
-        local aim=FA.aimEntity
-        if aim and aim~=0 and Ex(aim) then
-            local _,isVeh=pc(IsEntityAVehicle,aim)
-            local _,isPed=pc(IsEntityAPed,aim)
-            if isVeh or isPed then ent=aim end
+        FA.oH = 0
+        local aim = FA.aimEntity
+        if aim and aim ~= 0 and Ex(aim) then
+            local _, isVeh = pc(IsEntityAVehicle, aim)
+            local _, isPed = pc(IsEntityAPed, aim)
+            if isVeh or isPed then ent = aim end
         end
     end
-    if ent==0 then
-        if FA.oE~=0 then H.oc() end
+    if ent == 0 then
+        if FA.oE ~= 0 then H.oc() end
         return
     end
-    local refresh=now-(FA.oA or 0)>=C.OUTLINE_REFRESH_MS
-    if ent~=FA.oE or refresh then H.oa(ent,refresh) end
+    local refresh = now - (FA.oA or 0) >= C.OUTLINE_REFRESH_MS
+    if ent ~= FA.oE or refresh then H.oa(ent, refresh) end
 end
 
 -- Reference putNpcDriverInVehicle. A freemode driver spawns 1.6 m ahead of the
@@ -43922,100 +43937,100 @@ end
 -- re-asserts control and engine state, rolls temp actions 7/8/23 every
 -- 700-1600 ms and pushes forward speed while the car sits under 2 m/s with
 -- control held. Returns true once the ped is seated.
-H.nd=function(veh,speed,gen)
-    if not veh or veh==0 or not Ex(veh) then return false end
-    local hash=Hk("mp_m_freemode_01")
-    if not Lm(hash,4000,gen) then return false end
-    local c,heading=Co(veh),Hd(veh)
-    local rad=math.rad(heading)
-    local sx,sy,sz=c.x+math.cos(rad)*1.6,c.y+math.sin(rad)*1.6,c.z+0.35
-    local me=Pp()
-    for _=1,50 do
+H.nd = function(veh, speed, gen)
+    if not veh or veh == 0 or not Ex(veh) then return false end
+    local hash = Hk("mp_m_freemode_01")
+    if not Lm(hash, 4000, gen) then return false end
+    local c, heading = Co(veh), Hd(veh)
+    local rad = math.rad(heading)
+    local sx, sy, sz = c.x + math.cos(rad) * 1.6, c.y + math.sin(rad) * 1.6, c.z + 0.35
+    local me = Pp()
+    for _ = 1, 50 do
         if not Ex(veh) or Hc(veh) then break end
         if not Al(gen) then return false end
-        pc(Rc,veh)
+        pc(Rc, veh)
         Wt(0)
     end
-    if H.dv(veh)==me then
-        pc(TaskLeaveVehicle,me,veh,16)
-        pc(ClearPedTasksImmediately,me)
-        for _=1,30 do
-            if H.dv(veh)~=me then break end
+    if H.dv(veh) == me then
+        pc(TaskLeaveVehicle, me, veh, 16)
+        pc(ClearPedTasksImmediately, me)
+        for _ = 1, 30 do
+            if H.dv(veh) ~= me then break end
             Wt(0)
         end
     end
-    local old=H.dv(veh)
-    if old~=0 and old~=me and Ex(old) then
-        local _,isPl=pc(Ia,old)
+    local old = H.dv(veh)
+    if old ~= 0 and old ~= me and Ex(old) then
+        local _, isPl = pc(Ia, old)
         if not isPl then
-            pc(Me,old,true,true)
-            pc(DeletePed,old)
+            pc(Me, old, true, true)
+            pc(DeletePed, old)
         end
     end
-    local okSeat,free=pc(IsVehicleSeatFree,veh,-1)
-    if okSeat and free==false then
-        pc(Sn,hash)
+    local okSeat, free = pc(IsVehicleSeatFree, veh, -1)
+    if okSeat and free == false then
+        pc(Sn, hash)
         return false
     end
-    local npc=0
-    for _=1,2 do
-        local ok,ped=pc(Cp,26,"mp_m_freemode_01",sx,sy,sz,heading,false,false)
-        if ok and ty(ped)=="number" and ped~=0 and Ex(ped) then npc=ped break end
+    local npc = 0
+    for _ = 1, 2 do
+        local ok, ped = pc(Cp, 26, "mp_m_freemode_01", sx, sy, sz, heading, false, false)
+        if ok and ty(ped) == "number" and ped ~= 0 and Ex(ped) then npc = ped break end
     end
-    pc(Sn,hash)
-    if npc==0 then return false end
-    pc(Me,npc,true,true)
-    pc(Fz,npc,false)
-    pc(Si,npc,veh,-1)
-    local okIn,inVeh=pc(Iv,npc,veh,false)
+    pc(Sn, hash)
+    if npc == 0 then return false end
+    pc(Me, npc, true, true)
+    pc(Fz, npc, false)
+    pc(Si, npc, veh, -1)
+    local okIn, inVeh = pc(Iv, npc, veh, false)
     if not (okIn and inVeh) then
-        pc(Tw,npc,veh,-1)
+        pc(Tw, npc, veh, -1)
         Wt(0)
-        okIn,inVeh=pc(Iv,npc,veh,false)
+        okIn, inVeh = pc(Iv, npc, veh, false)
         if not (okIn and inVeh) then
-            pc(De,npc)
+            pc(De, npc)
             return false
         end
     end
     return Jb(function(jg)
         Wt(200)
         if not Ex(npc) or not Ex(veh) then return end
-        if H.dv(veh)~=npc then
-            pc(Tw,npc,veh,-1)
+        if H.dv(veh) ~= npc then
+            pc(Tw, npc, veh, -1)
             Wt(200)
         end
-        local temp,nextTemp,untilAt=23,0,Tm()+45000
+        local temp, nextTemp, untilAt = 23, 0, Tm() + 45000
         while Ex(npc) and Ex(veh) and Tm() < untilAt do
             if not Al(jg) then return end
-            if H.dv(veh)~=npc then
-                pc(Tw,npc,veh,-1)
-                pc(Si,npc,veh,-1)
+            if H.dv(veh) ~= npc then
+                pc(Tw, npc, veh, -1)
+                pc(Si, npc, veh, -1)
             end
-            pc(Rc,veh)
-            local okId,nid=pc(Gi,veh)
-            if okId and ty(nid)=="number" and nid~=0 then pc(Nm,nid,false) end
-            pc(Fz,veh,false)
-            pc(Fz,npc,false)
-            pc(Bh,veh,false)
-            pc(On,veh,true,true,false)
-            pc(Vu,veh,false)
-            pc(SetVehicleNeedsToBeHotwired,veh,false)
-            pc(SetPedKeepTask,npc,true)
-            pc(SetDriverAbility,npc,1.0)
-            pc(SetDriverAggressiveness,npc,1.0)
-            pc(SetPedCanBeDraggedOut,npc,false)
-            pc(SetPedCanBeKnockedOffVehicle,npc,false)
-            pc(SetBlockingOfNonTemporaryEvents,npc,true)
-            local now=Tm()
-            if now>=nextTemp then
-                local roll=math.random(1,5)
-                temp=roll==1 and 7 or (roll==2 and 8 or 23)
-                nextTemp=now+math.random(700,1600)
+            pc(Rc, veh)
+            local okId, nid = pc(Gi, veh)
+            if okId and ty(nid) == "number" and nid ~= 0 then pc(Nm, nid, false) end
+            pc(Fz, veh, false)
+            pc(Fz, npc, false)
+            pc(Bh, veh, false)
+            pc(On, veh, true, true, false)
+            pc(Vu, veh, false)
+            pc(SetVehicleNeedsToBeHotwired, veh, false)
+            pc(SetPedKeepTask, npc, true)
+            pc(SetDriverAbility, npc, 1.0)
+            pc(SetDriverAggressiveness, npc, 1.0)
+            pc(SetPedCanBeDraggedOut, npc, false)
+            pc(SetPedCanBeKnockedOffVehicle, npc, false)
+            pc(SetBlockingOfNonTemporaryEvents, npc, true)
+            local now = Tm()
+            if now >= nextTemp then
+                local roll = math.random(1, 5)
+                temp = roll == 1 and 7 or (roll == 2 and 8 or 23)
+                nextTemp = now + math.random(700, 1600)
             end
-            pc(TaskVehicleTempAction,npc,veh,temp,1)
-            local okSp,spd=pc(GetEntitySpeed,veh)
+            pc(TaskVehicleTempAction, npc, veh, temp, 1)
+            local okSp, spd = pc(GetEntitySpeed, veh)
             if okSp and spd < 2.0 and Hc(veh) then
-                pc(Vf,veh,speed or 40.0)
+                pc(Vf, veh, speed or 40.0)
             end
             Wt(0)
         end
@@ -44030,89 +44045,89 @@ end
 -- and fired straight up with a 140000 N impulse at 90 m/s plus a 35 N shove
 -- on the ped. Token and cleanup cancel and remove a spawned adder when the
 -- freecam closes mid-launch.
-H.lp=function(ped)
+H.lp = function(ped)
     if FA.lB then Ts("Launch busy") return end
-    if not ped or ped==0 or not Ex(ped) then Ts("Launch unavailable") return end
-    FA.lB,FA.lP=true,ped
-    FA.lT=(FA.lT or 0)+1
-    local token,veh,created=FA.lT,0,false
+    if not ped or ped == 0 or not Ex(ped) then Ts("Launch unavailable") return end
+    FA.lB, FA.lP = true, ped
+    FA.lT = (FA.lT or 0) + 1
+    local token, veh, created = FA.lT, 0, false
     local function finish()
-        if created and veh~=0 and Ex(veh) then
-            pc(Me,veh,true,true)
-            pc(De,veh)
+        if created and veh ~= 0 and Ex(veh) then
+            pc(Me, veh, true, true)
+            pc(De, veh)
         end
-        veh,created=0,false
-        if FA.lT==token then
-            FA.lC,FA.lB,FA.lP=nil,false,0
+        veh, created = 0, false
+        if FA.lT == token then
+            FA.lC, FA.lB, FA.lP = nil, false, 0
         end
     end
     local function stop(msg)
         finish()
         if msg then Ts(msg) end
     end
-    local function alive(gen) return FA.lT==token and Al(gen) and Ex(ped) end
-    local function push(ent,f,v)
-        pc(Af,ent,1,0.0,0.0,f,0.0,0.0,0.0,0,false,true,true,false,true)
-        pc(Vl,ent,0.0,0.0,v)
+    local function alive(gen) return FA.lT == token and Al(gen) and Ex(ped) end
+    local function push(ent, f, v)
+        pc(Af, ent, 1, 0.0, 0.0, f, 0.0, 0.0, 0.0, 0, false, true, true, false, true)
+        pc(Vl, ent, 0.0, 0.0, v)
     end
     local function snap(z)
-        local p=Co(ped)
-        pc(Cs,veh,p.x,p.y,p.z-z,false,false,false,false)
-        pc(Rr,veh,180.0,0.0,Hd(ped),2,true)
+        local p = Co(ped)
+        pc(Cs, veh, p.x, p.y, p.z - z, false, false, false, false)
+        pc(Rr, veh, 180.0, 0.0, Hd(ped), 2, true)
     end
-    FA.lC=finish
+    FA.lC = finish
     if not Jb(function(gen)
-        local pv=H.pv(ped)
-        if pv~=0 and Ex(pv) then
-            H.rc(pv,10,gen)
-            pc(On,pv,true,true,false)
-            for _=1,10 do
+        local pv = H.pv(ped)
+        if pv ~= 0 and Ex(pv) then
+            H.rc(pv, 10, gen)
+            pc(On, pv, true, true, false)
+            for _ = 1, 10 do
                 if not Ex(pv) then break end
-                push(pv,95.0,52.0)
+                push(pv, 95.0, 52.0)
                 Wt(0)
             end
             Ts("Launch sent")
             finish()
             return
         end
-        pc(Rc,ped)
-        pc(SetPedCanRagdoll,ped,true)
-        pc(SetPedToRagdoll,ped,4000,4000,0,false,false,false)
+        pc(Rc, ped)
+        pc(SetPedCanRagdoll, ped, true)
+        pc(SetPedToRagdoll, ped, 4000, 4000, 0, false, false, false)
         Wt(20)
-        if Ex(ped) then push(ped,70.0,46.0) end
+        if Ex(ped) then push(ped, 70.0, 46.0) end
         Wt(80)
         if not alive(gen) or H.pd(ped) then stop() return end
-        local c=Co(ped)
-        veh=H.fv(c,35.0)
-        if veh==0 then
-            local hash=Hk("adder")
-            if not Lm(hash,5000,gen) then stop("Launch unavailable") return end
-            local ok,spawned=pc(Cv,hash,c.x,c.y,c.z-2.5,Hd(ped),true,true)
-            pc(Sn,hash)
-            veh=(ok and ty(spawned)=="number") and spawned or 0
-            created=true
-            if veh==0 then stop("Launch unavailable") return end
+        local c = Co(ped)
+        veh = H.fv(c, 35.0)
+        if veh == 0 then
+            local hash = Hk("adder")
+            if not Lm(hash, 5000, gen) then stop("Launch unavailable") return end
+            local ok, spawned = pc(Cv, hash, c.x, c.y, c.z - 2.5, Hd(ped), true, true)
+            pc(Sn, hash)
+            veh = (ok and ty(spawned) == "number") and spawned or 0
+            created = true
+            if veh == 0 then stop("Launch unavailable") return end
         end
         if not alive(gen) then stop() return end
-        pc(Rc,veh)
-        pc(Me,veh,true,true)
-        pc(Se,veh,true,false)
-        pc(SetEntityCollision,veh,true,true)
-        pc(ActivatePhysics,veh)
-        pc(Fz,veh,true)
+        pc(Rc, veh)
+        pc(Me, veh, true, true)
+        pc(Se, veh, true, false)
+        pc(SetEntityCollision, veh, true, true)
+        pc(ActivatePhysics, veh)
+        pc(Fz, veh, true)
         snap(1.4)
-        local untilAt=Tm()+2800
+        local untilAt = Tm() + 2800
         while Tm() < untilAt do
             if not alive(gen) or not Ex(veh) then stop() return end
             snap(1.2)
             Wt(0)
         end
-        pc(Fz,veh,false)
+        pc(Fz, veh, false)
         if not alive(gen) or not Ex(veh) then stop() return end
         snap(0.9)
-        pc(Rc,veh)
-        push(veh,140000.0,90.0)
-        pc(Af,ped,1,0.0,0.0,35.0,0.0,0.0,0.0,0,false,true,true,false,true)
+        pc(Rc, veh)
+        push(veh, 140000.0, 90.0)
+        pc(Af, ped, 1, 0.0, 0.0, 35.0, 0.0, 0.0, 0.0, 0, false, true, true, false, true)
         Ts("Launch sent")
         Wt(4500)
         finish()
@@ -44534,7 +44549,7 @@ end
 -- Attacker print their cycled option inline. Fight Party holds the final
 -- position by operator order; Destroy Map stays above it as the riskiest
 -- spawn action, not as the final row. Row shape: { id, label, fields }.
-D.actions={
+D.actions = {
     {"teleport","Teleport"},
     {"tp_to","TP to",choices={"Ocean","Maze Bank","Sandy Shores"}},
     {"shoot","Shoot",pad="weapon"},
@@ -44569,10 +44584,10 @@ D.actions={
     {"destroy_map","Destroy Map (VERY RISKY)",model="destroy"},
     {"fight_party","Fight Party (30m)"},
 }
-for i=1,#D.actions do
-    local row=D.actions[i]
-    row.id,row.label=row[1],row[2]
-    row[1],row[2]=nil,nil
+for i = 1, #D.actions do
+    local row = D.actions[i]
+    row.id, row.label = row[1], row[2]
+    row[1], row[2] = nil, nil
 end
 
 H.origin = function()
@@ -44658,8 +44673,8 @@ end
 -- Launch Player: reference freecamLaunchPlayer + launchPlayer1 through H.lp.
 -- A seated target gets the car itself shoved skyward; a target on foot
 -- ragdolls and takes the street adder fired off under the body.
-D.run.launch_player=function()
-    local ped=H.qp()
+D.run.launch_player = function()
+    local ped = H.qp()
     if not ped then return end
     H.oh(ped)
     H.lp(ped)
@@ -44770,96 +44785,96 @@ end
 
 -- Shoot: reference fires the selected weapon from 1 m ahead of the camera
 -- down the view line: 250 damage, audible, visible.
-D.run.shoot=function()
-    local e=D.shootWeapons[FA.wp] or D.shootWeapons[1]
-    local aim=Ra()
-    local dir=Rd({x=FA.pitch,y=0.0,z=FA.yaw})
-    Sw(e[2],FA.x+dir.x,FA.y+dir.y,FA.z+dir.z,aim.x,aim.y,aim.z,250,false,true)
+D.run.shoot = function()
+    local e = D.shootWeapons[FA.wp] or D.shootWeapons[1]
+    local aim = Ra()
+    local dir = Rd({ x = FA.pitch, y = 0.0, z = FA.yaw })
+    Sw(e[2], FA.x + dir.x, FA.y + dir.y, FA.z + dir.z, aim.x, aim.y, aim.z, 250, false, true)
 end
 
 -- Shoot Vehicle: reference spawns an adder 3.5 m behind the operator, moves it
 -- 2 m down the view line, aligns it to the camera and sets its velocity at the
 -- cycled speed. The GetEntitySpeed guard stands down for 2 s.
-D.run.shoot_vehicle=function()
-    local speed=(D.shootSpeeds[FA.sp] or D.shootSpeeds[2])[2]
-    local dir=Rd({x=FA.pitch,y=0.0,z=FA.yaw})
-    local pitch,yaw=FA.pitch,FA.yaw
-    local tvx,tvy,tvz=FA.x+dir.x*2.0,FA.y+dir.y*2.0,FA.z+dir.z*2.0
-    H.bj("svb",function(gen)
-        if ty(Menu)=="table" then Menu.__vgdFreecamSpeedUntil=Tm()+2000 end
-        local hash=Hk("adder")
-        if not Lm(hash,4000,gen) then Ts("Model load failed") return end
-        local ped=Pp()
-        local me=Co(ped)
-        local heading=Hd(ped)
-        local rad=math.rad(heading)
-        local sx,sy=me.x-math.sin(rad)*3.5,me.y+math.cos(rad)*3.5
-        local ok,veh=pc(Cv,hash,sx,sy,me.z,heading,true,false)
-        pc(Sn,hash)
-        if not ok or ty(veh)~="number" or veh==0 then Ts("Spawn failed") return end
-        pc(Rc,veh)
+D.run.shoot_vehicle = function()
+    local speed = (D.shootSpeeds[FA.sp] or D.shootSpeeds[2])[2]
+    local dir = Rd({ x = FA.pitch, y = 0.0, z = FA.yaw })
+    local pitch, yaw = FA.pitch, FA.yaw
+    local tvx, tvy, tvz = FA.x + dir.x * 2.0, FA.y + dir.y * 2.0, FA.z + dir.z * 2.0
+    H.bj("svb", function(gen)
+        if ty(Menu) == "table" then Menu.__vgdFreecamSpeedUntil = Tm() + 2000 end
+        local hash = Hk("adder")
+        if not Lm(hash, 4000, gen) then Ts("Model load failed") return end
+        local ped = Pp()
+        local me = Co(ped)
+        local heading = Hd(ped)
+        local rad = math.rad(heading)
+        local sx, sy = me.x - math.sin(rad) * 3.5, me.y + math.cos(rad) * 3.5
+        local ok, veh = pc(Cv, hash, sx, sy, me.z, heading, true, false)
+        pc(Sn, hash)
+        if not ok or ty(veh) ~= "number" or veh == 0 then Ts("Spawn failed") return end
+        pc(Rc, veh)
         Wt(350)
         if not Al(gen) or not Ex(veh) then
-            if Ex(veh) then pc(Me,veh,true,true) pc(De,veh) end
+            if Ex(veh) then pc(Me, veh, true, true) pc(De, veh) end
             return
         end
-        pc(SetEntityCoordsNoOffset,veh,tvx,tvy,tvz,false,false,false)
-        pc(Rr,veh,pitch,0.0,yaw,2,true)
-        pc(Vl,veh,dir.x*speed,dir.y*speed,dir.z*speed)
+        pc(SetEntityCoordsNoOffset, veh, tvx, tvy, tvz, false, false, false)
+        pc(Rr, veh, pitch, 0.0, yaw, 2, true)
+        pc(Vl, veh, dir.x * speed, dir.y * speed, dir.z * speed)
     end)
 end
 
 -- Boost Vehicle: reference takes the seat on the aimed car, hands it to an
 -- invisible robber ped and pushes it to 90 m/s forward, then deletes the ped.
-D.run.boost_vehicle=function()
-    local veh=H.av(FA.aimEntity)
-    if veh==0 then Ts("Aim at a vehicle") return end
+D.run.boost_vehicle = function()
+    local veh = H.av(FA.aimEntity)
+    if veh == 0 then Ts("Aim at a vehicle") return end
     if H.pd(Pp()) then return end
-    H.bj("bb",function(gen)
+    H.bj("bb", function(gen)
         if not Al(gen) then return end
-        if not Bd(veh,gen) then
+        if not Bd(veh, gen) then
             if Al(gen) then Ts("Boost failed") end
             return
         end
         Wt(120)
         Ed()
         if not Al(gen) then return end
-        if not Ex(veh) or H.dv(veh)~=0 then Ts("Boost failed") return end
-        local hash=Hk("S_M_Y_Robber_01")
-        if not Lm(hash,3000,gen) then Ts("Model load failed") return end
-        local c=Co(Pp())
-        local ok,npc=pc(Cp,5,hash,c.x,c.y,c.z,0.0,false,false)
-        pc(Sn,hash)
-        if not ok or ty(npc)~="number" or npc==0 or not Ex(npc) then Ts("Spawn failed") return end
-        pc(Se,npc,false,false)
+        if not Ex(veh) or H.dv(veh) ~= 0 then Ts("Boost failed") return end
+        local hash = Hk("S_M_Y_Robber_01")
+        if not Lm(hash, 3000, gen) then Ts("Model load failed") return end
+        local c = Co(Pp())
+        local ok, npc = pc(Cp, 5, hash, c.x, c.y, c.z, 0.0, false, false)
+        pc(Sn, hash)
+        if not ok or ty(npc) ~= "number" or npc == 0 or not Ex(npc) then Ts("Spawn failed") return end
+        pc(Se, npc, false, false)
         Wt(200)
-        pc(Si,npc,veh,-1)
+        pc(Si, npc, veh, -1)
         Wt(200)
-        pc(Me,npc,true,true)
-        pc(Vf,veh,90.0)
+        pc(Me, npc, true, true)
+        pc(Vf, veh, 90.0)
         Wt(500)
-        pc(De,npc)
+        pc(De, npc)
     end)
 end
 
 -- Break Wheels: reference breaks all eight wheel slots directly when the car is
 -- owned, otherwise through the same brief seat window every vehicle row uses.
-D.run.break_wheels=function()
-    H.bj("bwb",function(gen)
+D.run.break_wheels = function()
+    H.bj("bwb", function(gen)
         if not Al(gen) then return end
-        local veh=H.rv()
-        if veh==0 or not Ex(veh) then Ts("Aim at a vehicle") return end
+        local veh = H.rv()
+        if veh == 0 or not Ex(veh) then Ts("Aim at a vehicle") return end
         if Hc(veh) then
             H.bw(veh)
             Ts("Wheels broken")
             return
         end
-        if not Bd(veh,gen) then
+        if not Bd(veh, gen) then
             if Al(gen) then Ts("Carjack failed") end
             return
         end
-        pc(SetVehicleWheelsCanBreak,veh,true)
-        pc(SetVehicleWheelsCanBreakOffWhenBlowUp,veh,true)
+        pc(SetVehicleWheelsCanBreak, veh, true)
+        pc(SetVehicleWheelsCanBreakOffWhenBlowUp, veh, true)
         H.bw(veh)
         Wt(120)
         Ed()
@@ -44879,123 +44894,122 @@ D.run.c4 = function()
     H.dropAtAim("WEAPON_STICKYBOMB", 100)
 end
 
--- Steal Vehicle: the seat swap removes the pilot, the car stays where it
--- is, then the body returns to its activation spot like every one-shot row.
-D.run.steal_vehicle=function()
-    local veh=H.rv()
-    if veh==0 then Ts("Aim at a vehicle") return end
-    H.bj("vab",function(gen)
+-- Steal Vehicle: reference stay-in-vehicle kick. The seat swap removes the
+-- pilot and the body keeps the wheel where the car already is.
+D.run.steal_vehicle = function()
+    local veh = H.rv()
+    if veh == 0 then Ts("Aim at a vehicle") return end
+    H.bj("vab", function(gen)
         if not Al(gen) then return end
-        H.sv(veh,gen)
+        H.sv(veh, gen)
     end)
 end
 
 -- Kick From Vehicle: reference runFreecamVehicleKickAction on the resolved car.
-D.run.kick_vehicle=function()
-    local veh=H.rv()
-    if veh==0 then Ts("Aim at a vehicle") return end
-    local driver=H.dv(veh)
-    if driver==0 or not Ex(driver) then Ts("No driver in vehicle") return end
-    H.bj("vab",function(gen)
+D.run.kick_vehicle = function()
+    local veh = H.rv()
+    if veh == 0 then Ts("Aim at a vehicle") return end
+    local driver = H.dv(veh)
+    if driver == 0 or not Ex(driver) then Ts("No driver in vehicle") return end
+    H.bj("vab", function(gen)
         if not Al(gen) or not Ex(veh) then return end
-        if not Bd(veh,gen) then
+        if not Bd(veh, gen) then
             if Al(gen) then Ts("Carjack failed") end
             return
         end
         Wt(120)
         Ed()
-        Ts("Driver kicked")
     end)
 end
 
 -- Punch Player: reference sendDamage, one network damage event with the
 -- snowball hash at 35.0 damage and the reference flags. The ped shot is the
 -- fallback when the Susano network write is absent.
-D.run.punch_player=function()
-    local ped=H.qp()
+D.run.punch_player = function()
+    local ped = H.qp()
     if not ped then return end
     H.oh(ped)
-    local hash=Hk("WEAPON_SNOWBALL")
-    local c=Co(ped)
-    local okB,bc=pc(GetPedBoneCoords,ped,31086,0.0,0.0,0.0)
-    if okB and bc and ty(bc.x)=="number" then c=bc end
-    local api=H.susano()
-    local sent=false
-    if api and ty(api.SendNetworkDamage)=="function" then
-        sent=pc(api.SendNetworkDamage,Pp(),ped,c.x,c.y,c.z,35.0,hash,514,747845569,32846,1359188717,20)
+    local hash = Hk("WEAPON_SNOWBALL")
+    local c = Co(ped)
+    local okB, bc = pc(GetPedBoneCoords, ped, 31086, 0.0, 0.0, 0.0)
+    if okB and bc and ty(bc.x) == "number" then c = bc end
+    local api = H.susano()
+    local sent = false
+    if api and ty(api.SendNetworkDamage) == "function" then
+        sent = pc(api.SendNetworkDamage, Pp(), ped, c.x, c.y, c.z, 35.0, hash, 514, 747845569, 32846, 1359188717, 20)
     end
     if not sent then
         H.ragdoll(ped)
-        Sw("WEAPON_SNOWBALL",FA.x,FA.y,FA.z,c.x,c.y,c.z,35,false,true)
+        Sw("WEAPON_SNOWBALL", FA.x, FA.y, FA.z, c.x, c.y, c.z, 35, false, true)
     end
     Ts("Player punched")
 end
 
 -- Copy Outfit: clone the target player's freemode appearance onto the body.
-D.run.copy_outfit=function()
-    local ped=H.qp()
+D.run.copy_outfit = function()
+    local ped = H.qp()
     if not ped then return end
     H.oh(ped)
-    if pc(ClonePedToTarget,ped,Pp()) then Ts("Outfit copied") else Ts("Copy failed") end
+    if pc(ClonePedToTarget, ped, Pp()) then Ts("Outfit copied") else Ts("Copy failed") end
 end
 
 -- Npc Hijack: reference handler. A driver is kicked and the car is taken with
 -- a brief seat window; the network handoff runs inside the seat. Then a local
 -- driver leaves, any NPC driver is deleted and a freemode driver is seated and
 -- keeps the wheel (H.nd, 4 attempts).
-D.run.npc_hijack=function()
-    local veh=H.av(FA.aimEntity)
-    if veh==0 then veh=H.rv() end
-    if veh==0 then Ts("Aim at a vehicle") return end
-    H.bj("hjb",function(gen)
+D.run.npc_hijack = function()
+    local veh = H.av(FA.aimEntity)
+    if veh == 0 then veh = H.rv() end
+    if veh == 0 then Ts("Aim at a vehicle") return end
+    H.bj("hjb", function(gen)
         local function done(ok)
             if ok then Ts("NPC Hijack") else Ts("NPC Hijack failed") end
         end
         if not Al(gen) or not Ex(veh) then done(false) return end
-        local me=Pp()
+        local me = Pp()
         local function grab()
-            local okId,nid=pc(Gi,veh)
-            if okId and ty(nid)=="number" and nid~=0 then pc(Nm,nid,false) end
-            pc(Rc,veh)
-            pc(Fz,veh,false)
-            pc(Bh,veh,false)
-            pc(On,veh,true,true,false)
-            H.rc(veh,12,gen)
+            local okId, nid = pc(Gi, veh)
+            if okId and ty(nid) == "number" and nid ~= 0 then pc(Nm, nid, false) end
+            pc(Rc, veh)
+            pc(Fz, veh, false)
+            pc(Bh, veh, false)
+            pc(On, veh, true, true, false)
+            H.rc(veh, 12, gen)
         end
-        local driver=H.dv(veh)
-        if driver~=0 and driver~=me and Ex(driver) then
-            if not Bd(veh,gen) then done(false) return end
+        local driver = H.dv(veh)
+        if driver ~= 0 and driver ~= me and Ex(driver) then
+            if not Bd(veh, gen) then done(false) return end
             grab()
             Ed()
         else
             grab()
         end
         if not Al(gen) or not Ex(veh) then done(false) return end
-        local ped=Pp()
-        local occ=H.dv(veh)
-        if occ==ped then
-            pc(TaskLeaveVehicle,ped,veh,16)
-            pc(ClearPedTasksImmediately,ped)
-            for _=1,40 do
-                if H.dv(veh)~=ped or not Al(gen) then break end
+        local ped = Pp()
+        local occ = H.dv(veh)
+        if occ == ped then
+            pc(TaskLeaveVehicle, ped, veh, 16)
+            pc(ClearPedTasksImmediately, ped)
+            for _ = 1, 40 do
+                if H.dv(veh) ~= ped or not Al(gen) then break end
                 Wt(0)
             end
         end
-        occ=H.dv(veh)
-        if occ~=0 and occ~=ped and Ex(occ) then
-            local _,isPl=pc(Ia,occ)
+        occ = H.dv(veh)
+        if occ ~= 0 and occ ~= ped and Ex(occ) then
+            local _, isPl = pc(Ia, occ)
             if not isPl then
-                pc(Me,occ,true,true)
-                pc(DeletePed,occ)
+                pc(Me, occ, true, true)
+                pc(DeletePed, occ)
                 Wt(0)
             end
         end
-        pc(SetVehicleDoorsLocked,veh,1)
-        pc(On,veh,true,true,false)
-        pc(Vu,veh,false)
-        local ok=false
-        for _=1,4 do
-            if H.nd(veh,40.0,gen) then ok=true break end
+        pc(SetVehicleDoorsLocked, veh, 1)
+        pc(On, veh, true, true, false)
+        pc(Vu, veh, false)
+        local ok = false
+        for _ = 1, 4 do
+            if H.nd(veh, 40.0, gen) then ok = true break end
             Wt(120)
         end
         done(ok)
@@ -45005,23 +45019,23 @@ end
 -- Heli Attacker: reference spawns the selected airframe at the aim point,
 -- moves it 30 m up with a dead engine, no body health and full fuel, then
 -- drives it down at -80 m/s.
-D.run.heli_attacker=function()
-    local model=D.helis[FA.hi] or D.helis[1]
-    local aim=Ra()
-    H.bj("hlb",function(gen)
-        local hash=Hk(model)
-        if not Lm(hash,4000,gen) then Ts("Model load failed") return end
-        local ok,veh=pc(Cv,hash,aim.x,aim.y,aim.z,0.0,true,false)
-        pc(Sn,hash)
-        if not ok or ty(veh)~="number" or veh==0 then Ts("Spawn failed") return end
-        pc(Rc,veh)
+D.run.heli_attacker = function()
+    local model = D.helis[FA.hi] or D.helis[1]
+    local aim = Ra()
+    H.bj("hlb", function(gen)
+        local hash = Hk(model)
+        if not Lm(hash, 4000, gen) then Ts("Model load failed") return end
+        local ok, veh = pc(Cv, hash, aim.x, aim.y, aim.z, 0.0, true, false)
+        pc(Sn, hash)
+        if not ok or ty(veh) ~= "number" or veh == 0 then Ts("Spawn failed") return end
+        pc(Rc, veh)
         Wt(200)
         if not Ex(veh) then return end
-        pc(Cs,veh,aim.x,aim.y,aim.z+30.0,false,false,false,true)
-        pc(SetVehicleEngineHealth,veh,-4000.0)
-        pc(SetVehicleBodyHealth,veh,0.0)
-        pc(SetVehicleFuelLevel,veh,1000.0)
-        pc(Vl,veh,0.0,0.0,-80.0)
+        pc(Cs, veh, aim.x, aim.y, aim.z + 30.0, false, false, false, true)
+        pc(SetVehicleEngineHealth, veh, -4000.0)
+        pc(SetVehicleBodyHealth, veh, 0.0)
+        pc(SetVehicleFuelLevel, veh, 1000.0)
+        pc(Vl, veh, 0.0, 0.0, -80.0)
     end)
 end
 
@@ -45624,57 +45638,57 @@ end
 -- shadow passes at 85 % of the row alpha, then the main pass; each pass is
 -- the house bold double-stamp (a second copy a fraction of a glyph ahead).
 -- Selected row: fixed reference blue. Every other row: 235/255 white.
-local CAR_ALPHA={255,195,130,65,20}
-local CAR_SHADOW_OFF={{0,-1},{0,1},{-1,0},{1,0}}
+local CAR_ALPHA = { 255, 195, 130, 65, 20 }
+local CAR_SHADOW_OFF = { { 0, -1 }, { 0, 1 }, { -1, 0 }, { 1, 0 } }
 
-H.carRow=function(text,cx,y,size,a255,sel)
-    local bx=size*C.CAR_BOLD
-    local x=cx-H.measure(text,size)*0.5-bx*0.5
-    local sa,a=math.floor(a255*C.CAR_SHADOW)/255.0,a255/255.0
-    for k=1,4 do
-        local o=CAR_SHADOW_OFF[k]
-        H.text(x+o[1],y+o[2],text,size,0.0,0.0,0.0,sa)
-        H.text(x+o[1]+bx,y+o[2],text,size,0.0,0.0,0.0,sa)
+H.carRow = function(text, cx, y, size, a255, sel)
+    local bx = size * C.CAR_BOLD
+    local x = cx - H.measure(text, size) * 0.5 - bx * 0.5
+    local sa, a = math.floor(a255 * C.CAR_SHADOW) / 255.0, a255 / 255.0
+    for k = 1, 4 do
+        local o = CAR_SHADOW_OFF[k]
+        H.text(x + o[1], y + o[2], text, size, 0.0, 0.0, 0.0, sa)
+        H.text(x + o[1] + bx, y + o[2], text, size, 0.0, 0.0, 0.0, sa)
     end
-    local r,g,b=235.0/255.0,235.0/255.0,235.0/255.0
-    if sel then r,g,b=0.235,0.62,1.0 end
-    H.text(x,y,text,size,r,g,b,a)
-    H.text(x+bx,y,text,size,r,g,b,a)
+    local r, g, b = 235.0 / 255.0, 235.0 / 255.0, 235.0 / 255.0
+    if sel then r, g, b = 0.235, 0.62, 1.0 end
+    H.text(x, y, text, size, r, g, b, a)
+    H.text(x + bx, y, text, size, r, g, b, a)
 end
 
-H.render=function(now)
-    if ty(Menu)=="table" and Menu.Visible==true then return end
-    local w,h=H.screenSize()
-    local s=math.max(0.8,math.min(1.6,h/1080.0))
-    local line,cx=C.CAR_LINE*s,w*0.5
+H.render = function(now)
+    if ty(Menu) == "table" and Menu.Visible == true then return end
+    local w, h = H.screenSize()
+    local s = math.max(0.8, math.min(1.6, h / 1080.0))
+    local line, cx = C.CAR_LINE * s, w * 0.5
     if FA.pending then
-        H.carRow("LINKING CAMERA",cx,h-104.0*s,13.5*s,224,false)
-        H.carRow("WAITING FOR THE DECLARATION",cx,h-82.0*s,10.5*s,128,false)
+        H.carRow("LINKING CAMERA", cx, h - 104.0 * s, 13.5 * s, 224, false)
+        H.carRow("WAITING FOR THE DECLARATION", cx, h - 82.0 * s, 10.5 * s, 128, false)
         return
     end
     if not FA.active then return end
-    if ty(Menu)~="table" or Menu.__vgdFreecamCross~=false then H.crosshair(w,h) end
-    local count=#D.actions
-    if count==0 or not D.actions[FA.action] then return end
-    local baseY=math.min(h*C.CAR_ANCHOR,h-C.CAR_VISIBLE*line-30.0*s)
-    for i=1,count do
-        local d=(i-FA.action)%count
-        if d > count*0.5 then d=d-count end
-        local ad=math.abs(d)
-        if ad<=C.CAR_VISIBLE then
-            local row=D.actions[i]
-            local label=row.label
-            local choice=H.selectedChoice(row)
-            local pad=row.pad and H.pl(row)
-            if choice~=nil then label=label.." - ["..choice.."]"
-            elseif row.mode then label=label..(FA.targetMode=="automatic" and " - [Automatic]" or " - [Manual]")
-            elseif pad then label=label.." - ["..pad.."]" end
-            H.carRow(label,cx,baseY+d*line,C.CAR_SIZE*s,CAR_ALPHA[ad+1] or 0,i==FA.action)
+    if ty(Menu) ~= "table" or Menu.__vgdFreecamCross ~= false then H.crosshair(w, h) end
+    local count = #D.actions
+    if count == 0 or not D.actions[FA.action] then return end
+    local baseY = math.min(h * C.CAR_ANCHOR, h - C.CAR_VISIBLE * line - 30.0 * s)
+    for i = 1, count do
+        local d = (i - FA.action) % count
+        if d > count * 0.5 then d = d - count end
+        local ad = math.abs(d)
+        if ad <= C.CAR_VISIBLE then
+            local row = D.actions[i]
+            local label = row.label
+            local choice = H.selectedChoice(row)
+            local pad = row.pad and H.pl(row)
+            if choice ~= nil then label = label .. " - [" .. choice .. "]"
+            elseif row.mode then label = label .. (FA.targetMode == "automatic" and " - [Automatic]" or " - [Manual]")
+            elseif pad then label = label .. " - [" .. pad .. "]" end
+            H.carRow(label, cx, baseY + d * line, C.CAR_SIZE * s, CAR_ALPHA[ad + 1] or 0, i == FA.action)
         end
     end
-    local ns=ty(Menu)=="table" and Menu.__vgdNotice or nil
-    if not (ty(ns)=="table" and ty(ns.push)=="function") and FA.toastText and now < FA.toastUntil then
-        H.carRow(FA.toastText,cx,baseY-line*4.8,12.5*s,230,false)
+    local ns = ty(Menu) == "table" and Menu.__vgdNotice or nil
+    if not (ty(ns) == "table" and ty(ns.push) == "function") and FA.toastText and now < FA.toastUntil then
+        H.carRow(FA.toastText, cx, baseY - line * 4.8, 12.5 * s, 230, false)
     end
 end
 
@@ -66496,7 +66510,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-16-r210"
+local MENU_REV = "2026-12-15-r209"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
