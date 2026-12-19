@@ -294,6 +294,47 @@ do
 end
 
 -- ============================================
+-- PATCH: Footer page counter skips separators
+-- ============================================
+-- The page counter in the bottom-right corner used the raw row index and the
+-- raw row count, so every separator ("----- Bugs -----") consumed a slot: a
+-- selectable row read one number too high and the total counted rows the
+-- cursor can never land on. Count only non-separator rows for both halves; a
+-- cursor parked on a separator (rebuild, clamp) keeps the last real ordinal.
+-- Silent like every other patch anchor: when the served library already
+-- carries this block the anchor is absent and nothing is rewritten.
+do
+    LibraryCode = replacePlain(
+        LibraryCode,
+        [[            if currentTab and currentTab.items then
+                displayIndex = Menu.CurrentItem
+                totalItems = #currentTab.items]],
+        [[            if currentTab and currentTab.items then
+                -- Page counter: separators are chrome, not rows. Count only
+                -- selectable items for both the position and the total; a
+                -- cursor parked on a separator keeps the last real ordinal.
+                local _vgdItems = currentTab.items
+                local _vgdCursor = tonumber(Menu.CurrentItem) or 1
+                local _vgdReal, _vgdShown = 0, 0
+                for _vgdIndex = 1, #_vgdItems do
+                    local _vgdRow = _vgdItems[_vgdIndex]
+                    if type(_vgdRow) == "table" and not _vgdRow.isSeparator then
+                        _vgdReal = _vgdReal + 1
+                        if _vgdIndex <= _vgdCursor then _vgdShown = _vgdShown + 1 end
+                    end
+                end
+                if _vgdReal > 0 then
+                    if _vgdShown < 1 then _vgdShown = 1 end
+                    displayIndex = _vgdShown
+                    totalItems = _vgdReal
+                else
+                    displayIndex = 1
+                    totalItems = 1
+                end]]
+    )
+end
+
+-- ============================================
 -- PATCH: input modal
 -- ============================================
 -- The search box is a full modal, so it cannot keep the stock grey dialog
@@ -685,7 +726,13 @@ do
             end
             local textX = x + (width - textWidth) * 0.5
             local textY = itemY + (itemHeight - scaledSize) * 0.5
-            Menu.DrawText(textX, textY, item.separatorText, textSize, Menu.Colors.TextWhite.r / 255.0, Menu.Colors.TextWhite.g / 255.0, Menu.Colors.TextWhite.b / 255.0, 1.0)
+            -- Pure white and bold: the glyph is drawn twice one pixel apart,
+            -- so the stroke reads heavy at every Menu Size (DrawText floors
+            -- positions to integer pixels, so the second pass is a real pixel).
+            local boldOff = math.max(1, math.floor(scale + 0.5))
+            local boldX = math.floor(textX - boldOff * 0.5)
+            Menu.DrawText(boldX, textY, item.separatorText, textSize, 1.0, 1.0, 1.0, 1.0)
+            Menu.DrawText(boldX + boldOff, textY, item.separatorText, textSize, 1.0, 1.0, 1.0, 1.0)
 
             local lineY = math.floor(itemY + itemHeight * 0.5)
             local lineH = math.max(1, math.floor(1 * scale))
@@ -695,23 +742,21 @@ do
             local leftW = math.floor(textX - gap - leftX)
             local rightX = math.ceil(textX + textWidth + gap)
             local rightW = math.floor((x + width - inset) - rightX)
-            local cr = Menu.Colors.TextWhite.r / 255.0
-            local cg = Menu.Colors.TextWhite.g / 255.0
-            local cb = Menu.Colors.TextWhite.b / 255.0
-            local ca = 0.62
+            local cr, cg, cb = 1.0, 1.0, 1.0
+            local ca = 0.92
 
             if leftW > 0 then
                 if Susano and Susano.DrawRectFilled then
                     Susano.DrawRectFilled(leftX, lineY, leftW, lineH, cr, cg, cb, ca, 0)
                 else
-                    Menu.DrawRect(leftX, lineY, leftW, lineH, Menu.Colors.TextWhite.r, Menu.Colors.TextWhite.g, Menu.Colors.TextWhite.b, 158)
+                    Menu.DrawRect(leftX, lineY, leftW, lineH, 255, 255, 255, 235)
                 end
             end
             if rightW > 0 then
                 if Susano and Susano.DrawRectFilled then
                     Susano.DrawRectFilled(rightX, lineY, rightW, lineH, cr, cg, cb, ca, 0)
                 else
-                    Menu.DrawRect(rightX, lineY, rightW, lineH, Menu.Colors.TextWhite.r, Menu.Colors.TextWhite.g, Menu.Colors.TextWhite.b, 158)
+                    Menu.DrawRect(rightX, lineY, rightW, lineH, 255, 255, 255, 235)
                 end
             end
         end
@@ -21962,11 +22007,16 @@ local S = {
 -- `world = true` props are never welded to a ped: they are placed on the
 -- ground as solid world objects (a ramp welded to a vehicle transfers every
 -- ground contact to the chassis and makes it hop).
+--
+-- Road cone sits first: the selector defaults to index 1 and it is the only
+-- model here under ox_lib's 2.5 m progress-prop limit (cone 0.64 m, ramp 6.0 m,
+-- tube corner 249 m, container 12.2 m). The ox_lib row refuses the other
+-- models by name instead of sending a payload ox_lib would silently drop.
 local PROP_LIST = {
+    { label = "Road cone",        model = "prop_roadcone02a",       extra = 0.0 },
     { label = "Ramp",             model = "prop_mp_ramp_01",        extra = 0.0, world = true },
     { label = "Tube corner (XL)", model = "ar_prop_ar_tube_crn_5d", extra = 3.5 },
     { label = "Container (XL)",   model = "prop_container_01a",     extra = 4.0 },
-    { label = "Road cone",        model = "prop_roadcone02a",       extra = 0.0 },
 }
 
 local Spawned = {}
@@ -23085,6 +23135,132 @@ local function SpawnProp(entry, extra, target, attachToTarget)
     end)
 end
 
+-- ox_lib progress props -------------------------------------------------------
+--
+-- ox_lib owns a prop channel of its own:
+--   * `ox_lib:progressProps` (resource/interface/server/progress.lua) is a
+--     server event; it clamps an array to `ox:progressPropLimit` (2), turns
+--     any non-table into nil, then writes Player(source).state['lib:progressProps']
+--     replicated. The write comes from the server, so it stays valid under
+--     sv_stateBagStrictMode, where a client cannot replicate its own bag;
+--   * the client state write (`LocalPlayer.state:set(..., true)`) is only
+--     valid when the own bag is unrestricted, so the menu sends the event.
+-- Every client running ox_lib reacts to the replicated key
+-- (resource/interface/client/progress.lua): it creates the prop with CreateObject,
+-- attaches it to the bag owner's ped and owns it. The prop is therefore local
+-- to the operator's ped, never a target-row effect.
+--
+-- Payload fields are the ones ox_lib's createProp actually reads: model, pos,
+-- rot, bone, rotOrder. `pos` and `rot` are offsets from `bone` (default 60309,
+-- PH_L_Hand), not world coordinates; ox_lib's `coords`/`collision` keys from
+-- older snippets are ignored or fatal (`prop.pos` is indexed unconditionally).
+-- One prop table is sent: the handler checks `value.model` first and treats the
+-- value as a single prop.
+--
+-- ox_lib main validates a prop before creating it (loadPropModel): ped and
+-- vehicle models are refused, and the largest bounding-box dimension must be
+-- <= 2.5 m. The same check runs below so a refused model produces a readable
+-- notice instead of a silent `lib.print.error` in someone else's console.
+-- Older forks do not run that check; the local guard stays on the main rule.
+--
+-- Two writes per spawn: ox_lib's client handler treats a value received while
+-- `createdProps[serverId]` is set as a delete request. Sending nil first
+-- releases the previous prop, then the payload creates the new one. The same
+-- nil releases an ox_lib-held prop on Clear my props.
+
+local OXLIB_PROGRESS_EVENT = "ox_lib:progressProps"
+local OXLIB_PROP_BONE = 60309        -- ox_lib default bone: PH_L_Hand
+local OXLIB_PROP_MAX_SIZE = 2.5      -- ox_lib loadPropModel limit, metres
+
+local oxLibPropActive = false
+
+-- Mirrors ox_lib's loadPropModel refusals. Returns the notice text when the
+-- model cannot be a progress prop, nil when ox_lib would accept it.
+local function OxLibRefusal(hash, model)
+    if type(IsModelAPed) == "function" and IsModelAPed(hash) then
+        return ("ox_lib refuses %s: ped model, not an object"):format(model)
+    end
+    if type(IsModelAVehicle) == "function" and IsModelAVehicle(hash) then
+        return ("ox_lib refuses %s: vehicle model, not an object"):format(model)
+    end
+
+    local okDim, minV, maxV = pcall(GetModelDimensions, hash)
+    if okDim and minV ~= nil and maxV ~= nil then
+        local okSize, largest = pcall(function()
+            return math.max(maxV.x - minV.x, maxV.y - minV.y, maxV.z - minV.z)
+        end)
+        if okSize and type(largest) == "number"
+            and largest > OXLIB_PROP_MAX_SIZE then
+            return ("ox_lib refuses %s: %.1f m exceeds the %.1f m limit; use Road cone"):format(
+                model, largest, OXLIB_PROP_MAX_SIZE)
+        end
+    end
+    return nil
+end
+
+local function OxLibClear()
+    return pcall(TriggerServerEvent, OXLIB_PROGRESS_EVENT, nil)
+end
+
+-- ox_lib pathway, self only: ox_lib attaches the prop to the state bag owner,
+-- which is always Player(source), i.e. the operator's own ped. The Player List
+-- selection is not read here and never can be: there is no cross-player form
+-- of this channel.
+local function SpawnPropOxLib(entry)
+    local model = type(entry) == "table" and entry.model or nil
+    if type(model) ~= "string" or model == "" then
+        Notify("No prop selected", C.red)
+        return
+    end
+
+    if not SpawnGate() then
+        Notify("Spawning too fast - throttled", C.grey)
+        return
+    end
+
+    if type(GetResourceState) == "function"
+        and GetResourceState("ox_lib") ~= "started" then
+        Notify("ox_lib is not running on this server", C.red)
+        return
+    end
+
+    Citizen.CreateThread(function()
+        local hash = GetHashKey(model)
+        local loaded, reason = LoadModel(hash, model)
+        if not loaded then
+            Notify(reason, C.red)
+            return
+        end
+
+        local refusal = OxLibRefusal(hash, model)
+        SetModelAsNoLongerNeeded(hash)
+        if refusal then
+            Notify(refusal, C.red)
+            return
+        end
+
+        local payload = {
+            model    = model,
+            pos      = vector3(0.0, 0.0, 0.0),
+            rot      = vector3(0.0, 0.0, 0.0),
+            bone     = OXLIB_PROP_BONE,
+            rotOrder = 0,
+        }
+
+        -- nil first: releases the prev prop, otherwise ox_lib deletes it and
+        -- swallows the new value through its createdProps guard.
+        OxLibClear()
+        local ok = pcall(TriggerServerEvent, OXLIB_PROGRESS_EVENT, payload)
+        if not ok then
+            Notify("ox_lib prop event unavailable", C.red)
+            return
+        end
+
+        oxLibPropActive = true
+        Notify(("Prop sent via ox_lib: %s (self, hand)"):format(model), C.green)
+    end)
+end
+
 local function ClearProps()
     local list = Spawned
     Spawned = {}
@@ -23099,7 +23275,14 @@ local function ClearProps()
         end
     end
 
-    Notify(("%d prop(s) cleared"):format(removed), C.blue)
+    local oxLibCleared = false
+    if oxLibPropActive then
+        oxLibCleared = OxLibClear()
+        oxLibPropActive = false
+    end
+
+    Notify(("%d prop(s) cleared%s"):format(
+        removed, oxLibCleared and ", ox_lib prop cleared" or ""), C.blue)
 end
 
 --------------------------------------------------------------------------------
@@ -23772,41 +23955,77 @@ local function SpawnClone()
 end
 
 -- Prop entries ---------------------------------------------------------------
+--
+-- One selector picks the model and the two spawn rows pick the transport. The
+-- library mutates a selector's `selected` on Left/Right without calling
+-- onClick (same contract as Online > Player List), so the actions read the
+-- live row at click time instead of a value cached at boot.
 
-local propActions = {}
+local propModelRow
+propModelRow = {
+    name = "Prop",
+    type = "selector",
+    options = {},
+    selected = 1,
+    onClick = function(index)
+        local value = tonumber(index) or 1
+        propModelRow.selected = math.max(1, math.min(#PROP_LIST, value))
+    end,
+}
 
 for i = 1, #PROP_LIST do
-    local entry = PROP_LIST[i]
-    propActions[#propActions + 1] = Action(entry.label, function()
-        SpawnPropOnTargets(entry)
-    end)
+    propModelRow.options[i] = PROP_LIST[i].label
 end
 
--- Framework drop -------------------------------------------------------------
---
--- ox_lib already exposes a replicated state channel that spawns and owns the
--- prop. Handing the spawn to the framework removes the local CreateObject
--- fingerprint: the entity belongs to ox_lib, not to this script. The drop is
--- local (player position), not on the Player List selection.
+local function SelectedProp()
+    local index = tonumber(propModelRow.selected) or 1
+    if index < 1 or index > #PROP_LIST then index = 1 end
+    return PROP_LIST[index]
+end
 
-local frameworkActions = {
-    Sep("Framework drop"),
-    Action("Spawn Prop (ox_lib)", function()
-        local plyState = LocalPlayer and LocalPlayer.state
-        if plyState and plyState.set then
-            local props = {{
-                model     = "xm3_prop_xm3_box_wood03a",
-                coords    = GetEntityCoords(PlayerPedId()),
-                rot       = vector3(0.0, 0.0, GetEntityHeading(PlayerPedId())),
-                collision = false
-            }}
-            plyState:set('lib:progressProps', props, true)
-            Notify("Prop drop sent (ox_lib)", C.green)
-        else
-            Notify("ox_lib state unavailable", C.red)
-        end
+local propActions = {
+    Sep("Model"),
+    propModelRow,
+    Action("Spawn Props <Global>", function()
+        SpawnPropOnTargets(SelectedProp())
+    end),
+    Action("Spawn Props <ox_lib>", function()
+        SpawnPropOxLib(SelectedProp())
     end),
 }
+
+-- Non-prop target effects ------------------------------------------------------
+--
+-- Ragdoll target drives the selected ped's task tree and Decoy clone spawns a
+-- ped: neither produces a prop, so both leave the Props tab for Online > Troll
+-- beside the other target rows. A build without that tab keeps them here.
+
+local targetEffectActions = {
+    Sep("Target effects"),
+    Action("Ragdoll target", RagdollTarget),
+    Action("Decoy clone", SpawnClone),
+}
+
+local function AttachTargetEffects()
+    if type(Menu.Categories) ~= "table" then return false end
+    for i = 1, #Menu.Categories do
+        local category = Menu.Categories[i]
+        if category.name == "Online" then
+            for t = 1, #(category.tabs or {}) do
+                local tab = category.tabs[t]
+                if tab.name == "Troll" and type(tab.items) == "table" then
+                    for k = 1, #targetEffectActions do
+                        tab.items[#tab.items + 1] = targetEffectActions[k]
+                    end
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local targetEffectsMoved = AttachTargetEffects()
 
 -- Player Props ---------------------------------------------------------------
 
@@ -23816,8 +24035,7 @@ local effectActions = {
     Action("Prop fountain", FxFountain),
     Action("Cage target", FxCage),
     Action("Orbit target", FxOrbit),
-    Action("Ragdoll target", RagdollTarget),
-    Action("Decoy clone", SpawnClone),
+    Sep("Cleanup"),
     Action("Clear my props", ClearProps),
 }
 
@@ -23827,11 +24045,12 @@ local function BuildPlayerItems()
         selectionStatus,
         Sep("Route"),
         profileStatus,
-        Sep("Spawn on target"),
     }
 
     for i = 1, #propActions do items[#items + 1] = propActions[i] end
-    for i = 1, #frameworkActions do items[#items + 1] = frameworkActions[i] end
+    if not targetEffectsMoved then
+        for i = 1, #targetEffectActions do items[#items + 1] = targetEffectActions[i] end
+    end
     for i = 1, #effectActions do items[#items + 1] = effectActions[i] end
 
     return items
@@ -26998,6 +27217,265 @@ Menu.__vgd_wsSecuredCam = wsSetSecuredCam
 Menu.__vgd_wsSubstitution = wsSubstitution
 Menu.__vgd_wsEncrypt = wsEncrypt
 
+-- ---------------------------------------------------------------------------
+-- WAVESHIELD SIGNED TRIGGER ROUTE (profile: waveshield)
+--
+-- A server event emitted with its plain name is refused by the guard's server
+-- include whenever the event was registered through the wrapped AddEventHandler:
+-- the frame reaches the old handler from a client source and the server's
+-- IsEventProtected check answers "Illegal Server Event Triggered". The wrapped
+-- client TriggerServerEvent would sign the frame, but its IsValidExecution
+-- stack check rejects a call made from the executor sandbox.
+--
+-- The same callback is reachable on the guard's own encrypted channel. The
+-- server handler for ConvertEvent(name) = EncryptString("_WS:" .. name, sub)
+-- (V4 include/server.lua:117-163; client mirror v15.1 include.deobf.lua:3756,
+-- 7320) takes the signature as first argument, checks it and calls the
+-- original callback with the remaining arguments:
+--   * clientSignature is a string;
+--   * DecryptString gives "<networkTime>:<sequence>";
+--   * |GetGameTimer() - networkTime| <= 10000;
+--   * the decrypted signature is unused per (source, event) in a 10 s window.
+--
+-- The generator below mirrors the guard's own GenerateEventSignature (V4
+-- client.lua:762, v15.1 include.deobf.lua:3985): GetNetworkTime() raised above
+-- the previous value, a 1000..65535 sequence wrapping to 1000, encrypted with
+-- the same per-server substitution. Both generators also share the local-only
+-- player-state key "lastSignTime": reading it and writing our value back makes
+-- the guard's next signature strictly newer than ours, so a wrapper send in the
+-- same network millisecond cannot reuse the whole key.
+--
+-- Transport: TriggerServerEventInternal is the native the wrapped
+-- TriggerServerEvent calls after signing (V4 client.lua:793, v15.1
+-- include.deobf.lua:7320). WaveShield replaces TriggerServerEvent, not the
+-- Internal native, so calling it directly puts exactly the encrypted frame a
+-- legitimate resource produces on the wire and keeps IsValidExecution out of
+-- the path. When the sandbox does not expose the native, the same call is
+-- queued in a host resource VM through Susano.InjectResource. A host whose
+-- name looks like a guard or a monitor is never used.
+--
+-- Client events use the same channel with the v15.1 token
+-- "<serverId>:<GetGameTimer()>:ayznnn_was_here" (250 ms window, include.deobf.lua:6810;
+-- the V4 marker "ayznnn" is rejected by the v15.1 client validator) through
+-- TriggerEventInternal to the encrypted name.
+--
+-- Profile gate: both seams return nil, "profile" unless the operator selected
+-- Visual > Bypass > WaveShield (Menu.BypassProfile == "waveshield"), so the
+-- general path of every caller is untouched. When the profile is armed but the
+-- seed or the transport is unavailable the seam returns false, <reason> and the
+-- caller does not fall back to the plain name: a raw protected trigger is the
+-- ban, not a fallback.
+--
+-- Residual risk: the server validator above is read from the V4 reference
+-- server include; the v15.1 server include is not in the recovered client
+-- artifacts. A frame the server silently rejects (stale clock) or that targets
+-- an event whose resource did not receive the guard include does nothing; the
+-- route never emits the plain name under this profile.
+-- ---------------------------------------------------------------------------
+do
+    local SIGNED = {
+        lastNetTime = 0,
+        lastGameTime = 0,
+        seq = math.random(1000, 9999),
+    }
+    local SIGNED_HOSTS = {
+        "ox_lib", "ox_inventory", "qb-core", "qbx_core", "es_extended",
+        "esx_legacy", "chat", "pma-voice", "interact", "ox_target",
+        "qb-target", "screenshot-basic",
+    }
+    local SIGNED_HOST_BLOCK = {
+        "wave", "shield", "anticheat", "anti_cheat", "anti-cheat", "guard",
+        "eagle", "phoenix", "electron", "raven", "reaper", "safire",
+        "infinitum", "reason", "fiveguard",
+    }
+
+    local function signedProfile()
+        return type(Menu) == "table" and Menu.BypassProfile == "waveshield"
+    end
+
+    local function signedHostAllowed(name)
+        if type(name) ~= "string" or name == "" then return false end
+        local lower = name:lower()
+        if lower == "monitor" or lower == "main" then return false end
+        for i = 1, #SIGNED_HOST_BLOCK do
+            if lower:find(SIGNED_HOST_BLOCK[i], 1, true) then return false end
+        end
+        return true
+    end
+
+    local function signedHost()
+        local api = rawget(_G, "Susano")
+        if type(api) == "table" and type(api.GetInjectableResources) == "function" then
+            local ok, list = pcall(api.GetInjectableResources)
+            if ok and type(list) == "table" then
+                local available = {}
+                for i = 1, #list do
+                    if type(list[i]) == "string" then available[list[i]] = true end
+                end
+                for i = 1, #SIGNED_HOSTS do
+                    local name = SIGNED_HOSTS[i]
+                    if available[name] and signedHostAllowed(name) then return name end
+                end
+                for i = 1, #list do
+                    if signedHostAllowed(list[i]) then return list[i] end
+                end
+            end
+        end
+        if type(GetResourceState) == "function" then
+            for i = 1, #SIGNED_HOSTS do
+                local name = SIGNED_HOSTS[i]
+                if signedHostAllowed(name) then
+                    local ok, state = pcall(GetResourceState, name)
+                    if ok and state == "started" then return name end
+                end
+            end
+        end
+        return nil
+    end
+
+    -- msgpack_args(signature, ...) is the exact serialisation the wrapped
+    -- TriggerServerEvent produces; msgpack.pack(table) is byte-identical for a
+    -- nil-free argument list and is used only when pack_args is absent.
+    local function signedPack(...)
+        local mp = rawget(_G, "msgpack")
+        local packArgs = type(mp) == "table" and mp.pack_args or nil
+        if type(packArgs) == "function" then
+            local ok, packed = pcall(packArgs, ...)
+            if ok and type(packed) == "string" then return packed end
+        end
+        local args = {}
+        for i = 1, select("#", ...) do
+            local value = select(i, ...)
+            if value == nil then return nil end
+            args[i] = value
+        end
+        local cp = rawget(_G, "cmsgpack")
+        local pack = type(cp) == "table" and cp.pack
+            or (type(mp) == "table" and mp.pack) or nil
+        if type(pack) == "function" then
+            local ok, packed = pcall(pack, args)
+            if ok and type(packed) == "string" then return packed end
+        end
+        return nil
+    end
+
+    local function signedDispatch(sendGlobal, eventName, payload)
+        local send = rawget(_G, sendGlobal)
+        if type(send) == "function" then
+            local ok = pcall(send, eventName, payload, #payload)
+            if ok then return true, "native" end
+        end
+
+        local api = rawget(_G, "Susano")
+        if type(api) ~= "table" or type(api.InjectResource) ~= "function" then
+            return false, "no-route"
+        end
+        local host = signedHost()
+        if not host then return false, "no-host" end
+        local code = ("%s(%q, %q, %d)"):format(sendGlobal, eventName, payload, #payload)
+        local injectionType = api.InjectionType
+        local threadType = (type(injectionType) == "table"
+            and injectionType.NEW_THREAD) or api.NEW_THREAD
+        local ok, result
+        if threadType ~= nil then
+            ok, result = pcall(api.InjectResource, host, code, threadType)
+        else
+            ok, result = pcall(api.InjectResource, host, code)
+        end
+        if ok and result ~= false then return true, "host:" .. host end
+        return false, "inject"
+    end
+
+    local function signedSignature(sub)
+        if type(GetNetworkTime) ~= "function" then return nil, "no-clock" end
+        local okClock, value = pcall(GetNetworkTime)
+        if not okClock or type(value) ~= "number" then return nil, "no-clock" end
+        local net = math.floor(value)
+
+        local state = nil
+        local okPlayer, player = pcall(function() return LocalPlayer end)
+        if okPlayer and player and type(player.state) == "table" then
+            state = player.state
+        end
+        if state then
+            local okPrev, prev = pcall(function() return state.lastSignTime end)
+            if okPrev and type(prev) == "number" and prev > net then net = prev end
+        end
+        if net <= SIGNED.lastNetTime then net = SIGNED.lastNetTime + 1 end
+        SIGNED.lastNetTime = net
+
+        SIGNED.seq = SIGNED.seq + 1
+        if SIGNED.seq > 65535 then SIGNED.seq = 1000 end
+
+        if state and type(state.set) == "function" then
+            pcall(function() state:set("lastSignTime", net, false) end)
+        end
+
+        local okEnc, signature = pcall(wsEncrypt,
+            ("%d:%d"):format(net, SIGNED.seq), sub)
+        if not okEnc or type(signature) ~= "string" then return nil, "encrypt" end
+        return signature
+    end
+
+    local function signedEventName(eventName)
+        if type(eventName) ~= "string" or eventName == "" or #eventName > 256
+            or eventName:find("[%c]") then
+            return nil, "event"
+        end
+        return eventName
+    end
+
+    local function signedServerSend(eventName, ...)
+        if not signedProfile() then return nil, "profile" end
+        local name, bad = signedEventName(eventName)
+        if not name then return false, bad end
+        local sub = wsResolveSeed()
+        if type(sub) ~= "table" then return false, "seed" end
+        local signature, why = signedSignature(sub)
+        if type(signature) ~= "string" then return false, why end
+        local okName, encrypted = pcall(wsEncrypt, "_WS:" .. name, sub)
+        if not okName or type(encrypted) ~= "string" then return false, "name" end
+        local payload = signedPack(signature, ...)
+        if type(payload) ~= "string" then return false, "pack" end
+        return signedDispatch("TriggerServerEventInternal", encrypted, payload)
+    end
+
+    local function signedClientSend(eventName, ...)
+        if not signedProfile() then return nil, "profile" end
+        local name, bad = signedEventName(eventName)
+        if not name then return false, bad end
+        local sub = wsResolveSeed()
+        if type(sub) ~= "table" then return false, "seed" end
+
+        if type(GetPlayerServerId) ~= "function" or type(PlayerId) ~= "function" then
+            return false, "server-id"
+        end
+        local okPid, pid = pcall(PlayerId)
+        if not okPid then return false, "server-id" end
+        local okSid, sid = pcall(GetPlayerServerId, pid)
+        if not okSid or type(sid) ~= "number" then return false, "server-id" end
+
+        if type(GetGameTimer) ~= "function" then return false, "no-clock" end
+        local okTick, tick = pcall(GetGameTimer)
+        if not okTick or type(tick) ~= "number" then return false, "no-clock" end
+        tick = math.floor(tick)
+        if tick <= SIGNED.lastGameTime then tick = SIGNED.lastGameTime + 1 end
+        SIGNED.lastGameTime = tick
+
+        local okToken, token = pcall(wsEncrypt,
+            ("%s:%s:%s"):format(tostring(sid), tostring(tick), "ayznnn_was_here"), sub)
+        if not okToken or type(token) ~= "string" then return false, "token" end
+        local okName, encrypted = pcall(wsEncrypt, "_WS:" .. name, sub)
+        if not okName or type(encrypted) ~= "string" then return false, "name" end
+        local payload = signedPack(token, ...)
+        if type(payload) ~= "string" then return false, "pack" end
+        return signedDispatch("TriggerEventInternal", encrypted, payload)
+    end
+
+    Menu.__vgd_wsSignedSend = signedServerSend
+    Menu.__vgd_wsSignedEvent = signedClientSend
+end
+
 -- The plate feature is a direct detector: vehicleModifications.lua compares
 -- the plate every 3 s and accepts a change only inside the 10 s secured
 -- window. Declare the export and feed the same window before the write. The
@@ -29727,12 +30205,12 @@ local FL = (function(O,Menu)
 --   * Four particle methods, particle layer alone (zero AddExplosion, zero
 --     explosionEvent traffic, zero damage, zero sound, zero entity, zero
 --     script event):
---       1. Explosion (default): core / exp_arc_grd_flashbang at the head
+--       1. Explosion: core / exp_arc_grd_flashbang at the head
 --          plus scr_recartheft / scr_wheel_burnout white smoke head and shell.
 --       2. White: core / exp_arc_stun_grenade at the head plus the same white
 --          smoke head and shell.
 --       3. Clown: scr_rcbarry2 / scr_exp_clown at the head, shell disabled.
---       4. Vanish: scr_powerplay / scr_powerplay_beast_appear and
+--       4. Vanish (default): scr_powerplay / scr_powerplay_beast_appear and
 --          scr_powerplay_beast_vanish at the head, shell disabled.
 --   * Every part is emitted through StartNetworkedParticleFxNonLoopedAtCoord,
 --     the game's networked particle path. No local-only particle, no DrawRect,
@@ -29918,7 +30396,7 @@ end
 
 FL.methods = {
     {
-        -- Default method: one starburst per target at the head plus the white
+        -- Explosion: one starburst per target at the head plus the white
         -- smoke head and shell. No camera-flash part, no AddExplosion.
         name = "Explosion", kind = "ptfx",
         period = PULSE_PERIOD_MS,
@@ -29953,8 +30431,8 @@ FL.methods = {
         },
     },
     {
-        -- Vanish: the Powerplay beast appear + vanish combo at the head, one
-        -- combo per target per pulse, no shell.
+        -- Vanish (default): the Powerplay beast appear + vanish combo at the
+        -- head, one combo per target per pulse, no shell.
         name = "Vanish", kind = "ptfx", shell = false,
         period = PULSE_PERIOD_MS,
         spread = PULSE_PERIOD_SPREAD,
@@ -29973,7 +30451,7 @@ FL.target = nil
 FL.targets = nil
 FL.nextAt = 0
 FL.reason = nil
-FL.method = 1
+FL.method = 4
 FL.effective = nil
 FL.lastEffect = nil
 FL.acCache = nil
@@ -41492,13 +41970,18 @@ local FA = (function(O,S,B)
 --   resource, and refuses to render undeclared on a strict target.
 --
 -- Actions
---   Thirty-three rows in the reference carousel order: core movement, then the
---   eleven contiguous Lumia rows (Shoot, Shoot Vehicle, Boost Vehicle, Break
---   Wheels, Steal Vehicle, Kick From Vehicle, Punch Player, Launch Player,
---   Copy Outfit, Npc Hijack, Heli Attacker), then the legacy rows. Shoot,
---   Shoot Vehicle and Heli Attacker carry one cycled inline option (weapon,
---   speed ladder, airframe) stepped by Right/RMB; Rocket is the Manual/
---   Automatic row. Damage actions use Susano.SendNetworkDamage or
+--   Thirty-three rows grouped by theme: movement (Teleport, TP to), player
+--   rows (Punch Player, Launch Player, Limbar Player, Copy Outfit), weapons
+--   (Shoot, Rocket, Drop C4), then every vehicle row in one contiguous block
+--   (Shoot Vehicle, Shoot Vehicles, Boost Vehicle, Break Wheels, Steal
+--   Vehicle, Kick From Vehicle, Npc Hijack, Explode Vehicle, Delete Vehicle,
+--   Launch Vehicle, Freeze Player Vehicle, Tow vehicle, Disable vehicle P1,
+--   Vehicle Lock, Heli Attacker, Helicopter Rain, Plane Rain, Shoot Plane,
+--   Shoot Boat, Shoot Tank), then world rows (Spawn Objects, Black Hole,
+--   Destroy Map, Fight Party last). Shoot, Shoot Vehicle and Heli Attacker
+--   carry one cycled inline option (weapon, speed ladder, airframe) stepped
+--   by Right/RMB; Rocket is the Manual/Automatic row. Damage actions use
+--   Susano.SendNetworkDamage or
 --   RequestRagdoll first, so no projectile and no entity are created. Rocket
 --   and throw actions use the game's projectile path because the visible
 --   effect is the feature; the explosion rate limit on a commercial guard is
@@ -44233,12 +44716,49 @@ H.bw=function(veh)
     return true
 end
 
+-- Owned-car kick: no seat handoff. The pilot leaves and the seat frees on the
+-- same frame - the steps the Kick sequence runs on the driver (clear tasks,
+-- leave task, local driver delete), minus the passenger warp, the control
+-- request and the 10/25 ms cadence the grant needed. Only for a chassis the
+-- client already owns (local spawn or sticky grant).
+H.kickOwned=function(veh)
+    if not veh or veh==0 or not Ex(veh) then return false end
+    local driver=H.dv(veh)
+    if driver==0 or driver==Pp() or not Ex(driver) then return false end
+    pc(SetEntityAsMissionEntity,veh,true,true)
+    pc(ClearPedTasksImmediately,driver)
+    if ty(TaskLeaveVehicle)=="function" then pc(TaskLeaveVehicle,driver,veh,16) end
+    if ty(DeletePed)=="function" then pc(DeletePed,driver) end
+    return true
+end
+
 -- Reference stay-in-vehicle kick: the seat swap removes the pilot, then the
 -- chassis is written to the operator's activation spot (coords and heading
 -- from the seat snapshot), momentum cleared and the engine switched on. The
 -- body baseline moves onto the stolen car, so the operator stays behind the
 -- wheel and drives it away without being TP'd across the map. No door lock.
 H.sv=function(veh,gen)
+    -- Already owned (local spawn or sticky grant): no seat handoff. The pilot
+    -- leaves through the owned kick, the body takes the wheel directly on the
+    -- same frame, and the chassis is written to the activation spot.
+    if Hc(veh) then
+        if not H.seatAvailable(veh) then Ts("Busy") return false end
+        pc(SetEntityAsMissionEntity,veh,true,true)
+        H.kickOwned(veh)
+        H.declareTeleport()
+        H.releaseBody()
+        pc(SetPedIntoVehicle,Pp(),veh,-1)
+        pc(On,veh,true,true,true)
+        local x,y,z,h=FA.bodyX,FA.bodyY,FA.bodyZ,FA.bodyHeading or 0.0
+        pc(SetEntityCoordsNoOffset,veh,x,y,z,false,false,false)
+        pc(SetEntityHeading,veh,h)
+        pc(SetVehicleEngineOn,veh,true,true,true)
+        pc(Vl,veh,0.0,0.0,0.0)
+        FA.bodyX,FA.bodyY,FA.bodyZ=x,y,z
+        FA.bodyHeading,FA.bodyVeh,FA.bodySeat,FA.seatVeh,FA.dance=h,veh,-1,0,nil
+        Ts("Vehicle stolen")
+        return true
+    end
     local ok,why=Bd(veh,gen)
     if not ok then
         if Al(gen) then
@@ -45078,6 +45598,16 @@ H.startTow = function(veh)
     FA.towReq = veh
     H.job(function(gen)
         if not H.alive(gen) or FA.towReq ~= veh then return end
+        -- Already owned (local spawn, or a sticky grant the session still
+        -- holds): the follow needs no seat window - link on the click frame.
+        if H.hasControl(veh) then
+            FA.towReq = 0
+            FA.tow = veh
+            FA.towCtrlAt = GetGameTimer() + 4000
+            FA.towRetake = 0
+            H.toast("Tow linked")
+            return
+        end
         local seated, why = H.beginVehicleLockDance(veh, gen)
         if not seated then
             if FA.towReq == veh then
@@ -45311,39 +45841,41 @@ end
 -- ---------------------------------------------------------------------------
 -- ACTIONS
 -- ---------------------------------------------------------------------------
--- Carousel order: movement pair, then the eleven contiguous Lumia rows the
--- video shows (Shoot, Shoot Vehicle, Boost Vehicle, Break Wheels, Steal
--- Vehicle, Kick From Vehicle, Punch Player, Launch Player, Copy Outfit, Npc
--- Hijack, Heli Attacker), then the legacy rows in their original order.
--- Rocket is the only Manual/Automatic row left; Shoot, Shoot Vehicle and Heli
--- Attacker print their cycled option inline. Fight Party holds the final
--- position by operator order; Destroy Map stays above it as the riskiest
--- spawn action, not as the final row. Row shape: { id, label, fields }.
+-- Carousel order is thematic, not historical: movement (Teleport, TP to),
+-- player rows (Punch Player, Launch Player, Limbar Player, Copy Outfit),
+-- weapons (Shoot, Rocket, Drop C4), then every vehicle row in one contiguous
+-- block (Shoot Vehicle through Shoot Tank: target effects, then control,
+-- then airframe/vehicle spawns), then world rows (Spawn Objects, Black Hole,
+-- Destroy Map, Fight Party last). Rocket is the only Manual/Automatic row
+-- left; Shoot, Shoot Vehicle and Heli Attacker print their cycled option
+-- inline. Fight Party holds the final position by operator order; Destroy
+-- Map stays above it as the riskiest spawn action, not as the final row.
+-- Row shape: { id, label, fields }.
 D.actions={
     {"teleport","Teleport"},
     {"tp_to","TP to",choices={"Ocean","Maze Bank","Sandy Shores"}},
+    {"punch_player","Punch Player"},
+    {"launch_player","Launch Player"},
+    {"limbar_player","Limbar Player"},
+    {"copy_outfit","Copy Outfit"},
     {"shoot","Shoot",pad="weapon"},
+    {"rocket","Rocket",mode=true},
+    {"c4","Drop C4"},
     {"shoot_vehicle","Shoot Vehicle",pad="speed"},
+    {"shoot_vehicles","Shoot Vehicles"},
     {"boost_vehicle","Boost Vehicle"},
     {"break_wheels","Break Wheels"},
     {"steal_vehicle","Steal Vehicle"},
     {"kick_vehicle","Kick From Vehicle"},
-    {"punch_player","Punch Player"},
-    {"launch_player","Launch Player"},
-    {"copy_outfit","Copy Outfit"},
     {"npc_hijack","Npc Hijack"},
-    {"heli_attacker","Heli Attacker",pad="heli"},
-    {"rocket","Rocket",mode=true},
     {"explode_veh","Explode Vehicle"},
     {"delete_veh","Delete Vehicle"},
     {"launch_veh","Launch Vehicle"},
     {"freeze_veh","Freeze Player Vehicle"},
     {"tow","Tow vehicle"},
     {"disable_p1","Disable vehicle P1"},
-    {"shoot_vehicles","Shoot Vehicles"},
     {"vehicle_lock","Vehicle Lock"},
-    {"limbar_player","Limbar Player"},
-    {"c4","Drop C4"},
+    {"heli_attacker","Heli Attacker",pad="heli"},
     {"heli_rain","Helicopter Rain"},
     {"plane_rain","Plane Rain"},
     {"shoot_plane","Shoot Plane",model="plane"},
@@ -45716,6 +46248,12 @@ D.run.kick_vehicle=function()
     if driver==0 or not Ex(driver) then Ts("No driver in vehicle") return end
     H.bj("vab",function(gen)
         if not Al(gen) or not Ex(veh) then return end
+        -- Already owned: no seat handoff, the pilot leaves on the click frame
+        -- through the shared owned kick and the body never moves.
+        if Hc(veh) then
+            if H.kickOwned(veh) then Ts("Driver kicked") else Ts("No driver in vehicle") end
+            return
+        end
         local ok,why=Bd(veh,gen)
         if not ok then
             if Al(gen) then
@@ -45784,13 +46322,20 @@ D.run.npc_hijack=function()
         end
         local driver=H.dv(veh)
         if driver~=0 and driver~=me and Ex(driver) then
-            local ok,why=Bd(veh,gen)
-            if not ok then
-                if why=="busy" then Ts("Busy") else done(false) end
-                return
+            if Hc(veh) then
+                -- Already owned: the pilot leaves through the shared owned
+                -- kick, no seat handoff and no body return.
+                H.kickOwned(veh)
+                grab()
+            else
+                local ok,why=Bd(veh,gen)
+                if not ok then
+                    if why=="busy" then Ts("Busy") else done(false) end
+                    return
+                end
+                grab()
+                Ed()
             end
-            grab()
-            Ed()
         else
             grab()
         end
@@ -50592,17 +51137,43 @@ end)(O,S,B,Menu)
 -- cover, swimming, climbing, jumping, diving, first-person/cinematic view.
 -- Speed is deliberately not a suspension input: running must keep spinning.
 --
+-- Roll guard. Two paths keep the armed spin standing instead of rolling:
+--   * while active (not suspended) every tick closes the two non-global
+--     ragdoll entry points: SET_PED_RAGDOLL_ON_COLLISION (prop, stair, vehicle
+--     contacts) and SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT (ped/vehicle
+--     impacts). CAN_PED_RAGDOLL is never written and stays 1, the value the
+--     guard's AntiNoRagdoll read accepts. The entry points are restored on
+--     suspend, ped change and stop;
+--   * a ragdoll that starts anyway (script, server, explosion, a missed
+--     entry point) gets one bounded cancel: SET_PED_TO_RAGDOLL(1,1,0,false,
+--     false,false) + CLEAR_PED_TASKS_IMMEDIATELY + SET_PED_TO_RAGDOLL(0,0,0,
+--     false,false,false). At most one cancel per ROLL_CANCEL_MS (800 ms), then
+--     a ROLL_GRACE_MS (160 ms) grace so the 50 ms ragdoll cache cannot suspend
+--     on the stale value. If the ragdoll is still present after the grace the
+--     ordinary ragdoll suspension wins (entry points restored, velocity
+--     zeroed, spin paused): the module never fights a continuous ragdoll.
+--   Space/Left Ctrl controls 22/36 are disabled from arm, not only after the
+--   first fly input. Aiming or firing and pressing Space therefore cannot
+--   start the game's own combat roll while the module owns the frame. The fly
+--   reader reads the disabled control and the raw key, so flight still works.
+--   The disables are re-asserted every non-suspended tick (including the
+--   fire-safe early return), stay held across a ped change while the row is
+--   armed, and are restored on suspend and stop. The fire-safe branch hands
+--   movement controls 30/31 back to the game but keeps 22/36 off.
+--
 -- Aim and attack are not suspension inputs: the row stays armed and never
 -- tears down on the trigger. They take the fire-safe branch inside the
 -- writer instead. The spin is a forced heading write, and GTA owns weapon aim
 -- and fire on that same heading, so a forced rotation and a live shot cannot
 -- share a frame: the shot is what loses. While the attack or aim control is
 -- held the module hands the frame back to the native on-foot task: no heading
--- write, no velocity write, no movement-control isolation. The operator walks
--- and fires exactly like vanilla while advancing. The spin target follows the
--- heading the game chose, and the spin resumes on release without a snap.
--- First-person is suspended because its camera is head-locked and its
--- movement is heading-relative; third-person is the supported mode.
+-- write, no synthetic velocity write, no movement-control isolation (30/31);
+-- jump/duck 22/36 stay disabled so the game cannot start a combat roll during
+-- the shot. The operator walks and fires exactly like vanilla while advancing.
+-- The spin target follows the heading the game chose, and the spin resumes on
+-- release without a snap. First-person is suspended because its camera is
+-- head-locked and its movement is heading-relative; third-person is the
+-- supported mode.
 --
 -- Cadence: one runtime thread per arm, Wait(0), dt from GetGameTimer. The
 -- global CreateThread/Wait pair is preferred and Citizen.CreateThread/Wait is
@@ -50663,6 +51234,14 @@ end)(O,S,B,Menu)
 --   DESTROY_CAM                  0x865908C81A2C22E9 (Cam, BOOL) -> void
 --   DOES_CAM_EXIST               0xA7A932170592B50E (Cam) -> BOOL
 --   GET_GAMEPLAY_CAM_FOV         0x65019750A0324133 () -> float
+--   SET_PED_RAGDOLL_ON_COLLISION 0xF0A4F1BBF4FA7497 (Ped, BOOL) -> void
+--   SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT 0xDF993EE5E90ABA25 (Ped, BOOL) -> void
+--     roll guard entry points: held false while active, restored on
+--     suspend/ped change/stop; CAN_PED_RAGDOLL stays 1 for AntiNoRagdoll
+--   SET_PED_TO_RAGDOLL          0xAE99FB955581844A
+--     (Ped, int time1, int time2, int ragdollType, BOOL p4, BOOL p5, BOOL p6)
+--   CLEAR_PED_TASKS_IMMEDIATELY 0xAAA34F8A7CB32098 (Ped) -> void
+--     bounded roll cancel: (1,1,0) + clear + (0,0,0), once per 800 ms
 --
 -- Vehicle, ragdoll and height are read from O.Ctx, which the core samples
 -- every 50 ms; the module does not duplicate those natives.
@@ -50671,6 +51250,8 @@ local SP = (function(O)
     local SPEEDS = { 720.0, 900.0, 1080.0 }
     local MAX_DT = 0.05
     local RESUME_MS = 120
+    local ROLL_CANCEL_MS = 800
+    local ROLL_GRACE_MS = 160
     local SPEED_JITTER = 0.02
     local SAMPLE_MS = 500
     local LAG_WARN = 120.0
@@ -50686,6 +51267,9 @@ local SP = (function(O)
         gen = 0,
         resumeAt = 0,
         suspended = false,
+        ragdollOff = false,
+        rollCancelAt = 0,
+        rollGraceUntil = 0,
         lastAt = 0,
         sampleAt = 0,
         lagLogged = false,
@@ -50708,7 +51292,7 @@ local SP = (function(O)
         vzProbeAt = 0,
         vzProbeZ = nil,
         vzProbeWant = 0.0,
-        stats = { calls = 0, moves = 0, positionWrites = 0, verticalWrites = 0, suspends = 0, resumes = 0, lag = 0.0 },
+        stats = { calls = 0, moves = 0, positionWrites = 0, verticalWrites = 0, suspends = 0, resumes = 0, rollCancels = 0, lag = 0.0 },
     }
 
     local function wrap360(a)
@@ -50920,7 +51504,6 @@ local SP = (function(O)
     end
 
     local function releaseAirState()
-        setAirControlsOff(false)
         setGravityOff(false)
         SP.gravityRefused = false
         SP.gravityRetryAt = 0
@@ -50931,6 +51514,89 @@ local SP = (function(O)
         SP.vzProbeAt = 0
         SP.vzProbeZ = nil
         SP.vzProbeWant = 0.0
+    end
+
+    -- -----------------------------------------------------------------------
+    -- ROLL GUARD
+    -- -----------------------------------------------------------------------
+    -- The entry points are separate from CAN_PED_RAGDOLL: the guard's
+    -- AntiNoRagdoll reads that global flag and expects 1, so only the
+    -- collision and player-impact triggers are closed. Both writes are
+    -- idempotent, re-asserted each active tick, and restored on suspend, ped
+    -- change and stop.
+    local function guardRollEntry(ped)
+        local wrote = false
+        if type(SetPedRagdollOnCollision) == "function" then
+            if pcall(SetPedRagdollOnCollision, ped, false) then wrote = true end
+        end
+        if type(SetPedCanRagdollFromPlayerImpact) == "function" then
+            if pcall(SetPedCanRagdollFromPlayerImpact, ped, false) then wrote = true end
+        end
+        if wrote then SP.ragdollOff = true end
+    end
+
+    local function restoreRollEntry(ped)
+        if not SP.ragdollOff then return end
+        SP.ragdollOff = false
+        if not ped or ped == 0 then return end
+        if type(DoesEntityExist) == "function" then
+            local ok, exists = pcall(DoesEntityExist, ped)
+            if not ok or not exists then return end
+        end
+        if type(SetPedRagdollOnCollision) == "function" then
+            pcall(SetPedRagdollOnCollision, ped, true)
+        end
+        if type(SetPedCanRagdollFromPlayerImpact) == "function" then
+            pcall(SetPedCanRagdollFromPlayerImpact, ped, true)
+        end
+    end
+
+    local function ragdollActive(ped)
+        if O.Ctx and O.Ctx.ragdoll == true then return true end
+        if type(IsPedRagdoll) == "function" then
+            local ok, rag = pcall(IsPedRagdoll, ped)
+            if ok and rag == true then return true end
+        end
+        return false
+    end
+
+    -- One bounded cancel per cooldown. The reference stand-up sequence
+    -- (1 ms ragdoll, clear, zero-time ragdoll) returns the body; a grace holds
+    -- the cached ragdoll suspension so a stale 50 ms sample cannot pause the
+    -- spin on the very state just cancelled. If the ragdoll is still there
+    -- after the grace the normal suspension pass wins.
+    local function rollGuard(ped, now)
+        if not ped or ped == 0 then return end
+        if O.Ctx and O.Ctx.inVehicle then return end
+        guardRollEntry(ped)
+        if not ragdollActive(ped) then return end
+        if now < SP.rollCancelAt then return end
+        local didCancel = false
+        if type(SetPedToRagdoll) == "function" then
+            if pcall(SetPedToRagdoll, ped, 1, 1, 0, false, false, false) then
+                didCancel = true
+            end
+        end
+        if type(ClearPedTasksImmediately) == "function" then
+            if pcall(ClearPedTasksImmediately, ped) then didCancel = true end
+        end
+        if type(SetPedToRagdoll) == "function" then
+            if pcall(SetPedToRagdoll, ped, 0, 0, 0, false, false, false) then
+                didCancel = true
+            end
+        end
+        if not didCancel then return end
+        SP.rollCancelAt = now + ROLL_CANCEL_MS
+        SP.rollGraceUntil = now + ROLL_GRACE_MS
+        SP.stats.rollCancels = SP.stats.rollCancels + 1
+        SP.probeAt = 0
+        SP.moveFails = 0
+        SP.lastActual = nil
+        if SP.gravityOff then
+            pcall(SetPedGravity, ped, false)
+            pcall(SetEntityHasGravity, ped, false)
+        end
+        O.log("spin: roll canceled (%d)", SP.stats.rollCancels)
     end
 
     local currentVertical
@@ -51055,7 +51721,9 @@ local SP = (function(O)
         end
         local okDive, diving = pcall(IsPedDiving, ped)
         if okDive and diving and not flying then return "dive" end
-        if O.Ctx and O.Ctx.ragdoll then return "ragdoll" end
+        if O.now() >= SP.rollGraceUntil and ragdollActive(ped) then
+            return "ragdoll"
+        end
         -- While the module owns gravity, a descending body is the intended
         -- state, not a reason to suspend and hand physics back. The old
         -- fall/air suspension is what turned a real descent into a frozen
@@ -51399,6 +52067,10 @@ local SP = (function(O)
     end
 
     local function writeHeading(ped, dt)
+        -- DisableControlAction is frame-local: re-assert 22/36 before the
+        -- fire-safe early return as well, otherwise aiming/firing would let
+        -- the next frame accept Space/Ctrl and start the combat roll.
+        reassertAirControls()
         if firingNow(ped) then
             if not SP.fireSafe then
                 SP.fireSafe = true
@@ -51445,7 +52117,6 @@ local SP = (function(O)
             O.log("spin: fire release")
         end
         reassertControls()
-        reassertAirControls()
         local dx, dy, mag = movementVector()
         if type(SetPedDesiredHeading) == "function" then
             pcall(SetPedDesiredHeading, ped, SP.target)
@@ -51536,15 +52207,23 @@ local SP = (function(O)
         setProfile(rowSelected())
         -- Isolate from the first frame. Leaving the native walk live at arm
         -- lets the on-foot task consume a held direction in the spin heading
-        -- before the synthetic vector exists. The controls are restored on the
-        -- first idle frame and on every stop/suspension.
+        -- before the synthetic vector exists. Jump/duck 22/36 are isolated
+        -- from arm too, so Space cannot trigger a jump or the aiming combat
+        -- roll while the row is armed. They stay disabled while the row is
+        -- armed (re-asserted every non-suspended tick, including fire-safe)
+        -- and are restored on suspension and stop; the idle-frame release
+        -- only hands movement 30/31 back.
         setControlsOff(true)
+        setAirControlsOff(true)
         SP.ped = ped
         SP.active = true
         SP.gen = SP.gen + 1
         SP.dir = (O.rnd() < 0.5) and 1.0 or -1.0
         SP.resumeAt = 0
         SP.suspended = false
+        SP.ragdollOff = false
+        SP.rollCancelAt = 0
+        SP.rollGraceUntil = 0
         SP.lastAt = O.now()
         SP.sampleAt = 0
         SP.lagLogged = false
@@ -51577,18 +52256,22 @@ local SP = (function(O)
         SP.stats.verticalWrites = 0
         SP.stats.suspends = 0
         SP.stats.resumes = 0
+        SP.stats.rollCancels = 0
         SP.stats.lag = 0.0
 
         if not anchor(ped) then
             setControlsOff(false)
+            setAirControlsOff(false)
             SP.active = false
             SP.ped = 0
             return false
         end
         captureCameraYaw(SP.target)
-        -- Launch stays on the normal physics frame. Gravity and the fly
-        -- controls are engaged only when the first Space/Ctrl input arrives,
-        -- so arming the row cannot float or drop the ped for the first second.
+        -- Launch stays on the normal physics frame. Jump/duck 22/36 are already
+        -- disabled from arm so Space cannot jump or combat-roll while aiming;
+        -- gravity and the fly velocity are engaged only when the first
+        -- Space/Ctrl input arrives, so arming the row cannot float or drop the
+        -- ped for the first second.
         SP.gravityOff = false
 
         startThread()
@@ -51601,6 +52284,10 @@ local SP = (function(O)
 
     function SP.stop(reason)
         setControlsOff(false)
+        setAirControlsOff(false)
+        restoreRollEntry(SP.ped)
+        SP.rollCancelAt = 0
+        SP.rollGraceUntil = 0
         releaseAirState()
         local wasActive = SP.active
         local ped = SP.ped
@@ -51611,6 +52298,7 @@ local SP = (function(O)
         SP.active = false
         SP.gen = SP.gen + 1
         SP.suspended = false
+        SP.ragdollOff = false
         SP.resumeAt = 0
         SP.lastAt = 0
         SP.sampleAt = 0
@@ -51673,6 +52361,8 @@ local SP = (function(O)
             vz = SP.vz,
             gravityOff = SP.gravityOff,
             airControlsOff = SP.airControlsOff,
+            ragdollOff = SP.ragdollOff,
+            rollCancels = SP.stats.rollCancels,
             suspends = SP.stats.suspends,
             resumes = SP.stats.resumes,
             lag = SP.stats.lag,
@@ -51717,6 +52407,9 @@ local SP = (function(O)
                 SP.stop("ped lost")
                 return
             end
+            restoreRollEntry(SP.ped)
+            SP.rollCancelAt = 0
+            SP.rollGraceUntil = 0
             releaseAirState()
             SP.ped = ped
             SP.gravityOff = false
@@ -51738,9 +52431,19 @@ local SP = (function(O)
         local flyUp, flyDown = flyInput()
         if flyUp ~= flyDown then SP.hover = true end
 
+        -- Roll guard while the module owns the body. Entry points are closed
+        -- before the suspension pass and an active ragdoll gets its one
+        -- bounded cancel; the grace window keeps the cached ragdoll check from
+        -- suspending on the state just cancelled.
+        if not SP.suspended then rollGuard(ped, now) end
+
         local why = suspendedNow(ped)
         if why then
             setControlsOff(false)
+            setAirControlsOff(false)
+            restoreRollEntry(ped)
+            SP.rollCancelAt = 0
+            SP.rollGraceUntil = 0
             releaseAirState()
             SP.fireSafe = false
             SP.fireSafeReleased = false
@@ -51775,6 +52478,10 @@ local SP = (function(O)
                 return
             end
             captureCameraYaw(SP.target)
+            setAirControlsOff(true)
+            guardRollEntry(ped)
+            SP.rollCancelAt = 0
+            SP.rollGraceUntil = 0
         end
 
         local dt = (now - SP.lastAt) / 1000.0
@@ -59675,6 +60382,32 @@ local function installLumiaFeatures()
         O.log("lumia: %s", text)
     end
 
+    -- Signed trigger route (Visual > Bypass > WaveShield only). The seam is
+    -- reached only inside the profile branch; nil, "profile" is returned on
+    -- every other profile so the caller keeps its general path, true, <route>
+    -- once the signed frame was emitted, and false, <reason> when the profile
+    -- is armed but no frame can be signed. The caller never falls back to the
+    -- plain name in the last case.
+    function LF.SignedServer(name, ...)
+        if type(Menu) ~= "table" or Menu.BypassProfile ~= "waveshield" then
+            return nil, "profile"
+        end
+        if type(Menu.__vgd_wsSignedSend) ~= "function" then
+            return false, "seam"
+        end
+        return Menu.__vgd_wsSignedSend(name, ...)
+    end
+
+    function LF.SignedEvent(name, ...)
+        if type(Menu) ~= "table" or Menu.BypassProfile ~= "waveshield" then
+            return nil, "profile"
+        end
+        if type(Menu.__vgd_wsSignedEvent) ~= "function" then
+            return false, "seam"
+        end
+        return Menu.__vgd_wsSignedEvent(name, ...)
+    end
+
     local function LFIsPed(ped)
         return ped ~= nil and ped ~= 0 and DoesEntityExist(ped)
     end
@@ -62249,8 +62982,24 @@ local function installLumiaFeatures()
     function LF.SendServer(name, ...)
         local event = LF.RequireServer(name)
         if not event then return false end
+        local signed, route = LF.SignedServer(event, ...)
+        if signed ~= nil then
+            if signed then
+                LF.serverLastSendAt = GetGameTimer()
+                return true
+            end
+            local now = GetGameTimer()
+            if now - (LF.serverLastFailAt or 0) > 3000 then
+                LF.serverLastFailAt = now
+                LFNotify(("Server trigger refused by signed route (%s): %s")
+                    :format(tostring(route), tostring(name)), LF_COLORS.red)
+            end
+            return false
+        end
         local ok = pcall(TriggerServerEvent, event, ...)
-        if not ok then
+        if ok then
+            LF.serverLastSendAt = GetGameTimer()
+        else
             local now = GetGameTimer()
             if now - (LF.serverLastFailAt or 0) > 3000 then
                 LF.serverLastFailAt = now
@@ -62263,6 +63012,13 @@ local function installLumiaFeatures()
     function LF.SendLocal(name, ...)
         local event = LF.RequireServer(name)
         if not event then return false end
+        local signed, route = LF.SignedEvent(event, ...)
+        if signed ~= nil then
+            if signed then return true end
+            LFNotify(("Local trigger refused by signed route (%s): %s")
+                :format(tostring(route), tostring(name)), LF_COLORS.red)
+            return false
+        end
         local ok = pcall(TriggerEvent, event, ...)
         if not ok then
             LFNotify("Local trigger failed: " .. tostring(name), LF_COLORS.red)
@@ -62275,6 +63031,13 @@ local function installLumiaFeatures()
         for _ in pairs(LF.serverEvents) do count = count + 1 end
         LFNotify(("%d/%d trigger(s) discovered"):format(count, #LF.TRIGGER_DEFS),
             count > 0 and LF_COLORS.green or LF_COLORS.grey)
+        if type(Menu) == "table" and Menu.BypassProfile == "waveshield" then
+            local okSeed, sub = pcall(function() return Menu.__vgd_wsResolveSeed() end)
+            local ready = okSeed and type(sub) == "table"
+            LFNotify(("Trigger route: WaveShield signed (%s)")
+                :format(ready and "seed ready" or "seed unavailable"),
+                ready and LF_COLORS.green or LF_COLORS.red)
+        end
     end
 
     -- -----------------------------------------------------------------------
@@ -62618,6 +63381,24 @@ local function installLumiaFeatures()
             LFNotify("UD payload too large", LF_COLORS.red)
             return false
         end
+        local signedArgs = args
+        local unpackFn = table.unpack or unpack
+        local signed, route
+        if type(unpackFn) == "function" and type(signedArgs) == "table" then
+            signed, route = LF.SignedServer(eventName, unpackFn(signedArgs))
+        else
+            signed, route = LF.SignedServer(eventName)
+        end
+        if signed ~= nil then
+            if signed then
+                LFNotify(("UD trigger sent via WaveShield signed route (%s): %s")
+                    :format(tostring(route), eventName), LF_COLORS.green)
+                return true
+            end
+            LFNotify(("UD trigger refused by signed route (%s): %s")
+                :format(tostring(route), eventName), LF_COLORS.red)
+            return false
+        end
         local code = ("TriggerServerEvent(%s%s)"):format(
             LF.EncodeString(eventName), payload)
 
@@ -62665,8 +63446,24 @@ local function installLumiaFeatures()
 
     function LF.SendRawServer(event, ...)
         if type(event) ~= "string" or event == "" then return false end
+        local signed, route = LF.SignedServer(event, ...)
+        if signed ~= nil then
+            if signed then
+                LF.serverLastSendAt = GetGameTimer()
+                return true
+            end
+            local now = GetGameTimer()
+            if now - (LF.serverLastFailAt or 0) > 3000 then
+                LF.serverLastFailAt = now
+                LFNotify(("Server event refused by signed route (%s)"):format(tostring(route)),
+                    LF_COLORS.red)
+            end
+            return false
+        end
         local ok = pcall(TriggerServerEvent, event, ...)
-        if not ok then
+        if ok then
+            LF.serverLastSendAt = GetGameTimer()
+        else
             local now = GetGameTimer()
             if now - (LF.serverLastFailAt or 0) > 3000 then
                 LF.serverLastFailAt = now
@@ -64145,6 +64942,17 @@ local function installLumiaFeatures()
             LFNotify("No trigger selected", LF_COLORS.blue)
             return false
         end
+        local signed, route = LF.SignedServer(name)
+        if signed ~= nil then
+            if signed then
+                LFNotify(("Dynamic trigger sent via WaveShield signed route (%s): %s")
+                    :format(tostring(route), name), LF_COLORS.green)
+                return true
+            end
+            LFNotify(("Dynamic trigger refused by signed route (%s): %s")
+                :format(tostring(route), name), LF_COLORS.red)
+            return false
+        end
         local ok = pcall(TriggerServerEvent, name)
         if ok then
             LFNotify("Dynamic trigger sent: " .. name, LF_COLORS.green)
@@ -65158,10 +65966,17 @@ function LF.LaunchTargetPed(ped, mode, opts)
                 },
                 true,
             }
-            pcall(TriggerServerEvent, "rpc:gframework:carrySync",
+            local signedCarry = LF.SignedServer("rpc:gframework:carrySync",
                 table.unpack(payload))
+            if signedCarry == nil then
+                pcall(TriggerServerEvent, "rpc:gframework:carrySync",
+                    table.unpack(payload))
+            end
             Wait(350)
-            pcall(TriggerServerEvent, "gframework:stopCarry", sid)
+            local signedStop = LF.SignedServer("gframework:stopCarry", sid)
+            if signedStop == nil then
+                pcall(TriggerServerEvent, "gframework:stopCarry", sid)
+            end
             Wait(400)
             pcall(SetEntityCoords, me, myCoords.x, myCoords.y,
                 myCoords.z, false, false, false, false)
@@ -66939,9 +67754,11 @@ function LF.LaunchTargetPed(ped, mode, opts)
                 return X.antiVdmOn
             end))
 
-        -- Anti-Teleport and Anti-Bring sit at the top of the tab, above
-        -- Anti-freeze (operator request). The leading "Local" separator stays
-        -- first, so both rows keep the section header they belong to.
+        -- Anti-Teleport, Anti-Bring and Anti-Aim sit at the top of the tab,
+        -- above Anti-freeze (operator request: the three default-off rows stay
+        -- together so Anti-Aim is visible without scrolling). The leading
+        -- "Local" separator stays first, so the rows keep the section header
+        -- they belong to.
         do
             local rows = protectionTab.items
             local head = {}
@@ -66950,10 +67767,12 @@ function LF.LaunchTargetPed(ped, mode, opts)
             end
             head[#head + 1] = LF.items.extraAntiTeleport
             head[#head + 1] = LF.items.extraAntiBring
+            head[#head + 1] = LF.items.extraAntiAim
             for i = 1, #rows do
                 local row = rows[i]
                 if row ~= head[1] and row ~= LF.items.extraAntiTeleport
-                    and row ~= LF.items.extraAntiBring then
+                    and row ~= LF.items.extraAntiBring
+                    and row ~= LF.items.extraAntiAim then
                     head[#head + 1] = row
                 end
             end
@@ -67683,7 +68502,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-19-r221"
+local MENU_REV = "2026-12-19-r225"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -68727,6 +69546,7 @@ Menu.__vgdTagTrollRisk = function()
         ["Explode Selected"] = true,
         ["Explosion Loop"] = true,
         ["Ragdoll Selected"] = true,
+        ["Ragdoll target"] = true,
         ["Cage Selected"] = true,
         ["Launch Selected"] = true,
         ["Bug Selected"] = true,
