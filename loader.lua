@@ -359,10 +359,10 @@ do
             .. "                Susano.DrawRectFilled(x + 1, y + 1, width - 2, height - 2, 0.052, 0.052, 0.056, 0.99, bannerRadius)"
     )
 
-    -- The header is a top-rounded frame, not a full capsule. The banner image
-    -- fills the inner width and stops on a square bottom edge, so the tab strip
-    -- below it has no dark notches at the join. Menu.DrawTopRoundedRect already
-    -- draws exactly this shape: rounded top, square bottom.
+    -- The header is a flat square-cornered plate: a 1 px frame edge around the
+    -- theme plate, no radius. A rounded header cut transparent wedges at both
+    -- top corners and a bright scene showed through them as white chunks, so
+    -- the frame is two plain rects in every fallback path.
     LibraryCode = replacePlain(
         LibraryCode,
         [[            if Susano and Susano.DrawRectFilled then
@@ -374,22 +374,14 @@ do
             end]],
         [[            local _fe = Menu.Colors.FrameEdge or { r = 46, g = 46, b = 48 }
             local _hp = Menu.Colors.HeaderPink or { r = 18, g = 18, b = 20 }
-            if type(Menu.DrawTopRoundedRect) == "function" then
-                Menu.DrawTopRoundedRect(x, y, width, height, _fe.r, _fe.g, _fe.b, 255, bannerRadius)
-                Menu.DrawTopRoundedRect(x + 1, y + 1, width - 2, height - 2, _hp.r, _hp.g, _hp.b, 255, bannerRadius)
-            elseif Susano and Susano.DrawRectFilled then
-                Susano.DrawRectFilled(x, y, width, height, _fe.r / 255.0, _fe.g / 255.0, _fe.b / 255.0, 0.99, 0)
-                Susano.DrawRectFilled(x + 1, y + 1, width - 2, height - 2, _hp.r / 255.0, _hp.g / 255.0, _hp.b / 255.0, 0.99, 0)
-            else
-                Menu.DrawRect(x, y, width, height, _fe.r, _fe.g, _fe.b, 252)
-                Menu.DrawRect(x + 1, y + 1, width - 2, height - 2, _hp.r, _hp.g, _hp.b, 252)
-            end]]
+            Menu.DrawRect(x, y, width, height, _fe.r, _fe.g, _fe.b, 255)
+            Menu.DrawRect(x + 1, y + 1, width - 2, height - 2, _hp.r, _hp.g, _hp.b, 255)]]
     )
 
     -- Full-width, bottom-flush banner. The old placement inset the image by
     -- 8 px on every side and rounded all four corners, which left a dark band
-    -- and two corner holes over the tab strip. Starting below the top arc keeps
-    -- the frame rounded at the top while the square image edge reaches the tabs.
+    -- and two corner holes over the tab strip. The header plate is now square
+    -- cornered, so a fill theme covers the whole inner rect with no corners.
     LibraryCode = replacePlain(
         LibraryCode,
         [[            local availW = width - (framePad * 2)
@@ -405,14 +397,16 @@ do
             local drawY = y + framePad + (availH - drawH) / 2
             Susano.DrawImage(Menu.bannerTexture, drawX, drawY, drawW, drawH, 1, 1, 1, 1, imgRounding)]],
         [[            -- Fill themes (White, Noel) take the whole header: the
-            -- image is drawn edge to edge inside the 1 px frame, under the
-            -- rounded top arc, so there is no letterbox band and no dark
-            -- strip painted above the art. The UVs are static: the old
-            -- breathing inset cropped 1-2% of every edge continuously, which
-            -- ate the right-hand figure on the White art. A sub-3% aspect
-            -- mismatch is absorbed by the draw box (invisible stretch); past
-            -- 3% the image is cover-cropped by UVs so it can never distort.
-            -- Fit themes (Cyan) keep their inset natural-aspect plate.
+            -- image is drawn edge to edge inside the 1 px frame on the square
+            -- header plate, so there is no letterbox band, no dark strip above
+            -- the art, and no transparent corner wedge for the scene to show
+            -- through. The UVs are static: the old breathing inset cropped
+            -- 1-2% of every edge continuously, which ate the right-hand
+            -- figure on the White art. A sub-3% aspect mismatch is absorbed
+            -- by the draw box (invisible stretch); past 3% the image is
+            -- cover-cropped by UVs so it can never distort.
+            -- Fit themes (Cyan) keep their inset natural-aspect plate, now
+            -- padded symmetrically inside the square frame.
             local _fill = Menu.Banner.fill
             local _fit = Menu.Banner.fit
             local drawX, drawY, drawW, drawH
@@ -440,16 +434,16 @@ do
                     _v0 = (1 - _vSpan) * 0.5
                     _v1 = 1 - _v0
                 end
-                Susano.DrawImage(Menu.bannerTexture, drawX, drawY, drawW, drawH, 1, 1, 1, 1, bannerRadius, _u0, _v0, _u1, _v1)
+                Susano.DrawImage(Menu.bannerTexture, drawX, drawY, drawW, drawH, 1, 1, 1, 1, 0, _u0, _v0, _u1, _v1)
             else
                 local _pad = (_fit and (Menu.Banner.pad or 8) or 0) * scale
                 local imgRounding = _fit and (6 * scale) or 0
                 local availW = width - 2 - _pad * 2
-                local availH = height - radius - 1 - _pad * 2
+                local availH = height - 2 - _pad * 2
                 if availW < 1 then availW = 1 end
                 if availH < 1 then availH = 1 end
                 drawX = x + 1 + _pad
-                drawY = y + radius + _pad
+                drawY = y + 1 + _pad
                 drawW = availW
                 drawH = availH
                 if _fit then
@@ -464,7 +458,7 @@ do
                         drawW = availW; drawH = availW / _aspect
                     end
                     drawX = x + 1 + _pad + (availW - drawW) * 0.5
-                    drawY = y + radius + _pad + (availH - drawH) * 0.5
+                    drawY = y + 1 + _pad + (availH - drawH) * 0.5
                 end
                 Susano.DrawImage(Menu.bannerTexture, drawX, drawY, drawW, drawH, 1, 1, 1, 1, imgRounding)
             end]]
@@ -1267,11 +1261,58 @@ local Menu = chunk()
 -- ============================================
 -- Replaces the library renderer before the motion wrapper captures it, so
 -- the open/close fade still multiplies every primitive. Geometry, thumb
--- smoothing and the context reset are unchanged; the arrow caps are drawn
--- larger than the track, tinted pure white at full alpha over a soft white
--- emission, and the thumb gets a glossy top highlight. The right-side
--- setting still works: the 27_scrollbar wrapper shifts the X it passes,
--- exactly as it did for the library renderer.
+-- smoothing and the context reset are unchanged; the arrow caps are crisp
+-- antialiased triangles drawn from one generated 64x64 texture, tinted pure
+-- white, and the thumb gets a glossy top highlight. The right-side setting
+-- still works: the 27_scrollbar wrapper shifts the X it passes, exactly as it
+-- did for the library renderer.
+
+-- One white triangle pointing up on a 64x64 RGBA canvas, 3x3 supersampled so
+-- the diagonal edges stay smooth at every Menu Size. Uncompressed TGA (the
+-- selection glow's container): 18-byte header, top-left origin, 32-bit BGRA,
+-- then size*size*4 raw bytes. Built once, uploaded once, flipped through UVs
+-- for the down cap.
+local function buildArrowTga()
+    local size = 64
+    local ax, ay = 32.0, 16.0
+    local bx, by = 9.0, 47.0
+    local cx, cy = 55.0, 47.0
+    local samples = { 1.0 / 6.0, 0.5, 5.0 / 6.0 }
+    local out = {
+        string.char(0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            size % 256, math.floor(size / 256),
+            size % 256, math.floor(size / 256), 32, 0x28),
+    }
+    for y = 0, size - 1 do
+        local row = {}
+        -- The left half is sampled and mirrored onto the right so the two
+        -- halves are bit-identical, not merely close under rounding.
+        for x = 0, size / 2 - 1 do
+            local hits = 0
+            for sy = 1, 3 do
+                local py = y + samples[sy]
+                for sx = 1, 3 do
+                    local px = x + samples[sx]
+                    local e0 = (px - bx) * (ay - by) - (ax - bx) * (py - by)
+                    local e1 = (px - cx) * (by - cy) - (bx - cx) * (py - cy)
+                    local e2 = (px - ax) * (cy - ay) - (cx - ax) * (py - ay)
+                    if (e0 >= 0 and e1 >= 0 and e2 >= 0)
+                        or (e0 <= 0 and e1 <= 0 and e2 <= 0) then
+                        hits = hits + 1
+                    end
+                end
+            end
+            local cell = string.char(255, 255, 255, math.floor(hits * 255 / 9 + 0.5))
+            row[x + 1] = cell
+            row[size - x] = cell
+        end
+        out[#out + 1] = table.concat(row)
+    end
+    return table.concat(out)
+end
+
+local arrowTextureId = nil
+
 function Menu.DrawScrollbar(x, startY, visibleHeight, selectedIndex, totalItems, isMainMenu, menuWidth)
     if totalItems < 2 then return end
 
@@ -1311,41 +1352,52 @@ function Menu.DrawScrollbar(x, startY, visibleHeight, selectedIndex, totalItems,
     fill(scrollbarX + 2, barY + 1, scrollbarWidth - 4, math.max(1, math.floor(1 * scale)),
         1.0, 1.0, 1.0, 0.10, 0)
 
-    -- The library arrows were a 56 px triangle inside a 128 px canvas. Same
-    -- on-screen footprint as the original cap, but pure white at full alpha
-    -- instead of the grey 0.75-alpha texture, with one faint emission pass so
-    -- the mark lifts off the black rail.
+    -- Crisp caps: one textured triangle per end, integer-sized and centred on
+    -- the cap. The old stack of fractional rects under a blur glow rasterized
+    -- into a stepped blob, so the glyph is antialiased in the texture and
+    -- drawn white; the down cap reads the same texture with V flipped. When
+    -- the executor cannot upload textures, integer 1 px rows still draw it.
     local capCenterX = scrollbarX + scrollbarWidth * 0.5
-    local triW = scrollbarWidth * (56.0 / 128.0)
-    local triH = triW * (30.0 / 56.0)
-    local rows = math.max(5, math.ceil(triH * 2))
-    local rowH = triH / rows
+    local iconSz = math.max(7, math.floor(11 * scale + 0.5))
 
-    local function drawTriangle(cy, up)
-        local top = cy - triH * 0.5
-        local grow = 1.2 * scale
-        for row = 0, rows - 1 do
-            local t = (row + 0.5) / rows
-            local weight = up and t or (1.0 - t)
-            local w = (triW + grow * 2) * weight
-            if w > 0 then
-                fill(capCenterX - w * 0.5, top - grow * 0.2 + row * rowH,
-                    w, rowH + 0.4, 1.0, 1.0, 1.0, 0.16, 0)
+    local function drawArrowCap(capCenterY, up)
+        if arrowTextureId == nil then
+            arrowTextureId = false
+            if Susano and type(Susano.LoadTextureFromBuffer) == "function" then
+                local ok, id = pcall(Susano.LoadTextureFromBuffer, buildArrowTga())
+                if ok and type(id) == "number" and id > 0 then
+                    arrowTextureId = id
+                end
             end
         end
-        for row = 0, rows - 1 do
-            local t = (row + 0.5) / rows
-            local weight = up and t or (1.0 - t)
-            local w = triW * weight
-            if w > 0.5 then
-                fill(capCenterX - w * 0.5, top + row * rowH, w, rowH + 0.4,
-                    1.0, 1.0, 1.0, 1.0, 0)
+        if arrowTextureId and Susano and type(Susano.DrawImage) == "function" then
+            local ix = math.floor(capCenterX - iconSz * 0.5 + 0.5)
+            local iy = math.floor(capCenterY - iconSz * 0.5 + 0.5)
+            if up then
+                Susano.DrawImage(arrowTextureId, ix, iy, iconSz, iconSz,
+                    1, 1, 1, 0.95, 0, 0, 0, 1, 1)
+            else
+                Susano.DrawImage(arrowTextureId, ix, iy, iconSz, iconSz,
+                    1, 1, 1, 0.95, 0, 0, 1, 1, 0)
             end
+            return
+        end
+        local w = math.max(5, math.floor(scrollbarWidth * 0.62 + 0.5))
+        local h = math.max(3, math.floor(w * 0.62 + 0.5))
+        local left = math.floor(capCenterX - w * 0.5 + 0.5)
+        local top = math.floor(capCenterY - h * 0.5 + 0.5)
+        for row = 0, h - 1 do
+            local rw = math.max(1, math.floor(((row + 1) / h) * w + 0.5))
+            if (rw % 2) ~= (w % 2) then rw = rw + 1 end
+            if rw > w then rw = w end
+            local rx = left + math.floor((w - rw) * 0.5 + 0.5)
+            local ry = up and (top + row) or (top + (h - 1 - row))
+            fill(rx, ry, rw, 1, 1.0, 1.0, 1.0, 0.95, 0)
         end
     end
 
-    drawTriangle(barY + arrowH * 0.5, true)
-    drawTriangle(barY + barH - arrowH * 0.5, false)
+    drawArrowCap(barY + arrowH * 0.5, true)
+    drawArrowCap(barY + barH - arrowH * 0.5, false)
 
     local adjustedIndex = selectedIndex
     if isMainMenu then adjustedIndex = selectedIndex - 1 end
@@ -2667,11 +2719,11 @@ do
     local themes = {
         White = {
             r = 245, g = 246, b = 250,
-            -- 1440x294 is 4.898:1. The fill path draws the art inside the
-            -- 1 px frame at width-2 = 357 px, so a 75 px header gives a
+            -- 1440x294 is 4.898:1. The fill path draws the art on the square
+            -- 1 px frame plate at width-2 = 357 px, so a 75 px header gives a
             -- 357x73 plate (4.890:1): the whole artwork fits edge to edge
-            -- with a 0.16% stretch, no crop, and the rounded top arc is the
-            -- art itself instead of a dark band painted above it.
+            -- with a 0.16% stretch, no crop, and the plate is the art itself
+            -- instead of a dark band painted above it.
             image = "https://i.imgur.com/Cog4eIE.png",
             headerHeight = 75,
             fill = true,
@@ -2687,10 +2739,11 @@ do
         Cyan = {
             r = 96, g = 198, b = 232,
             image = "https://i.imgur.com/3HLMxX5.png",
-            -- 1032x252 is 4.10:1. At the 360 px menu width the inner frame
-            -- after the 8 px inset needs 107 px to fill that aspect; the old
-            -- 100 px left side bands and made the image look detached from
-            -- the card. The extra 7 px keeps the banner flush to the inset.
+            -- 1032x252 is 4.10:1. At the 360 px menu width the 8 px inset
+            -- plate is 341 px wide, so the art stands 83.3 px tall; the 107 px
+            -- header leaves a matched 8 px margin all around the inset card.
+            -- The old 100 px header left side bands and detached the image
+            -- from the card.
             headerHeight = 107,
             fit = true,
             -- The selection core matches the left rail's thumb: the sky
@@ -29666,24 +29719,37 @@ local FL = (function(O,Menu)
 -- Online > Troll > Attacks: a repeating white flash on every selected player.
 -- The target look is the flashbang burst in the reference capture: a hard
 -- white starburst with radial rays at the victim's head inside a thick white
--- smoke cloud, at roughly the reference cadence (about 140 ms).
+-- smoke cloud, at roughly the reference strobe (about 8 Hz).
 --
 -- DELIVERY
 --
---   * One method: Explosion. Every pulse emits the vanilla flashbang visual
---     core / exp_arc_grd_flashbang at the victim's head (pure white, scale
---     clamped to the replicated MaxParticleScale), followed by the white
---     smoke head and the white smoke shell. No AddExplosion: a type-78 blast
---     at damageScale 0 is visually dead (the smoke-only result in the 14:59
---     capture) and any positive scale enters every explosion guard.
---     exp_arc_grd_flashbang is a networked ptfx, so it ships on the particle
---     layer alone: zero explosionEvent traffic, zero damage, zero sound.
+--   * One method: Explosion. It has two deliveries and the server policy
+--     picks between them on every pulse, never per release:
+--
+--     1. Engine blast (unguarded server: no readable Explosions policy and
+--        no WaveShield resource running). AddExplosion at the victim's head
+--        + 0.5 m, type 78 (FLASHGRENADE), damageScale 1.0, isAudible true
+--        only while CyberAC is armed (O.cyberacArmed, a guard that refines
+--        an inaudible blast), isInvisible false, cameraShake 0.0. The
+--        vanilla blast is the reference capture: engine starburst flare,
+--        engine white smoke, networked by the server, zero particle calls.
+--     2. Particle recipe (any readable Explosions policy, even permissive,
+--        or a WaveShield resource started): the guarded plate below -- the
+--        white-list gate and the scoped dynamic route for the burst, shipped
+--        on the particle layer alone: zero explosionEvent traffic, zero
+--        damage, zero sound.
+--
+--   * AddExplosion is never called while any Explosions policy is readable
+--     or a WaveShield resource is started: a positive damageScale enters
+--     explosionEvent (CancelAllExplosions, limiter 5/5 s, blacklist,
+--     DetectInaudibleExplosions, DetectInvisibleExplosions). The engine
+--     blast exists only where no server guard publishes a policy.
 --   * No camera-flash particle anywhere: scr_bike_business /
 --     scr_bike_cfid_camera_flash is removed from the module, the dynamic
---     route and the menu. The reference whiteout is the starburst plus the
+--     route and the menu. The reference whiteout is the blast and the
 --     smoke, and that is exactly what the single method emits.
 --
--- WHY PARTICLES
+-- PARTICLE RECIPE (the guarded delivery)
 --
 --   * WaveShield ptFxEvent inspects a ptfx packet in four places: the static
 --     hash list (only when assetHash is non-nil), attachment to a foreign
@@ -29720,18 +29786,22 @@ local FL = (function(O,Menu)
 --
 -- RATE AND BUDGET
 --
---   * Burst and shell pulse: 140 ms (O.jitter, 10 % spread; 140 is a multiple
---     of the 20 ms tick and matches the reference strobe at about 7 Hz).
+--   * Pulse period: 120 ms (O.jitter, 10 % spread; a multiple of the 20 ms
+--     tick, so the live loop lands on 120-140 ms and matches the reference
+--     strobe at about 8 Hz).
 --   * Particles: one hard token bucket at 36 particles/s, capacity 20,
 --     shared across every target. A single target pulse spends up to 16
 --     tokens; recipe parts (burst, smoke) are emitted first, then the shell
---     halo and ring consume the remainder.
---   * No explosion bucket exists: this module never calls AddExplosion.
+--     halo and ring consume the remainder. Guarded delivery only.
+--   * Explosions: one hard token bucket at 12 explosions/s, capacity 3,
+--     shared across every target. One pulse spends one token per target; a
+--     pulse with less than one token is throttled and emits nothing.
+--     Unguarded delivery only.
 --
 -- CLIENT SURFACE
 --
 --   * No DrawRect, no Animpostfx, no local screen effect. The flash is the
---     networked burst and the networked particle shell only.
+--     networked engine blast or the networked particle burst and shell.
 --
 -- TARGET RULES
 --
@@ -29749,28 +29819,41 @@ local FL = (function(O,Menu)
 --
 -- RESIDUAL SURFACE
 --
---   * A server that disables the auto-white-list and does not answer
---     __WaveShield:CreateParticle (or rejects the request) leaves only
---     statically listed effects: the burst and the smoke are dropped and the
---     pulse stays silent. The module never emits an unconfirmed hash because
---     the AI branch reports an unlisted hash older than 120 s.
---   * A custom resource that logs raw ptFxEvent packets sees the burst and
---     smoke hashes plus the source; a server-side log cannot be hidden
---     client-side and this module does not paint a local overlay to fake one.
---   * The target sees the white flash and can report it; the burst carries no
---     damage, sound, entity, event or camera shake.
+--   * Guarded server, particle recipe: a server that disables the
+--     auto-white-list and does not answer __WaveShield:CreateParticle (or
+--     rejects the request) leaves only statically listed effects: the burst
+--     and the smoke are dropped and the pulse stays silent. The module never
+--     emits an unconfirmed hash because the AI branch reports an unlisted
+--     hash older than 120 s.
+--   * Guarded server, particle recipe: a custom resource that logs raw
+--     ptFxEvent packets sees the burst and smoke hashes plus the source; a
+--     server-side log cannot be hidden client-side and this module does not
+--     paint a local overlay to fake one.
+--   * Unguarded server, engine blast: the blast is a normal type-78
+--     explosionEvent from the victim's head position. Every client in range
+--     renders the vanilla flashbang and the server sees one explosionEvent
+--     per pulse per target (12/s bucket, capacity 3, no damage or shake
+--     added by the module). The target can report the flash.
+--   * The target sees the white flash and can report it; the particle
+--     recipe carries no damage, sound, entity, event or camera shake.
 -- ============================================================================
 
 local FL = {}
 
 local PERIOD_MS = 440
 local PERIOD_SPREAD = 0.15
-local PULSE_PERIOD_MS = 140
+local PULSE_PERIOD_MS = 120
 local PULSE_PERIOD_SPREAD = 0.10
 local REACH_MAX = 300.0
 local SAFE_DIST = 0.0
 local TICK_MS = 20
 local MAX_SCALE = 10.0
+local FLASH_EXPLOSION_TYPE = 78
+local FLASH_EXPLOSION_DAMAGE_SCALE = 1.0
+local FLASH_EXPLOSION_Z_OFFSET = 0.5
+local FLASH_EXPLOSION_CAMERA_SHAKE = 0.0
+local EXPLOSION_TOKEN_CAPACITY = 3.0
+local EXPLOSION_TOKEN_REFILL_PER_SEC = 12.0
 local SHELL_AXIS_SCALE = 8.0
 local SHELL_RING_SCALE = 7.0
 local MAX_PARTICLES_PER_PULSE = 16
@@ -29876,10 +29959,12 @@ end
 
 FL.methods = {
     {
-        -- The single method. It is the reference capture rebuilt on the
-        -- particle layer: one starburst per target at the head (the proven
-        -- Network Flash route, asset intrinsic white) plus the white smoke
-        -- head and shell. There is no camera-flash part and no AddExplosion.
+        -- The single method. Unguarded servers get the engine blast
+        -- (type 78 at the head + 0.5 m); any readable policy or running
+        -- WaveShield gets the guarded particle plate: one starburst per
+        -- target at the head (the proven Network Flash route, asset
+        -- intrinsic white) plus the white smoke head and shell. There is no
+        -- camera-flash part in either delivery.
         name = "Explosion", kind = "ptfx", safe = false,
         period = PULSE_PERIOD_MS,
         spread = PULSE_PERIOD_SPREAD,
@@ -29912,11 +29997,13 @@ FL.maxScale = MAX_SCALE
 FL.localOnly = false
 FL.tokens = TOKEN_CAPACITY
 FL.tokenAt = 0
+FL.expTokens = EXPLOSION_TOKEN_CAPACITY
+FL.expTokenAt = 0
 FL.networkFlashActive = false
 FL.pulse = 0
 FL.lastBurst = 0
 FL.stats = { flashes = 0, skips = 0, fails = 0, particles = 0,
-    throttled = 0, networkFlashes = 0 }
+    throttled = 0, networkFlashes = 0, explosions = 0 }
 
 local function now()
     return GetGameTimer()
@@ -29956,6 +30043,36 @@ local function spendTokens(count)
     local tokens = (tonumber(FL.tokens) or 0.0) - (tonumber(count) or 0)
     if tokens < 0.0 then tokens = 0.0 end
     FL.tokens = tokens
+end
+
+-- Hard rate governor for the unguarded engine blast: 12 explosions/s,
+-- capacity 3, shared across targets. Same arithmetic as the particle bucket:
+-- a clock that moves backwards refills to capacity, and each target of a
+-- pulse costs one token. A pulse that cannot afford one token is throttled
+-- instead of emitting a partial blast.
+local function refillExplosionTokens()
+    local current = now()
+    local at = tonumber(FL.expTokenAt) or 0
+    if at <= 0 or current < at then
+        FL.expTokens = EXPLOSION_TOKEN_CAPACITY
+    else
+        local elapsed = (current - at) / 1000.0
+        if elapsed > 0.0 then
+            local tokens = (tonumber(FL.expTokens) or 0.0)
+                + elapsed * EXPLOSION_TOKEN_REFILL_PER_SEC
+            if tokens > EXPLOSION_TOKEN_CAPACITY then
+                tokens = EXPLOSION_TOKEN_CAPACITY
+            end
+            FL.expTokens = tokens
+        end
+    end
+    FL.expTokenAt = current
+end
+
+local function spendExplosionTokens(count)
+    local tokens = (tonumber(FL.expTokens) or 0.0) - (tonumber(count) or 0)
+    if tokens < 0.0 then tokens = 0.0 end
+    FL.expTokens = tokens
 end
 
 local function decodeState(value)
@@ -30619,6 +30736,18 @@ local function resolveDelivery(cfg)
     -- the white smoke through the same gate; when even that route is denied
     -- the pulse is silent instead of emitting an unlisted hash.
     return fallbackDelivery(cfg, method)
+end
+
+-- The engine blast is the unguarded delivery: no readable Explosions policy
+-- and no WaveShield resource running. A positive damageScale enters every
+-- explosion guard (CancelAllExplosions, limiter, blacklist, audible and
+-- invisible detection), so the moment any Explosions policy is readable or a
+-- WaveShield resource is started the pulse stays on the particle plate and
+-- AddExplosion is never called.
+local function explosionAllowed(cfg)
+    local ex = cfg and cfg.Explosions
+    if type(ex) == "table" then return false end
+    return not waveShieldStarted()
 end
 
 local function coordsOf(entity)
@@ -31351,6 +31480,7 @@ local function tickCore()
     FL.maxScale = maxScale
     local selectedMethod = currentMethod()
     local effective = resolveDelivery(cfg)
+    local explosion = explosionAllowed(cfg)
     if effective and FL.needsWire and type(effective.parts) == "table" then
         local hashes = {}
         for i = 1, #effective.parts do
@@ -31375,7 +31505,7 @@ local function tickCore()
     FL.lastEffect = effective and effective.parts
         and effective.parts[1] and effective.parts[1].effect or nil
     FL.networkFlashActive = false
-    if effective and type(effective.parts) == "table" then
+    if not explosion and effective and type(effective.parts) == "table" then
         for i = 1, #effective.parts do
             local part = effective.parts[i]
             if part and part.effect == WHITE_FLASH_FX then
@@ -31384,7 +31514,44 @@ local function tickCore()
             end
         end
     end
-    if effective then
+    if effective and explosion then
+        -- Unguarded delivery: one engine blast per target at the head. The
+        -- explosion bucket is the crash ceiling (12/s, cap 3); the particle
+        -- bucket is not touched on this route.
+        refillExplosionTokens()
+        local blastBudget = math.floor((tonumber(FL.expTokens) or 0.0) + 1e-6)
+        if blastBudget < 1 then
+            throttled = true
+            FL.stats.throttled = (tonumber(FL.stats.throttled) or 0) + 1
+        else
+            local audible = type(O) == "table" and O.cyberacArmed == true
+            local sent = 0
+            for i = 1, #alive do
+                if blastBudget <= 0 then break end
+                local aim = alive[i].aim or alive[i].coords
+                local x = aim and tonumber(aim.headX or aim.x)
+                local y = aim and tonumber(aim.headY or aim.y)
+                local z = aim and tonumber(aim.headZ or aim.z)
+                if x and y and z then
+                    local ok = pcall(AddExplosion, x, y,
+                        z + FLASH_EXPLOSION_Z_OFFSET, FLASH_EXPLOSION_TYPE,
+                        FLASH_EXPLOSION_DAMAGE_SCALE, audible, false,
+                        FLASH_EXPLOSION_CAMERA_SHAKE)
+                    if ok then
+                        blastBudget = blastBudget - 1
+                        sent = sent + 1
+                    end
+                end
+            end
+            if sent > 0 then
+                spendExplosionTokens(sent)
+                FL.lastBurst = sent
+                FL.stats.explosions = (tonumber(FL.stats.explosions) or 0)
+                    + sent
+                emitted = true
+            end
+        end
+    elseif effective then
         -- The particle bucket is the crash ceiling. It is refilled at pulse
         -- time rather than every scheduler tick, which is equivalent for a
         -- token bucket and keeps the idle tick free of arithmetic.
@@ -31489,6 +31656,10 @@ function FL.start()
     if (tonumber(FL.tokenAt) or 0) <= 0 then
         FL.tokens = TOKEN_CAPACITY
         FL.tokenAt = now()
+    end
+    if (tonumber(FL.expTokenAt) or 0) <= 0 then
+        FL.expTokens = EXPLOSION_TOKEN_CAPACITY
+        FL.expTokenAt = now()
     end
     FL.networkFlashActive = false
     FL.pulse = 0
@@ -37586,16 +37757,27 @@ local N = (function(O,B)
 --
 -- Pose: both rows use TASK_PLAY_ANIM with the base-game skydive@freefall
 -- dictionary and free_forward_anim clip. No Clip (Undetect and Detect alike)
--- uses flags 1 = AF_LOOPING: the full-body layer is what carries the horizontal
--- root orientation and therefore the spread-eagle skyfall silhouette the
--- operator's reference shows. The old upper-body layer only spread the arms and
--- left the capsule vertical (flags 49). Naruto keeps flags 1|16|32 = 49
--- (AF_LOOPING|AF_UPPERBODY|AF_SECONDARY) because it must run with its legs on
--- locomotion. Both rows repair the clip on a 500 ms cadence when a task reset
--- drops it. Neither row has a landing transition, an automatic parachute or a
--- forced velocity. TASK_SKY_DIVE is deliberately rejected at ground level
--- because live feedback showed it landing, sliding, standing up and deploying a
--- parachute immediately.
+-- takes the full-body clip in one of two layer identities:
+--   * air layer (height above ground > NOCLIP_PRIMARY_BAND, whether armed
+--     there or promoted on the way up): a primary AF_LOOPING task (flags 1)
+--     that replaces the engine's skydive/fall task;
+--   * ground layer (arm at or below the band, or a descent through
+--     NOCLIP_FLOOR + 1 m): a secondary AF_LOOPING|AF_SECONDARY layer (flags 33)
+--     over the live movement task.
+-- The primary task removes the engine task that integrates velocity; a ped
+-- armed at road level and left in a primary loop hovered in the clip and never
+-- took off. The secondary full-body layer shows the same horizontal silhouette
+-- while the on-foot/air task stays alive, so the written velocity still moves
+-- the body. Once the lift carries the ped above the band the layer is promoted
+-- to the primary loop, so high flight runs with no engine movement task under
+-- the pose; an air session that descends to the drop band swaps back to the
+-- secondary layer once, with a clear to return the movement task.
+-- Naruto keeps flags 1|16|32 = 49 (AF_LOOPING|AF_UPPERBODY|AF_SECONDARY)
+-- because it must run with its legs on locomotion. Both rows repair the clip on
+-- a 500 ms cadence when a task reset drops it. Neither row has a landing
+-- transition or an automatic parachute. TASK_SKY_DIVE is deliberately rejected
+-- at ground level because live feedback showed it landing, sliding, standing up
+-- and deploying a parachute immediately.
 --
 -- Two layers, strongest genuine state first:
 --
@@ -37645,6 +37827,11 @@ local N = (function(O,B)
 --   HAS_ANIM_DICT_LOADED     0xD031A9162D01088C  (char*) -> BOOL
 --   REMOVE_ANIM_DICT         0xF66A602F829E2A06  (char*)
 --   CLEAR_PED_TASKS          0xE1EF3C1216AFF2CD  (Ped) -> void
+--   CLEAR_PED_TASKS_IMMEDIATELY 0xAAA34F8A7CB32098 (Ped) -> void
+--     No Clip arm takeover: ends the engine skydive/landing/get-up task;
+--     falls back to CLEAR_PED_TASKS if the runtime refuses it
+--   TASK_JUMP                0x0AE4086104E067B1  (Ped, BOOL unused) -> void
+--     bounded ground-boot fallback after the Z probe sees no rise (max 3)
 --   SET_PED_CAN_RAGDOLL      0xB128377056A54E2A  (Ped, BOOL) -> void
 --   SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT 0xDF993EE5E90ABA25 (Ped, BOOL) -> void
 --   SET_PED_RAGDOLL_ON_COLLISION 0xF0A4F1BBF4FA7497 (Ped, BOOL) -> void
@@ -37653,6 +37840,8 @@ local N = (function(O,B)
 --   SET_PED_MOVE_RATE_OVERRIDE 0x085BF80FA50A39D1 (Ped, float) -> void
 --   IS_ENTITY_PLAYING_ANIM   0x1F0B79228E461EC9  (Entity, char*, char*, int) -> BOOL
 --   GET_ENTITY_SPEED         0xD5037BA82E12416F  (Entity) -> float
+--   GET_ENTITY_VELOCITY      0x4805D2B1D8CF94A9  (Entity) -> Vector3
+--     read-only Z probe for the clearance lead and the boot fallback
 --   SET_PED_GRAVITY          0x9FF447B6B6AD960A  (Ped, BOOL) -> void
 --   SET_ENTITY_HAS_GRAVITY   0x4A4722448F18EEF5  (Entity, BOOL) -> void
 --     entity-level backstop when the ped flag is ignored; restored on stop
@@ -37687,23 +37876,49 @@ local N = (function(O,B)
 -- Masters preview for free_forward_anim shows the arms-out arch. This is
 -- evidence, not a guessed clip.
 --
--- The No Clip pose is a primary full-body task. Movement does not depend on the
--- on-foot task: the module reads the controls natively and writes
--- SET_ENTITY_VELOCITY every tick, so the free-flight line keeps translating
--- while the clip owns the skeleton. The freefall clip is also what spawns the
--- wind-trail PTFX; that is part of the skyfall silhouette the operator asked
--- for. A task reset can restart the clip on a prop contact, and the 500 ms
--- repair pass re-lays it without a CLEAR_PED_TASKS loop.
+-- The No Clip ground layer is a secondary full-body task; the movement task
+-- stays alive and integrates the SET_ENTITY_VELOCITY written every tick. A
+-- primary loop owns the skeleton but removes that task: the primary air layer
+-- is used above NOCLIP_PRIMARY_BAND (armed there, or promoted on the way up)
+-- and is swapped to the secondary layer at NOCLIP_FLOOR + 1 m on the way down.
+-- The freefall clip is also what spawns the wind-trail
+-- PTFX; that is part of the skyfall silhouette the operator asked for. A task
+-- reset can restart or drop the clip on a prop contact, and the 500 ms repair
+-- pass re-lays it without a CLEAR_PED_TASKS loop.
 --
--- Fire while flying. The full-body layer owns the skeleton, so the engine
--- cannot start the aim task while it runs. Holding aim or attack swaps the
--- same clip to the upper-body secondary layer (flags 49) for the aim window:
--- one CLEAR_PED_TASKS returns the on-foot task, then TASK_PLAY_ANIM layers the
--- pose above it. The engine's own aim and fire tasks take the upper-body slot,
--- exactly as they do over a normal emote. Releasing the controls restores the
--- full-body loop after a short grace. No bullet native, event, entity or
--- damage write is added: the fire path is the game's own, and the only calls
--- are the CLEAR_PED_TASKS / TASK_PLAY_ANIM pair the module already owns.
+-- Fire while flying. With the primary air layer the full-body clip owns the
+-- skeleton, so the engine cannot start the aim task while it runs; holding aim
+-- or attack clears that task once to return the body, then layers the same clip
+-- as the upper-body secondary (flags 49). Releasing clears and restores the
+-- primary loop after a graceful delay. With the ground secondary baseline the
+-- on-foot task is already alive: the swap to 49 and back to 33 is a single
+-- TASK_PLAY_ANIM replacement and never clears the task, so a click cannot
+-- stumble the ped or drop it into a get-up. The engine's own aim and fire tasks
+-- take the upper-body slot, exactly as they do over a normal emote. Menu clicks
+-- are ignored: the window never opens while Menu.Visible or Menu.InputOpen is
+-- true, and the raw button fallback must be held RAW_AIM_HOLD_MS so a row
+-- toggle never becomes an aim window. No bullet native, event, entity or damage
+-- write is added: the fire path is the game's own.
+--
+-- Ground takeoff. A No Clip arm first ends the engine's task tree with
+-- CLEAR_PED_TASKS_IMMEDIATELY (falling back to CLEAR_PED_TASKS), so a skydive,
+-- landing, get-up or ragdoll task cannot keep driving the body; the first tick
+-- then replaces the inherited fall velocity. No Clip uses SET_ENTITY_VELOCITY
+-- as its only motion output: NOCLIP_LIFT = 12 m/s, the same vertical value the
+-- live-tested Spinbot flight uses (inside the guard's 14 m/s on-foot ceiling).
+-- The per-frame gate re-writes the command and the gravity/collision/ragdoll
+-- flags while the clearance band holds the ped, because the on-foot task can
+-- zero a 30 ms tick between scheduler frames. A read-only Z probe watches for a
+-- runtime that erases the Z write: after 180 ms of commanded lift with no
+-- measured rise, the module clears the tasks and calls TASK_JUMP, the game's
+-- own jump into the air state, then re-lays the pose; the probe backs off
+-- 900 ms and tries at most 3 times per grounded episode. No coordinate is ever
+-- written and there is no position fallback: if a runtime refuses both the
+-- velocity path and TASK_JUMP, takeoff fails closed (pose held, no lift) rather
+-- than writing a position. Residual risk: the boot jump is a task transition
+-- (no entity, event or hook) and may be visible for a frame if the pose re-lay
+-- is late; all reads stay covered by the scoped hooks and the finite sensor
+-- surface is unchanged.
 --
 -- Naruto keeps the animation as a SECONDARY task: AF_SECONDARY (32) layers the
 -- pose over the primary movement task and AF_UPPERBODY (16) masks it to the
@@ -37756,11 +37971,19 @@ local PROBE_DROP = 4.0
 -- for free_forward_anim matches it, while free_forward has the arms swept down.
 local ANIM_DICT = "skydive@freefall"
 local ANIM_CLIP = "free_forward_anim"
--- No Clip: flags 1 = AF_LOOPING, full body. The clip's root carries the
--- horizontal freefall orientation; masking it to the upper body leaves the
--- capsule vertical and only spreads the arms, which is the wrong silhouette.
--- Both No Clip profiles (Undetect and Detect) use this layer.
+-- No Clip air layer: flags 1 = AF_LOOPING, full-body primary task. The clip's
+-- root carries the horizontal freefall orientation; used only when the arm
+-- starts above NOCLIP_PRIMARY_BAND. Both No Clip profiles (Undetect and Detect)
+-- use whichever layer the height selects.
 local ANIM_FLAGS_NOCLIP = 1 -- AF_LOOPING
+-- No Clip ground layer: flags 33 = AF_LOOPING | AF_SECONDARY, full-body clip.
+-- AF_SECONDARY layers the clip over the live movement task without AF_UPPERBODY
+-- masking the legs, so the on-foot/air task that integrates the velocity write
+-- stays alive and the whole skeleton takes the clip. The live menu references
+-- use the same 33 flags for full-body carry/piggyback anims that persist while
+-- moving. This is the layer for a ground arm and for a descent through
+-- NOCLIP_FLOOR + 1 m.
+local ANIM_FLAGS_NOCLIP_BODY = 1 | 32 -- 33: AF_LOOPING|AF_SECONDARY
 -- Naruto: flags 49 = AF_LOOPING | AF_UPPERBODY | AF_SECONDARY. The GTAForums
 -- flag table documents 48-49 as "torso animation, legs can walk"; 49 adds
 -- looping. AF_SECONDARY layers the pose above the primary on-foot task and
@@ -37790,7 +38013,16 @@ local NARUTO_BAND = 0.35
 local NARUTO_LIFT = 4.0
 local NARUTO_SINK = 6.0
 local NOCLIP_FLOOR = 2.0
-local NOCLIP_LIFT = 6.0
+-- Vertical lift commanded under the floor band. 12 m/s is the live-tested
+-- Spinbot vertical value and stays under the guard's 14 m/s on-foot ceiling.
+local NOCLIP_LIFT = 12.0
+-- A No Clip arm above this height chooses the primary air layer; at or below
+-- it the ground layer (AF_SECONDARY) keeps the movement task alive. The layer
+-- is height-driven in both directions: a ground session that rises above this
+-- band promotes to the primary air loop once (clear + flags 1), and an air
+-- session that descends to NOCLIP_FLOOR + 1 m drops to the ground layer once
+-- (clear + flags 33). The 0.5 m gap between the two thresholds is hysteresis.
+local NOCLIP_PRIMARY_BAND = 3.5
 
 -- Movement profile.
 local FWD_SPEED = 28.0
@@ -37851,6 +38083,9 @@ local VK_LBUTTON, VK_RBUTTON = 0x01, 0x02
 -- a minimum gap between two layer swaps.
 local SHOOT_RELEASE_MS = 350
 local SHOOT_SWITCH_MS = 120
+-- A raw mouse-button fallback must stay down this long before it opens the aim
+-- window; a menu-row click is shorter and cannot flip the pose layer.
+local RAW_AIM_HOLD_MS = 140
 
 N.active = false
 N.mode = MODE_NOCLIP
@@ -37892,6 +38127,19 @@ N.probeAt = 0
 N.poseUpper = false
 N.aimReleaseAt = 0
 N.aimSwitchAt = 0
+N.aimRawAt = 0
+-- No Clip pose-layer and ground-takeoff state. posePrimary selects the primary
+-- air loop; floorHold keeps the per-frame gate writing while in the floor band;
+-- floorLift means the lift itself is commanded; the lift probe fields drive the
+-- bounded TASK_JUMP boot when the Z write is erased.
+N.posePrimary = false
+N.floorHold = false
+N.floorLift = false
+N.liftSince = 0
+N.liftProbeAt = 0
+N.liftZ0 = 0.0
+N.bootTries = 0
+N.bootNext = 0
 local motionStopped = false
 
 -- Profile-row state. The row is resolved through the chunk-local FindItem
@@ -38112,6 +38360,15 @@ local function cleanupMotion()
     N.poseUpper = false
     N.aimReleaseAt = 0
     N.aimSwitchAt = 0
+    N.aimRawAt = 0
+    N.posePrimary = false
+    N.floorHold = false
+    N.floorLift = false
+    N.liftSince = 0
+    N.liftProbeAt = 0
+    N.liftZ0 = 0.0
+    N.bootTries = 0
+    N.bootNext = 0
     N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
     clearSpeedCover()
 end
@@ -38146,7 +38403,19 @@ end
 
 local function poseFlags()
     if N.mode == MODE_NARUTO then return ANIM_FLAGS_NARUTO end
-    return N.poseUpper and ANIM_FLAGS_UPPER or ANIM_FLAGS_NOCLIP
+    if N.poseUpper then return ANIM_FLAGS_UPPER end
+    if N.posePrimary then return ANIM_FLAGS_NOCLIP end
+    return ANIM_FLAGS_NOCLIP_BODY
+end
+
+-- No Clip takeover: end the engine's own skydive, landing, get-up or ragdoll
+-- task immediately so the arm's velocity write is the only motion source. If
+-- the runtime does not expose the immediate variant, fall back to the plain
+-- clear. Both are existing task natives; this adds no event, entity or hook.
+local function clearTasksNow(ped)
+    if not pcall(ClearPedTasksImmediately, ped) then
+        pcall(ClearPedTasks, ped)
+    end
 end
 
 -- ---------------------------------------------------------------------------
@@ -38192,6 +38461,15 @@ local function parkEffect(reason)
     N.poseUpper = false
     N.aimReleaseAt = 0
     N.aimSwitchAt = 0
+    N.aimRawAt = 0
+    N.posePrimary = false
+    N.floorHold = false
+    N.floorLift = false
+    N.liftSince = 0
+    N.liftProbeAt = 0
+    N.liftZ0 = 0.0
+    N.bootTries = 0
+    N.bootNext = 0
     N.animCheckAt = 0
     N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
     motionStopped = true
@@ -38225,10 +38503,25 @@ local function resumeEffect(ped, now)
     end
     N.poseApplied = false
     N.poseUpper = false
+    -- Resume is another arm as far as pose identity is concerned: a ground
+    -- resume takes the secondary full-body layer so the live movement task
+    -- integrates the velocity write; an air resume above the band takes the
+    -- primary loop.
+    local okResumeH, resumeH = pcall(GetEntityHeightAboveGround, ped)
+    N.posePrimary = N.mode == MODE_NOCLIP and okResumeH
+        and type(resumeH) == "number" and resumeH > NOCLIP_PRIMARY_BAND
     N.posePending = poseWanted()
     N.poseAt = now
     N.aimReleaseAt = 0
     N.aimSwitchAt = 0
+    N.aimRawAt = 0
+    N.floorHold = false
+    N.floorLift = false
+    N.liftSince = 0
+    N.liftProbeAt = 0
+    N.liftZ0 = 0.0
+    N.bootTries = 0
+    N.bootNext = 0
     N.animCheckAt = 0
     N.gravityNext = 0
     N.probeAt = 0
@@ -38238,21 +38531,25 @@ local function resumeEffect(ped, now)
     O.log("air noclip resumed (%s)", N.mode)
 end
 
--- Swap the No Clip layer. The full-body loop is a primary script task, so the
--- on-foot task is gone while it runs and the engine cannot start the aim task.
--- Clearing once returns the on-foot task; the upper-body secondary then layers
--- the same clip above it and the engine's own aim/fire tasks take the upper
--- body. Clearing again on release removes the layer and the full-body loop is
--- re-laid. Both calls are the module's existing primitives: no new native, no
--- event, no entity, no damage or bullet write.
+-- Swap the No Clip layer. A primary air loop owns the skeleton, so the engine
+-- cannot start the aim task while it runs; one CLEAR_PED_TASKS returns the body
+-- and the upper-body secondary (49) layers the clip above the movement task.
+-- The ground layer is already secondary: the swap to 49 and back to 33 is a
+-- single TASK_PLAY_ANIM replacement and never clears the task, so no menu click
+-- can drop the body into a stumble or a get-up. The engine's own aim/fire task
+-- takes the upper-body slot in both cases. No new native, event, entity, damage
+-- or bullet write is added.
 local function setPoseUpper(ped, upper, now)
-    pcall(ClearPedTasks, ped)
-    local flags = upper and ANIM_FLAGS_UPPER or ANIM_FLAGS_NOCLIP
+    upper = upper and true or false
+    local primaryBase = N.posePrimary and N.mode == MODE_NOCLIP
+    if primaryBase then pcall(ClearPedTasks, ped) end
+    N.poseUpper = upper
+    local flags = poseFlags()
     local okAnim = pcall(TaskPlayAnim, ped, ANIM_DICT, ANIM_CLIP,
         8.0, 8.0, -1, flags, 1.0, false, false, false)
-    -- A refused task falls back to the full-body layer on the next repair pass
+    -- A refused task falls back to the baseline layer on the next repair pass
     -- instead of leaving poseUpper latched with no pose behind it.
-    N.poseUpper = okAnim and upper or false
+    N.poseUpper = (okAnim and upper) or false
     N.poseApplied = okAnim and true or false
     N.posePending = not okAnim
     N.poseAt = now
@@ -38260,6 +38557,62 @@ local function setPoseUpper(ped, upper, now)
     N.aimSwitchAt = now
     if okAnim then N.taskStarted = true end
     return okAnim
+end
+
+-- An air-armed primary session descending into the drop band gives the movement
+-- task back: clearing returns the on-foot/air task, and the same clip is laid
+-- as a secondary full-body layer over it. One-shot unless a resume picks primary
+-- again. The on-foot task zeroes a velocity write while the capsule is grounded
+-- and a primary anim loop is the active task; the secondary layer avoids that
+-- state instead of fighting it with a per-frame write.
+local function dropToSecondary(ped, now)
+    if not N.posePrimary or N.mode ~= MODE_NOCLIP then return end
+    N.posePrimary = false
+    pcall(ClearPedTasks, ped)
+    local flags = poseFlags()
+    local okAnim = pcall(TaskPlayAnim, ped, ANIM_DICT, ANIM_CLIP,
+        8.0, 8.0, -1, flags, 1.0, false, false, false)
+    if okAnim then
+        N.poseApplied = true
+        N.posePending = false
+        N.animCheckAt = now + ANIM_CHECK_MS
+        N.taskStarted = true
+    else
+        N.poseApplied = false
+        N.posePending = true
+        N.poseAt = now
+    end
+    N.aimSwitchAt = now + SHOOT_SWITCH_MS
+    O.log("air noclip ground layer (flags %d)", flags)
+end
+
+-- The symmetric promotion: a ground-armed session that has actually left the
+-- floor (lift, or the boot jump, carried it above NOCLIP_PRIMARY_BAND) returns
+-- to the primary air loop. The movement task is cleared in the air where no
+-- ground stumble exists, the freefall clip is laid with flags 1, and a latched
+-- upper-body aim layer is dropped so the aim window can re-open on its own
+-- cadence over the primary baseline. One-shot until a descent drops again.
+local function raiseToPrimary(ped, now)
+    if N.posePrimary or N.mode ~= MODE_NOCLIP then return end
+    N.posePrimary = true
+    N.poseUpper = false
+    N.aimReleaseAt = 0
+    pcall(ClearPedTasks, ped)
+    local flags = poseFlags()
+    local okAnim = pcall(TaskPlayAnim, ped, ANIM_DICT, ANIM_CLIP,
+        8.0, 8.0, -1, flags, 1.0, false, false, false)
+    if okAnim then
+        N.poseApplied = true
+        N.posePending = false
+        N.animCheckAt = now + ANIM_CHECK_MS
+        N.taskStarted = true
+    else
+        N.poseApplied = false
+        N.posePending = true
+        N.poseAt = now
+    end
+    N.aimSwitchAt = now + SHOOT_SWITCH_MS
+    O.log("air noclip air layer (flags %d)", flags)
 end
 
 function N.arm(mode)
@@ -38321,6 +38674,15 @@ function N.arm(mode)
     N.poseUpper = false
     N.aimReleaseAt = 0
     N.aimSwitchAt = 0
+    N.aimRawAt = 0
+    N.posePrimary = false
+    N.floorHold = false
+    N.floorLift = false
+    N.liftSince = 0
+    N.liftProbeAt = 0
+    N.liftZ0 = 0.0
+    N.bootTries = 0
+    N.bootNext = 0
     N.gravityOff = false
     N.entityGravityOff = false
     N.ragdollOff = false
@@ -38385,11 +38747,27 @@ function N.arm(mode)
     -- Clear a stale locomotion multiplier from an interrupted previous session.
     pcall(SetPedMoveRateOverride, ped, 1.0)
 
-    -- Verified base-game freefall pose. No Clip uses the full-body loop, which
-    -- carries the horizontal skyfall silhouette; Naruto uses the upper-body
-    -- secondary layer so its legs stay on locomotion. The dictionary is
-    -- requested for both modes. TaskPlayAnim has no landing transition, no auto
-    -- parachute and no forced velocity, unlike TaskSkyDive at ground level.
+    -- No Clip takeover: at arm end the engine's skydive, landing, get-up or
+    -- ragdoll task immediately. Without it an arm in freefall leaves the fall
+    -- task running and the ped keeps dropping until the ground; at ground it
+    -- leaves the landing/get-up task fighting the pose. The inherited fall
+    -- speed is replaced by the first tick's SetEntityVelocity write. Naruto
+    -- layers its upper-body pose over the normal run and clears nothing.
+    if N.mode == MODE_NOCLIP then
+        clearTasksNow(ped)
+    end
+    -- Choose the layer from the real height: above the band the ped is in the
+    -- air and the primary loop replaces the engine task; at or below it the
+    -- ground layer (flags 33) layers the clip over the live movement task.
+    local okArmH, armH = pcall(GetEntityHeightAboveGround, ped)
+    N.posePrimary = N.mode == MODE_NOCLIP and okArmH
+        and type(armH) == "number" and armH > NOCLIP_PRIMARY_BAND
+
+    -- Verified base-game freefall pose. No Clip's layer is chosen above;
+    -- Naruto uses the upper-body secondary layer so its legs stay on
+    -- locomotion. The dictionary is requested for both modes. TaskPlayAnim has
+    -- no landing transition, no auto parachute and no forced velocity, unlike
+    -- TaskSkyDive at ground level.
     local okRequest = pcall(RequestAnimDict, ANIM_DICT)
     if not okRequest then
         cleanupMotion()
@@ -38453,6 +38831,15 @@ function N.stop(reason)
     N.poseUpper = false
     N.aimReleaseAt = 0
     N.aimSwitchAt = 0
+    N.aimRawAt = 0
+    N.posePrimary = false
+    N.floorHold = false
+    N.floorLift = false
+    N.liftSince = 0
+    N.liftProbeAt = 0
+    N.liftZ0 = 0.0
+    N.bootTries = 0
+    N.bootNext = 0
     N.lastTickAt = 0
     N.armAt = 0
     N.vx, N.vy, N.vz = 0.0, 0.0, 0.0
@@ -38752,17 +39139,38 @@ function N.tick(now)
     end
 
     -- Aim window. No Clip only: Naruto already runs the upper-body layer and
-    -- the engine's aim task takes the upper body there. The full-body No Clip
-    -- loop owns the skeleton and blocks aiming, so a held aim or attack swaps
-    -- to the upper-body layer for the duration of the window. The release
-    -- grace keeps the layer across a brief release between shots; the switch
-    -- floor keeps the two layers from thrashing. Turning the row off while
-    -- the layer is up restores the full-body loop on the next tick.
+    -- the engine's aim task takes the upper body there. With the primary air
+    -- loop the full-body clip owns the skeleton and blocks aiming, so a held
+    -- aim or attack swaps to the upper-body layer (setPoseUpper clears once).
+    -- With the ground secondary layer the swap is a single TaskPlayAnim and the
+    -- on-foot task is never cleared. The release grace keeps the layer across a
+    -- brief release between shots; the switch floor keeps the two layers from
+    -- thrashing. Turning the row off while the layer is up restores the
+    -- baseline layer on the next tick. Menu clicks are ignored: no window while
+    -- the menu or its input is open, and the raw button fallback must be held
+    -- RAW_AIM_HOLD_MS before it counts, so a row toggle cannot flip the layer.
     if N.mode == MODE_NOCLIP and N.poseApplied and now >= N.aimSwitchAt then
+        local menuOpen = type(Menu) == "table"
+            and (Menu.Visible == true or Menu.InputOpen == true)
         local aimDown = false
-        if N.shoot then
-            aimDown = controlDown(CTL_AIM, VK_RBUTTON)
-                or controlDown(CTL_ATTACK, VK_LBUTTON)
+        if N.shoot and not menuOpen then
+            -- Game controls only (no raw key argument): the raw fallback below
+            -- is the separate held-button path, read only when the game
+            -- controls did not answer.
+            aimDown = controlDown(CTL_AIM) or controlDown(CTL_ATTACK)
+            if aimDown then
+                N.aimRawAt = 0
+            else
+                local rawAim = rawKeyDown(VK_RBUTTON) or rawKeyDown(VK_LBUTTON)
+                if rawAim then
+                    if N.aimRawAt == 0 then N.aimRawAt = now end
+                    if now - N.aimRawAt >= RAW_AIM_HOLD_MS then aimDown = true end
+                else
+                    N.aimRawAt = 0
+                end
+            end
+        else
+            N.aimRawAt = 0
         end
         if aimDown then
             N.aimReleaseAt = now + SHOOT_RELEASE_MS
@@ -38887,11 +39295,25 @@ function N.tick(now)
     -- velocity correction only: no coordinate write and no freeze. The prop
     -- probe below is a read plus a velocity lift, never a position write.
     -- Naruto rides a low band and follows the terrain down slopes; No Clip
-    -- keeps a hard floor so it never lands. The per-frame gate keeps collision
-    -- disabled, so the clearance only has to keep the free-flight above ground.
+    -- keeps a hard floor so it never lands. The per-frame gate re-writes the
+    -- command while the floor band holds the body, so the on-foot task cannot
+    -- zero a tick between frames.
     local okH, height = pcall(GetEntityHeightAboveGround, ped)
-    if okH and type(height) == "number" then
+    if okH and type(height) == "number" and height ~= height then
+        okH = false
+    end
+    if (not okH or type(height) ~= "number") and O.Ctx
+        and type(O.Ctx.height) == "number" and O.Ctx.height == O.Ctx.height then
+        height = O.Ctx.height
+        okH = true
+    end
+    if not okH or type(height) ~= "number" then
+        N.floorHold = false
+        N.floorLift = false
+    else
         if naruto then
+            N.floorHold = false
+            N.floorLift = false
             if height < NARUTO_CLEARANCE - NARUTO_BAND then
                 if N.vz < NARUTO_LIFT then N.vz = NARUTO_LIFT end
             elseif height > NARUTO_CLEARANCE + NARUTO_BAND then
@@ -38902,13 +39324,100 @@ function N.tick(now)
                 -- the ground and start a landing transition.
                 N.vz = 0.0
             end
-        elseif height < NOCLIP_FLOOR + 1.0 then
-            -- Approach buffer: stop a descent one metre above the floor so the
-            -- capsule never dips into a roof or the ground before the lift
-            -- applies; below the floor, lift.
-            if N.vz < 0.0 then N.vz = 0.0 end
-            if height < NOCLIP_FLOOR and N.vz < NOCLIP_LIFT then
-                N.vz = NOCLIP_LIFT
+        else
+            -- Height-driven layer with hysteresis: descending from an
+            -- air-armed primary session swaps to the secondary full-body layer
+            -- before the floor band so the movement task returns while there
+            -- is still height to spare; climbing out of the band promotes the
+            -- ground layer back to the primary air loop so high flight runs
+            -- with no engine movement task under the pose.
+            if N.posePrimary then
+                if height < NOCLIP_FLOOR + 1.0 then
+                    if N.poseApplied then dropToSecondary(ped, now)
+                    else N.posePrimary = false end
+                end
+            elseif height > NOCLIP_PRIMARY_BAND then
+                if N.poseApplied then raiseToPrimary(ped, now)
+                else N.posePrimary = true end
+            end
+            -- Observed vertical velocity for the approach lead: the engine can
+            -- carry more downward speed than the command after an arm in
+            -- freefall or a steep Detect dive.
+            local vObs = N.vz
+            local okV, ovx, ovy, ovz = pcall(GetEntityVelocity, ped)
+            if okV and type(ovz) == "number" and ovz == ovz and ovz < vObs then
+                vObs = ovz
+            end
+            local fall = vObs < 0.0 and -vObs or 0.0
+            local lead = fall * 0.15
+            if lead > 10.0 then lead = 10.0 end
+            N.floorHold = false
+            N.floorLift = false
+            if height < NOCLIP_FLOOR + 1.5 + lead then
+                N.floorHold = true
+                -- Approach buffer: cancel a descent before the floor so the
+                -- capsule never reaches the ground; below floor + a quarter of
+                -- the lead, command the lift.
+                if N.vz < 0.0 then N.vz = 0.0 end
+                if height < NOCLIP_FLOOR + lead * 0.25 then
+                    N.floorLift = true
+                    if N.vz < NOCLIP_LIFT then N.vz = NOCLIP_LIFT end
+                end
+            else
+                N.liftSince = 0
+                N.liftProbeAt = 0
+                if height > NOCLIP_FLOOR + 1.5 then N.bootTries = 0 end
+            end
+            -- Measured Z probe. If lift has been commanded for 180 ms and the
+            -- capsule has not risen, the engine is erasing the Z write (the
+            -- on-foot ground clamp). Clear the tasks and call the game's own
+            -- TASK_JUMP once to enter the air state, then let the repair pass
+            -- re-lay the current pose layer and the next tick write the
+            -- velocity. Bounded: 3 attempts per grounded episode, 900 ms
+            -- backoff, no coordinate write and no position fallback.
+            if N.floorLift then
+                if N.liftSince == 0 then
+                    N.liftSince = now
+                    N.liftProbeAt = now + 180
+                    local okC, c0 = pcall(GetEntityCoords, ped)
+                    if okC and c0 and type(c0.z) == "number" and c0.z == c0.z then
+                        N.liftZ0 = c0.z
+                    end
+                elseif now >= N.liftProbeAt and now >= N.bootNext then
+                    local okC, c1 = pcall(GetEntityCoords, ped)
+                    if okC and c1 and type(c1.z) == "number" and c1.z == c1.z then
+                        if (c1.z - N.liftZ0) < 0.04 then
+                            if N.bootTries < 3 then
+                                N.bootTries = N.bootTries + 1
+                                N.bootNext = now + 900
+                                N.liftSince = now
+                                N.liftProbeAt = now + 220
+                                N.liftZ0 = c1.z
+                                clearTasksNow(ped)
+                                local okJump = pcall(TaskJump, ped, false)
+                                if not okJump then
+                                    okJump = pcall(TaskJump, ped, false, false, false)
+                                end
+                                -- The clear/jump removed the anim task; drop any
+                                -- upper-body aim layer so the repair pass below
+                                -- re-lays the ground layer this same tick, and
+                                -- let the aim window re-open on its own cadence.
+                                N.poseApplied = false
+                                N.poseUpper = false
+                                N.aimReleaseAt = 0
+                                N.animCheckAt = 0
+                                N.aimSwitchAt = now + SHOOT_SWITCH_MS
+                                O.log("air noclip boot (%s, try %d, jump %s)",
+                                    N.mode, N.bootTries, okJump and "ok" or "failed")
+                            end
+                        else
+                            N.liftSince = 0
+                        end
+                    end
+                end
+            else
+                N.liftSince = 0
+                N.liftProbeAt = 0
             end
         end
     end
@@ -39077,6 +39586,13 @@ end
 -- the 30 ms ticks; a prop then resolves the capsule against the body and the
 -- old behaviour was exactly the visible fight after a contact. Reasserting
 -- every frame is the smallest write that keeps the pass-through true.
+--
+-- Floor band takeoff. While N.floorHold is true (the ped is at or approaching
+-- the No Clip floor) the gate also re-writes the commanded velocity and the
+-- gravity/ragdoll flags each frame. The on-foot movement task can zero a
+-- velocity write between two 30 ms ticks; re-asserting at frame cadence lets
+-- the 12 m/s lift actually leave the ground. Outside the band only the tick
+-- writes velocity, so this adds no steady-state traffic.
 O.every("airnoclip_gate", 0, function()
     if not N.active then return end
     -- A paused arm has the ped seated, dead or replaced: the natives are
@@ -39085,7 +39601,15 @@ O.every("airnoclip_gate", 0, function()
     pcall(DisableControlAction, 0, CTL_UP, true)
     pcall(DisableControlAction, 0, CTL_DOWN, true)
     if N.mode == MODE_NOCLIP and N.ped ~= 0 and N.holdUntil == 0 then
-        pcall(SetEntityCollision, N.ped, false, false)
+        local ped = N.ped
+        pcall(SetEntityCollision, ped, false, false)
+        if N.floorHold and DoesEntityExist(ped) then
+            pcall(SetPedGravity, ped, false)
+            pcall(SetEntityHasGravity, ped, false)
+            pcall(SetPedCanRagdollFromPlayerImpact, ped, false)
+            pcall(SetPedRagdollOnCollision, ped, false)
+            pcall(SetEntityVelocity, ped, N.vx, N.vy, N.vz)
+        end
     end
 end, 0)
 
@@ -41190,8 +41714,14 @@ C.LISTEN_MIN    = 10.0
 C.LISTEN_MAX    = 500.0
 C.DECLARE_MS    = 250
 C.HOLD_MS       = 1000
-C.SEAT_MS       = 600
+-- Seat-ownership window. The seat warp is local and lands in the same frame;
+-- the server's simulation-ownership handoff lands a round-trip later, so a
+-- write sent before NetworkHasControlOfEntity(veh) is true stays local. The
+-- wait loops poll for the grant every SEAT_POLL_MS inside SEAT_MS and are
+-- capped at SEAT_POLLS iterations so a frozen mock clock still terminates.
+C.SEAT_MS       = 1500
 C.SEAT_POLL_MS  = 50
+C.SEAT_POLLS    = 30
 -- The local guards (bounded anti-teleport, LF anti-bring) read one shared
 -- window. A seat entry and its return are declared menu moves; the window is
 -- short on purpose, the guards resume right after the handoff.
@@ -41737,7 +42267,10 @@ H.maintainBody = function(now, ped)
     -- recall pass pulls the body back when the window closes. While the body is
     -- still being re-seated, the suppress window rolls forward with the recall
     -- so the hold never freezes a car the sandbox is handling.
-    if FA.seatVeh ~= 0 then return end
+    -- FA.dance covers the handoff that is still waiting for its ownership
+    -- grant: the body is already in the target car and freezing the chassis
+    -- there would anchor the car the action is about to write.
+    if FA.seatVeh ~= 0 or FA.dance ~= nil then return end
     if FA.recallAt > 0 and now >= FA.recallAt then
         local moved = H.recallBody(ped)
         FA.recallAt = moved and (now + 750) or 0
@@ -43356,11 +43889,22 @@ end
 -- vehicle-attached path the server accepts (f210 != 0), used exactly as the
 -- base menu uses it.
 
+-- Shared control test for the seat handoff and the fast paths. A networked
+-- entity belongs to the client that owns its simulation. A non-networked
+-- (local) entity has no remote owner at all, so nobody can overwrite a local
+-- write and there is no request to send: it counts as owned, the same rule
+-- the loader's other reqCtrl helpers apply. Without that rule the handoff
+-- wait timed out on the vehicles the menu spawns locally.
 H.hasControl = function(entity)
     if not entity or entity == 0 then return false end
     if type(NetworkHasControlOfEntity) ~= "function" then return false end
     local ok, value = pcall(NetworkHasControlOfEntity, entity)
-    return ok and (value == true or value == 1)
+    if ok and (value == true or value == 1) then return true end
+    if type(NetworkGetEntityIsNetworked) == "function" then
+        local okNet, networked = pcall(NetworkGetEntityIsNetworked, entity)
+        if okNet and (networked == false or networked == 0) then return true end
+    end
+    return false
 end
 
 H.seatedAsDriver = function(veh, ped)
@@ -43382,49 +43926,86 @@ H.takeSeat = function(veh, gen)
         local ok, value = pcall(GetPedInVehicleSeat, veh, -1)
         if ok then driver = value end
     end
-    if driver == ped then return true end
+    if driver == ped and H.hasControl(veh) then return true end
 
     H.declareTeleport()
     pcall(SetEntityAsMissionEntity, veh, true, true)
 
-    if driver ~= 0 and driver ~= ped and DoesEntityExist(driver) then
-        pcall(ClearPedTasksImmediately, driver)
-        if type(TaskLeaveVehicle) == "function" then
-            pcall(TaskLeaveVehicle, driver, veh, 16)
+    if driver ~= ped then
+        if driver ~= 0 and driver ~= ped and DoesEntityExist(driver) then
+            pcall(ClearPedTasksImmediately, driver)
+            if type(TaskLeaveVehicle) == "function" then
+                pcall(TaskLeaveVehicle, driver, veh, 16)
+            end
         end
-    end
 
-    pcall(SetPedIntoVehicle, ped, veh, 0)
-    H.wait(10)
-    pcall(NetworkRequestControlOfEntity, veh)
-    if driver ~= 0 and driver ~= ped and DoesEntityExist(driver)
-        and type(DeletePed) == "function" then
-        pcall(DeletePed, driver)
-    end
-    pcall(SetPedIntoVehicle, ped, veh, -1)
-    H.wait(25)
-
-    local start = GetGameTimer()
-    while GetGameTimer() - start < C.SEAT_MS do
-        if not H.alive(gen) then break end
-        if H.seatedAsDriver(veh, ped) then return true end
+        pcall(SetPedIntoVehicle, ped, veh, 0)
+        H.wait(10)
+        pcall(NetworkRequestControlOfEntity, veh)
+        if driver ~= 0 and driver ~= ped and DoesEntityExist(driver)
+            and type(DeletePed) == "function" then
+            pcall(DeletePed, driver)
+        end
         pcall(SetPedIntoVehicle, ped, veh, -1)
-        H.wait(C.SEAT_POLL_MS)
+        H.wait(25)
     end
-    return H.seatedAsDriver(veh, ped)
+
+    -- The seat warp is local and lands at once; the server's simulation
+    -- ownership handoff lands a round-trip later. H.seatedAsDriver alone was
+    -- the old success test, so the helper returned ~35 ms after the warp while
+    -- the grant was still in flight and the caller's writes stayed local -
+    -- the "click twice" bug, where the second click found Hc(veh) true from
+    -- the fast path and worked. Return only once BOTH hold: body in the driver
+    -- seat AND the client owns the entity (NetworkHasControlOfEntity). Poll
+    -- every C.SEAT_POLL_MS inside C.SEAT_MS, capped at C.SEAT_POLLS so a mock
+    -- clock that does not advance still terminates, and re-assert the seat if
+    -- the engine popped the body out while the request was in flight.
+    -- A stopped session never reports a successful handoff, and a body that is
+    -- already in the driver seat without ownership still gets one request: the
+    -- seat is what the server migrates, the request is the same nudge the Kick
+    -- branch sends.
+    if driver == ped then pcall(NetworkRequestControlOfEntity, veh) end
+    local start = GetGameTimer()
+    local polls = 0
+    while true do
+        if not H.alive(gen) then return false end
+        local seated = H.seatedAsDriver(veh, ped)
+        if seated and H.hasControl(veh) then return true end
+        if not seated then pcall(SetPedIntoVehicle, ped, veh, -1) end
+        if polls >= C.SEAT_POLLS or GetGameTimer() - start >= C.SEAT_MS then break end
+        H.wait(C.SEAT_POLL_MS)
+        polls = polls + 1
+    end
+    if not H.alive(gen) then return false end
+    return H.seatedAsDriver(veh, ped) and H.hasControl(veh)
 end
 
 -- Take the driver seat. The seat is the permission: FiveM makes the entering
 -- player the vehicle's simulation owner, so the direct writes that follow are
 -- real state changes, not client-side lies. The pilot is removed by the kick
 -- sequence above; H.endDance puts the body back on its baseline.
-H.beginDance = function(veh, gen)
-    if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
-    if FA.seatVeh == veh then return true end
-    if FA.seatVeh ~= 0 then H.endDance() end
+-- One seat handoff at a time. FA.dance exists from the moment a handoff owns
+-- the body until H.endDance clears it; FA.seatVeh is set only once the seat is
+-- held. A click that lands while another handoff is still waiting for its
+-- grant, or that targets a different car while this session already holds a
+-- seat, is turned back instead of stealing the body from the job that owns
+-- the handoff.
+H.seatAvailable = function(veh)
+    if FA.seatVeh ~= 0 then return FA.seatVeh == veh end
+    return FA.dance == nil
+end
 
+H.beginDance = function(veh, gen)
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return false, "entity" end
     local ped = PlayerPedId()
-    if not ped or ped == 0 or not DoesEntityExist(ped) then return false end
+    if not ped or ped == 0 or not DoesEntityExist(ped) then return false, "ped" end
+    if not H.seatAvailable(veh) then return false, "busy" end
+    if FA.seatVeh == veh then
+        -- Same car already under this session: kept only while the body still
+        -- sits in the driver seat and still owns the entity.
+        if H.seatedAsDriver(veh, ped) and H.hasControl(veh) then return true end
+        H.endDance()
+    end
 
     if not FA.dance then
         FA.dance = {
@@ -43442,14 +44023,14 @@ H.beginDance = function(veh, gen)
     H.releaseBody()
     if not H.takeSeat(veh, gen) then
         H.endDance()
-        return false
+        return false, (H.alive(gen) and "control") or "gen"
     end
 
     FA.seatVeh = veh
     return true
 end
 
-H.endDance = function()
+H.endDance = function(keepChassis)
     local veh = FA.seatVeh
     local snap = FA.dance
     FA.seatVeh = 0
@@ -43477,7 +44058,12 @@ H.endDance = function()
 
     -- Teleporting a seated ped unseats it; the chassis is then put back where
     -- the action left it so nothing drifts while the body hold resumes.
-    if carCoords and DoesEntityExist(veh) then
+    -- A coordinate write resets the entity's velocity, so a row whose effect
+    -- IS a physics write (Launch Vehicle, Shoot Vehicles, Explode Vehicle) passes
+    -- keepChassis = true: the chassis is left where the physics is taking it
+    -- and the launch survives the body's return. The old unconditional snap
+    -- zeroed the launch 120 ms after the write - the row did nothing.
+    if not keepChassis and carCoords and DoesEntityExist(veh) then
         pcall(SetEntityCoordsNoOffset, veh, carCoords.x, carCoords.y,
             carCoords.z, false, false, false)
     end
@@ -43515,47 +44101,86 @@ end
 H.takePassengerSeat = function(veh, gen)
     local ped = PlayerPedId()
     if not ped or ped == 0 or not DoesEntityExist(ped) then return false, "ped" end
+    -- -2 = not in the car yet, -1 = seated but the seat read was unavailable,
+    -- >= 0 = the passenger seat the body holds (or is about to take).
+    local seat = -2
     if type(GetVehiclePedIsIn) == "function" then
         local okIn, inside = pcall(GetVehiclePedIsIn, ped, false)
-        if okIn and inside == veh then return true end
-    end
-    local seats = 0
-    if type(GetVehicleMaxNumberOfPassengers) == "function" then
-        local okMax, maxSeats = pcall(GetVehicleMaxNumberOfPassengers, veh)
-        if okMax and type(maxSeats) == "number" and maxSeats > 0 then
-            seats = maxSeats
-        end
-    end
-    local freeSeat = nil
-    if type(IsVehicleSeatFree) == "function" then
-        for seat = 0, seats - 1 do
-            local okFree, free = pcall(IsVehicleSeatFree, veh, seat)
-            if okFree and (free == true or free == 1) then
-                freeSeat = seat
-                break
+        if okIn and inside == veh then
+            if H.hasControl(veh) then return true end
+            seat = -1
+            if type(GetPedInVehicleSeat) == "function" then
+                local okMax, maxSeats = pcall(GetVehicleMaxNumberOfPassengers, veh)
+                local top = (okMax and type(maxSeats) == "number" and maxSeats > 0) and maxSeats or 3
+                for s = 0, top - 1 do
+                    local okSeat, who = pcall(GetPedInVehicleSeat, veh, s)
+                    if okSeat and who == ped then seat = s break end
+                end
             end
         end
     end
-    if not freeSeat then return false, "seat" end
-    H.declareTeleport()
-    pcall(SetPedIntoVehicle, ped, veh, freeSeat)
-    H.wait(0)
-    local frames = 0
-    while frames < 8 do
-        if not H.alive(gen) then return false, "gen" end
+    if seat == -2 then
+        local seats = 0
+        if type(GetVehicleMaxNumberOfPassengers) == "function" then
+            local okMax, maxSeats = pcall(GetVehicleMaxNumberOfPassengers, veh)
+            if okMax and type(maxSeats) == "number" and maxSeats > 0 then
+                seats = maxSeats
+            end
+        end
+        if type(IsVehicleSeatFree) == "function" then
+            for s = 0, seats - 1 do
+                local okFree, free = pcall(IsVehicleSeatFree, veh, s)
+                if okFree and (free == true or free == 1) then
+                    seat = s
+                    break
+                end
+            end
+        end
+        if seat == -2 then return false, "seat" end
+        H.declareTeleport()
+        pcall(SetPedIntoVehicle, ped, veh, seat)
         H.wait(0)
-        frames = frames + 1
-        if frames >= 2 and H.hasControl(veh) then return true end
+    end
+    -- Two settle polls first (the handoff cadence the lock path always used),
+    -- then the same dual condition as the driver seat: body in the seat AND
+    -- simulation ownership. The old loop only read the clock-less seat state
+    -- for eight Wait(0) frames and gave up before a live grant could land.
+    -- Re-assert the seat if the engine popped the body out; bound the loop by
+    -- both the poll count and the clock so a mock clock cannot spin.
+    local start = GetGameTimer()
+    local polls = 0
+    while polls <= C.SEAT_POLLS do
+        if not H.alive(gen) then return false, "gen" end
+        local seated = true
+        if seat >= 0 and type(GetPedInVehicleSeat) == "function" then
+            local okSeat, who = pcall(GetPedInVehicleSeat, veh, seat)
+            seated = okSeat and who == ped
+        elseif type(GetVehiclePedIsIn) == "function" then
+            -- Seat index unknown (the body was already inside when the row
+            -- ran): the body-in-this-car read is the only truth available.
+            local okIn, inside = pcall(GetVehiclePedIsIn, ped, false)
+            seated = okIn and inside == veh
+        end
+        if not seated and seat >= 0 then pcall(SetPedIntoVehicle, ped, veh, seat) end
+        if polls >= 2 and seated and H.hasControl(veh) then return true end
+        if polls >= C.SEAT_POLLS or GetGameTimer() - start >= C.SEAT_MS then break end
+        H.wait(C.SEAT_POLL_MS)
+        polls = polls + 1
     end
     return false, "control"
 end
 
 H.beginPassengerDance = function(veh, gen)
     if not veh or veh == 0 or not DoesEntityExist(veh) then return false, "entity" end
-    if FA.seatVeh == veh then return true end
-    if FA.seatVeh ~= 0 then H.endDance() end
     local ped = PlayerPedId()
     if not ped or ped == 0 or not DoesEntityExist(ped) then return false, "ped" end
+    if not H.seatAvailable(veh) then return false, "busy" end
+    if FA.seatVeh == veh then
+        -- Same car already under this session: kept only while the body is
+        -- still in this car and still owns the entity.
+        if H.hasControl(veh) and H.pv(ped) == veh then return true end
+        H.endDance()
+    end
     if not FA.dance then
         FA.dance = {
             x = FA.bodyX, y = FA.bodyY, z = FA.bodyZ,
@@ -43578,8 +44203,9 @@ end
 -- is free, passenger seat only when someone is already driving.
 H.beginVehicleLockDance = function(veh, gen)
     if H.driverSeatOpen(veh) then
-        if H.beginDance(veh, gen) then return true end
-        return false, "control"
+        local ok, why = H.beginDance(veh, gen)
+        if ok then return true end
+        return false, why or "control"
     end
     return H.beginPassengerDance(veh, gen)
 end
@@ -43622,18 +44248,29 @@ end
 -- fallback: take the driver seat, run the direct effect, put the body back.
 -- The 120 ms after the effect gives the last owned write one replication pass
 -- before the body leaves the seat.
-H.vehicleEffect = function(veh, direct)
+H.vehicleEffect = function(veh, direct, keepChassis)
     if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
     H.job(function(gen)
         if not H.alive(gen) then return end
-        if not H.beginDance(veh, gen) then
-            if H.alive(gen) then H.toast("Carjack failed") end
+        local seated, why = H.beginDance(veh, gen)
+        if not seated then
+            if H.alive(gen) then
+                if why == "busy" then H.toast("Busy")
+                else H.toast("Carjack failed") end
+            end
+            return
+        end
+        -- The freecam may stop, or the car may vanish, while the handoff is
+        -- still in flight: the body goes home and the effect never runs after
+        -- the session is down or the chassis is gone.
+        if not H.alive(gen) or not DoesEntityExist(veh) then
+            H.endDance(keepChassis)
             return
         end
         local ok, err = pcall(direct, veh, gen)
         if not ok then H.emit("vehicle action: %s", tostring(err)) end
         if H.alive(gen) then H.wait(120) end
-        H.endDance()
+        H.endDance(keepChassis)
     end)
     return true
 end
@@ -43662,8 +44299,11 @@ end
 -- body baseline moves onto the stolen car, so the operator stays behind the
 -- wheel and drives it away without being TP'd across the map. No door lock.
 H.sv=function(veh,gen)
-    if not Bd(veh,gen) then
-        if Al(gen) then Ts("Carjack failed") end
+    local ok,why=Bd(veh,gen)
+    if not ok then
+        if Al(gen) then
+            if why=="busy" then Ts("Busy") else Ts("Carjack failed") end
+        end
         return false
     end
     local snap=FA.dance
@@ -43922,17 +44562,18 @@ H.fv=function(coords,radius)
     return best
 end
 
--- Reference fcResolveVehicle: aimed entity first, then the nearest car to the
--- aim point inside 32 m, then the nearest car to a point 12 m down the view
--- line inside 36 m.
+-- Reference fcResolveVehicle, tightened to the strict picker the other
+-- vehicle rows already use: the aimed entity first (a hit vehicle answers
+-- itself, a hit ped the car it sits in), then H.pickVehicle's screen-line
+-- rescue - a vehicle whose projected centre sits under the crosshair. The
+-- old pass took the nearest car within 32 m of the aim point (then 36 m of a
+-- point 12 m out), so aiming at the road or a wall could grab a parked car
+-- metres away and spend the click on the wrong chassis.
 H.rv=function()
-    local aim,ent=Ra()
+    local _,ent=Ra()
     local v=H.av(ent)
     if v~=0 then return v end
-    v=H.fv(aim,32.0)
-    if v~=0 then return v end
-    local dir=Rd({x=FA.pitch,y=0.0,z=FA.yaw})
-    return H.fv({x=FA.x+dir.x*12.0,y=FA.y+dir.y*12.0,z=FA.z+dir.z*12.0},36.0)
+    return H.pickVehicle()
 end
 
 -- Reference fcResolvePlayerPed: a hit other player answers himself, otherwise
@@ -44272,8 +44913,12 @@ local VEH_P1_LOCK_STATUS = 2
 H.disableVehicle = function(veh)
     H.job(function(gen)
         if not H.alive(gen) or not DoesEntityExist(veh) then return end
-        if not H.beginDance(veh, gen) then
-            if H.alive(gen) then H.toast("Carjack failed") end
+        local seated, why = H.beginDance(veh, gen)
+        if not seated then
+            if H.alive(gen) then
+                if why == "busy" then H.toast("Busy")
+                else H.toast("Carjack failed") end
+            end
             return
         end
         -- P1 is the driver seat. The front-left door is locked while the
@@ -44315,12 +44960,19 @@ end
 H.explodeVehicle = function(veh)
     H.job(function(gen)
         if not H.alive(gen) or not DoesEntityExist(veh) then return end
-        if not H.beginDance(veh, gen) then
-            if H.alive(gen) then H.toast("Carjack failed") end
+        local seated, why = H.beginDance(veh, gen)
+        if not seated then
+            if H.alive(gen) then
+                if why == "busy" then H.toast("Busy")
+                else H.toast("Carjack failed") end
+            end
             return
         end
         if H.alive(gen) then H.wait(60) end
-        if not H.alive(gen) or not DoesEntityExist(veh) then return end
+        if not H.alive(gen) or not DoesEntityExist(veh) then
+            H.endDance(true)
+            return
+        end
         local ok = pcall(NetworkExplodeVehicle, veh, true, false, false)
         if not ok and type(ExplodeVehicle) == "function" then
             ok = pcall(ExplodeVehicle, veh, true, false)
@@ -44333,7 +44985,9 @@ H.explodeVehicle = function(veh)
             pcall(AddExplosion, c.x, c.y, c.z + 0.6, 2, 1.0, true, false, 1.0)
         end
         if H.alive(gen) then H.wait(60) end
-        H.endDance()
+        -- Same rule as Launch/Shoot: the blast is a physics write on the
+        -- chassis. The return path must not re-snap it and zero the impulse.
+        H.endDance(true)
         H.toast("Vehicle exploded")
     end)
 end
@@ -44353,6 +45007,12 @@ H.deleteVehicle = function(veh)
         end)
 end
 
+-- Launch Vehicle: velocity + impulse written while the seat owns the chassis.
+-- keepChassis = true (third vehicleEffect argument) is the fix: H.endDance's
+-- chassis re-snap is a coordinate write and a coordinate write resets the
+-- vehicle's velocity, so the old unconditional snap zeroed the launch 120 ms
+-- after the write - the car never left the ground. The chassis is left to
+-- physics; only the body returns to its anchor.
 H.launchVehicle = function(veh)
     H.vehicleEffect(veh,
         function(v)
@@ -44367,7 +45027,7 @@ H.launchVehicle = function(veh)
                 dir.x * 90.0, dir.y * 90.0, 140.0,
                 0.0, 0.0, 0.0, 0, false, true, true, false, true)
             H.toast("Vehicle launched")
-        end)
+        end, true)
 end
 
 -- Shoot Vehicles: the picker hands over an existing chassis and the shot is
@@ -44381,12 +45041,18 @@ H.shootExistingVehicle = function(veh)
     local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
     H.job(function(gen)
         if not H.alive(gen) or not DoesEntityExist(veh) then return end
-        local seated = H.beginVehicleLockDance(veh, gen)
-        if not seated and H.alive(gen) then
-            seated = H.beginDance(veh, gen)
+        local seated, why = H.beginVehicleLockDance(veh, gen)
+        -- The Kick fallback is for a full car only: it is the one refusal the
+        -- Kick sequence can lift (it frees the driver seat). A handoff that
+        -- timed out with no grant is not retried on a second seat window.
+        if not seated and why == "seat" and H.alive(gen) then
+            seated, why = H.beginDance(veh, gen)
         end
         if not seated then
-            if H.alive(gen) then H.toast("Shoot failed") end
+            if H.alive(gen) then
+                if why == "busy" then H.toast("Busy")
+                else H.toast("Shoot failed") end
+            end
             return
         end
         if not H.alive(gen) or not DoesEntityExist(veh) then
@@ -44400,7 +45066,9 @@ H.shootExistingVehicle = function(veh)
             dir.z * C.SHOOT_SPEED + C.SHOOT_LOFT)
         H.toast("Vehicle fired")
         if H.alive(gen) then H.wait(120) end
-        H.endDance()
+        -- Same reason as Launch Vehicle: the shot IS the velocity write, so
+        -- the return path must not re-snap the chassis and zero it.
+        H.endDance(true)
     end)
 end
 
@@ -44426,7 +45094,8 @@ H.startTow = function(veh)
         if not seated then
             if FA.towReq == veh then
                 FA.towReq = 0
-                H.toast(why == "seat" and "No Free Seat" or "Tow failed")
+                if why == "busy" then H.toast("Busy")
+                else H.toast(why == "seat" and "No Free Seat" or "Tow failed") end
             end
             return
         end
@@ -44468,8 +45137,9 @@ H.tickTow = function(now)
     -- link itself, no key involved, the link state never flips.
     if now < (FA.towCtrlAt or 0) or FA.dance ~= nil then return end
     FA.towCtrlAt = now + 4000
-    local okC, has = pcall(NetworkHasControlOfEntity, veh)
-    if not okC or has ~= false then
+    -- H.hasControl, not the bare native: a locally spawned target has no
+    -- remote owner to take the link back from.
+    if H.hasControl(veh) then
         FA.towRetake = 0
         return
     end
@@ -44553,7 +45223,8 @@ H.anchorVehicleLock = function(veh)
                 FA.vehLockFailVeh = veh
                 FA.vehLockFailAt = O.now() + VEH_LOCK_FAIL_MS
                 if H.alive(gen) then
-                    H.toast(why == "seat" and "No Free Seat" or "Vehicle Lock Failed")
+                    if why == "busy" then H.toast("Busy")
+                    else H.toast(why == "seat" and "No Free Seat" or "Vehicle Lock Failed") end
                 end
                 return
             end
@@ -44583,8 +45254,9 @@ H.maintainVehicleLock = function(now)
         return
     end
     if not FA.active or FA.pending then return end
-    -- A seated action owns the body; the lock never queues a second seat.
-    if FA.seatVeh ~= 0 then return end
+    -- A seated action owns the body; the lock never queues a second seat, and
+    -- a handoff still waiting for its grant counts as seated.
+    if FA.seatVeh ~= 0 or FA.dance ~= nil then return end
     if FA.actionsDisabled then return end
     if not FA.aimHit then
         FA.vehLockHover = 0
@@ -44939,12 +45611,16 @@ end
 -- invisible robber ped and pushes it to 90 m/s forward, then deletes the ped.
 D.run.boost_vehicle=function()
     local veh=H.av(FA.aimEntity)
+    if veh==0 then veh=H.rv() end
     if veh==0 then Ts("Aim at a vehicle") return end
     if H.pd(Pp()) then return end
     H.bj("bb",function(gen)
         if not Al(gen) then return end
-        if not Bd(veh,gen) then
-            if Al(gen) then Ts("Boost failed") end
+        local ok,why=Bd(veh,gen)
+        if not ok then
+            if Al(gen) then
+                if why=="busy" then Ts("Busy") else Ts("Boost failed") end
+            end
             return
         end
         Wt(120)
@@ -44968,25 +45644,34 @@ D.run.boost_vehicle=function()
     end)
 end
 
--- Break Wheels: reference breaks all eight wheel slots directly when the car is
--- owned, otherwise through the same brief seat window every vehicle row uses.
+-- Break Wheels: one owned pass over all eight wheel slots. Both paths write
+-- the same preconditions (wheels can break, break off when blown up) before
+-- the burst so the instant path and the seat path are the same effect. The
+-- seat path rides Bd, which now waits for the ownership grant - the first
+-- click used to write before the grant and lose the burst.
 D.run.break_wheels=function()
     H.bj("bwb",function(gen)
         if not Al(gen) then return end
         local veh=H.rv()
         if veh==0 or not Ex(veh) then Ts("Aim at a vehicle") return end
-        if Hc(veh) then
+        local function burst()
+            pc(SetVehicleWheelsCanBreak,veh,true)
+            pc(SetVehicleWheelsCanBreakOffWhenBlowUp,veh,true)
             H.bw(veh)
+        end
+        if Hc(veh) then
+            burst()
             Ts("Wheels broken")
             return
         end
-        if not Bd(veh,gen) then
-            if Al(gen) then Ts("Carjack failed") end
+        local ok,why=Bd(veh,gen)
+        if not ok then
+            if Al(gen) then
+                if why=="busy" then Ts("Busy") else Ts("Carjack failed") end
+            end
             return
         end
-        pc(SetVehicleWheelsCanBreak,veh,true)
-        pc(SetVehicleWheelsCanBreakOffWhenBlowUp,veh,true)
-        H.bw(veh)
+        burst()
         Wt(120)
         Ed()
         Ts("Wheels broken")
@@ -45024,8 +45709,11 @@ D.run.kick_vehicle=function()
     if driver==0 or not Ex(driver) then Ts("No driver in vehicle") return end
     H.bj("vab",function(gen)
         if not Al(gen) or not Ex(veh) then return end
-        if not Bd(veh,gen) then
-            if Al(gen) then Ts("Carjack failed") end
+        local ok,why=Bd(veh,gen)
+        if not ok then
+            if Al(gen) then
+                if why=="busy" then Ts("Busy") else Ts("Carjack failed") end
+            end
             return
         end
         Wt(120)
@@ -45090,7 +45778,11 @@ D.run.npc_hijack=function()
         end
         local driver=H.dv(veh)
         if driver~=0 and driver~=me and Ex(driver) then
-            if not Bd(veh,gen) then done(false) return end
+            local ok,why=Bd(veh,gen)
+            if not ok then
+                if why=="busy" then Ts("Busy") else done(false) end
+                return
+            end
             grab()
             Ed()
         else
@@ -49857,8 +50549,8 @@ end)(O,S,B,Menu)
 -- sampled every tick, so the walk follows the view without a script camera, a
 -- relative-heading hold, or any other camera write. Control 31 is positive for
 -- backward on the live build, so it is flipped once before the world vector is
--- built. A/D strafe, Z/W forward and S backward. Space/Ctrl is the vertical
--- line (12 m/s, 18 m/s^2 ramp, 28 m/s total cap); ped gravity
+-- built. A/D strafe, Z/W forward and S backward. Space/Left Ctrl is the
+-- vertical line (12 m/s, 18 m/s^2 ramp, 28 m/s total cap); ped gravity
 -- is disabled only after the first vertical input and integrated manually, so
 -- arming the row leaves the launch frame on normal physics. Collision stays on:
 -- flight, not pass-through.
@@ -50135,11 +50827,11 @@ local SP = (function(O)
     local MAX_FALL = 20.0
     local FLY_ACCEL = 18.0
     local SPEED_CAP = 28.0
-    local VK_SPACE, VK_CONTROL, VK_SHIFT = 0x20, 0x11, 0x10
+    local VK_SPACE, VK_LCONTROL = 0x20, 0xA2
 
     -- Read the action first, then the disabled-control value, then the raw
-    -- Susano key state. Space/Ctrl are disabled while Spinbot is armed so a
-    -- held fly key cannot open a parachute or start a jump task; the disabled
+    -- Susano key state. Space/Left Ctrl are disabled while Spinbot is armed so
+    -- a held fly key cannot open a parachute or start a jump task; the disabled
     -- read is what keeps the same key available to the fly controller. The same
     -- disabled read feeds the vertical controller.
     local function controlDown(control, vk)
@@ -50155,8 +50847,11 @@ local SP = (function(O)
         return false
     end
 
+    -- Descend is physical Left Ctrl only (VK_LCONTROL, 0xA2): the old Sprint
+    -- control 21 / VK_SHIFT branch is gone, so neither Shift nor right Ctrl
+    -- descends.
     local function flyInput()
-        local down = controlDown(36, VK_CONTROL) or controlDown(21, VK_SHIFT)
+        local down = controlDown(36, VK_LCONTROL)
         return controlDown(22, VK_SPACE), down
     end
 
@@ -50521,8 +51216,9 @@ local SP = (function(O)
 
     -- Fly target is the explicit vertical (12 m/s), ramped
     -- at the same 18 m/s^2. Once fly has been used, the module latches hover:
-    -- releasing Space/Ctrl keeps the current altitude instead of re-entering
-    -- gravity. Ctrl descends, Space climbs, and releasing again holds the new
+    -- releasing Space/Left Ctrl keeps the current altitude instead of
+    -- re-entering gravity. Left Ctrl descends, Space climbs, and releasing
+    -- again holds the new
     -- altitude. The latch is cleared by stop/suspend, where gravity is handed
     -- back to the engine.
     local function verticalVelocity(ped, dt)
@@ -66988,7 +67684,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-19-r214"
+local MENU_REV = "2026-12-19-r218"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
