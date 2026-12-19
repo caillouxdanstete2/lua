@@ -42380,10 +42380,11 @@ FA.hooks = {}
 FA.hookFov = false
 FA.onChange = nil
 FA.onFovChange = nil
--- Vehicle Lock: one brief seat ownership window per car (driver seat when the
--- car is empty, free passenger seat when it is occupied). The lock write lands
--- while the seat still owns the entity, the body leaves on the same handoff,
--- and the state persists. See H.maintainVehicleLock.
+-- Vehicle Lock: one brief seat ownership window per car, taken the same way
+-- every vehicle row takes it - the standard Kick/driver-seat handoff (a pilot
+-- is ejected), skipped when the client already owns the car. The lock write
+-- lands while the seat still owns the entity, the body leaves on the same
+-- frame, and the state persists. See H.maintainVehicleLock.
 FA.vehLock = false
 FA.vehLockVeh = 0
 FA.vehLockHover = 0
@@ -44660,8 +44661,10 @@ H.beginPassengerDance = function(veh, gen)
     return true
 end
 
--- The lock chooses the seat by the car's own state: driver seat first when it
--- is free, passenger seat only when someone is already driving.
+-- Seat chooser for the passenger-preserving rows (Shoot Vehicles, Tow): the
+-- driver seat when it is free, a passenger seat when someone is already
+-- driving, so the pilot is never kicked; a full car falls back to the Kick
+-- sequence.
 H.beginVehicleLockDance = function(veh, gen)
     if H.driverSeatOpen(veh) then
         local ok, why = H.beginDance(veh, gen)
@@ -45759,27 +45762,32 @@ end
 -- The retired Car Prison row wrote SetVehicleDoorsLocked from a bare control
 -- request; WaveShield V4 filters that RPC (sv_filterRequestControl=4), so the
 -- write never replicated. The accepted ownership path on this build is the
--- seat itself (see OWNERSHIP above): the body takes the driver seat, the
--- client becomes the vehicle's simulation owner, and every door write that
--- follows is real vehicle state.
+-- seat itself (see OWNERSHIP above) - the same capacity handoff Disable P1,
+-- Explode, Launch and every other vehicle row run: the standard Kick sequence
+-- takes the driver seat (an empty car seats straight away, an occupied car
+-- runs the passenger step and the local driver delete), the client becomes
+-- the vehicle's simulation owner, and every door write that follows is real
+-- vehicle state.
 --
 -- What the option does while Freecam is live:
---   * the vehicle under the crosshair is anchored: the operator's held body
---     takes its driver seat (or the car is already owned and the seat is
---     skipped), no request-control event needed;
---   * the doors are locked for players and slammed instantly every pass, so a
---     door opened before the anchor landed is shut before the victim reaches
---     the handle, and one opened after it is refused outright;
---   * the refresh writes on change (lock status) or on the 150 ms cadence, so
---     the synced value stays one stable lock, not a flap;
---   * an occupied seat is never taken over here: ejecting a driver is Steal's
---     job, not the lock's. The lock denies re-entry, it does not carjack.
+--   * the vehicle under the crosshair is anchored: the lock is written while
+--     the seat still owns the entity, the body leaves on the SAME frame
+--     (ownership survives the return, like every other vehicle row); a car
+--     this client already owns (local spawn or sticky grant) is locked with
+--     no seat window at all;
+--   * one write locks every door for players (eCarLock 2), pushes the lock to
+--     all players and slams any open door shut: the synced value is one
+--     stable lock, not a flap and not a cadence;
+--   * a stable lock is never rewritten; only a lock-status drop past the
+--     retry window re-acquires the car through a fresh seat window, and a
+--     failed handoff answers "Carjack failed" and backs off for the failure
+--     cooldown;
+--   * the operator's own baseline car is never targeted, and the crosshair
+--     has to sit on a vehicle (strict aim, no closest-car fallback).
 -- Leaving the option, the freecam, or aiming at another car releases the
 -- anchor; the lock state stays on the car, which is the "perma" in the row.
 local VEH_LOCK_STATUS = 2
-local VEH_LOCK_MS = 150
 local VEH_LOCK_DWELL_MS = 150
-local VEH_LOCK_REQ_MS = 1000
 local VEH_LOCK_FAIL_MS = 1500
 local VEH_LOCK_RETRY_MS = 2500
 
@@ -45810,25 +45818,30 @@ H.anchorVehicleLock = function(veh)
             if FA.seatVeh ~= 0 and FA.seatVeh ~= veh then return end
             local seatHeld = false
             if not H.hasControl(veh) then
-                local seated, why = H.beginVehicleLockDance(veh, gen)
+                -- Same capacity handoff as Disable P1 and every other vehicle
+                -- row: the standard Kick sequence takes the driver seat (a
+                -- pilot is ejected, an empty car seats straight away). The
+                -- lock has no passenger-seat variant of its own.
+                local seated, why = H.beginDance(veh, gen)
                 if not seated then
                     FA.vehLockFailVeh = veh
                     FA.vehLockFailAt = O.now() + VEH_LOCK_FAIL_MS
                     if H.alive(gen) then
                         if why == "busy" then H.toast("Busy")
-                        else H.toast(why == "seat" and "No Free Seat" or "Vehicle Lock Failed") end
+                        else H.toast("Carjack failed") end
                     end
+                    return
+                end
+                if not H.alive(gen) or not FA.vehLock or not DoesEntityExist(veh) then
+                    if FA.seatVeh == veh then pcall(H.endDance) end
                     return
                 end
                 seatHeld = true
             end
-            if not H.alive(gen) or not FA.vehLock then
-                if seatHeld and FA.seatVeh == veh then pcall(H.endDance) end
-                return
-            end
             -- The seat is the permission. Write while it still owns the
             -- entity, leave on the SAME frame - the ownership survives the
-            -- return, like Tow's follow - and let the state persist.
+            -- return, like Disable P1 and Tow's follow - and let the state
+            -- persist.
             H.applyVehicleLock(veh)
             if seatHeld then H.endDance() end
             FA.vehLockVeh = veh
@@ -46524,13 +46537,14 @@ D.run.shoot_vehicles = function()
     H.shootExistingVehicle(veh)
 end
 
--- Vehicle Lock: armed, the reticle one-shots each aimed car through a brief
--- seat ownership window (driver when free, passenger when occupied). The
--- action toggles the mode; disarming always works, arming requires the
--- crosshair to actually sit on a vehicle (the same strict resolution the
--- other vehicle-targeted rows use) - the mode can no longer be switched on
--- while looking at the road. The lock state stays on cars already written
--- when it is disarmed.
+-- Vehicle Lock: armed, the reticle one-shots each aimed car through the same
+-- brief seat ownership window as Disable P1 and every other vehicle row
+-- (standard Kick sequence, driver seat, no seat when the car is already
+-- owned; a pilot is ejected). The action toggles the mode; disarming always
+-- works, arming requires the crosshair to actually sit on a vehicle (the
+-- same strict resolution the other vehicle-targeted rows use) - the mode can
+-- no longer be switched on while looking at the road. The lock state stays
+-- on cars already written when it is disarmed.
 D.run.vehicle_lock = function()
     if FA.getVehicleLock() then
         FA.setVehicleLock(false)
@@ -68578,7 +68592,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-19-r227"
+local MENU_REV = "2026-12-19-r228"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
