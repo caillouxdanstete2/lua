@@ -404,11 +404,15 @@ do
             local drawX = x + framePad + (availW - drawW) / 2
             local drawY = y + framePad + (availH - drawH) / 2
             Susano.DrawImage(Menu.bannerTexture, drawX, drawY, drawW, drawH, 1, 1, 1, 1, imgRounding)]],
-        [[            -- Fill themes (Noel) take the whole header: the image is
-            -- drawn edge to edge inside the 1 px frame and cover-cropped by
-            -- UVs, so there is no letterbox band and no squashed art. Fit
-            -- themes (Cyan) keep their inset natural-aspect plate. White
-            -- keeps the full-width plate it was tuned for.
+        [[            -- Fill themes (White, Noel) take the whole header: the
+            -- image is drawn edge to edge inside the 1 px frame, under the
+            -- rounded top arc, so there is no letterbox band and no dark
+            -- strip painted above the art. The UVs are static: the old
+            -- breathing inset cropped 1-2% of every edge continuously, which
+            -- ate the right-hand figure on the White art. A sub-3% aspect
+            -- mismatch is absorbed by the draw box (invisible stretch); past
+            -- 3% the image is cover-cropped by UVs so it can never distort.
+            -- Fit themes (Cyan) keep their inset natural-aspect plate.
             local _fill = Menu.Banner.fill
             local _fit = Menu.Banner.fit
             local drawX, drawY, drawW, drawH
@@ -425,22 +429,17 @@ do
                 local _imgAspect = _imgW / _imgH
                 local _boxAspect = drawW / drawH
                 if _boxAspect < _imgAspect then
-                    -- Target is taller than the art: keep the left edge
-                    -- (Santa and the wordmark) and crop the right ornament.
-                    _u1 = _boxAspect / _imgAspect
-                else
+                    -- Box narrower than the art: keep the left edge (Santa
+                    -- and the wordmark) and crop the right ornament, but only
+                    -- when the gap is real; a hairline is stretched instead.
+                    if _imgAspect / _boxAspect > 1.03 then
+                        _u1 = _boxAspect / _imgAspect
+                    end
+                elseif _boxAspect / _imgAspect > 1.03 then
                     local _vSpan = _imgAspect / _boxAspect
                     _v0 = (1 - _vSpan) * 0.5
                     _v1 = 1 - _v0
                 end
-                local _mt = Menu.AnimTime or 0.0
-                local _zoom = 0.008 + 0.008 * (0.5 + 0.5 * math.sin(_mt * 0.42))
-                local _us = _u1 - _u0
-                local _vs = _v1 - _v0
-                _u0 = _u0 + _us * _zoom
-                _u1 = _u1 - _us * _zoom
-                _v0 = _v0 + _vs * _zoom
-                _v1 = _v1 - _vs * _zoom
                 Susano.DrawImage(Menu.bannerTexture, drawX, drawY, drawW, drawH, 1, 1, 1, 1, bannerRadius, _u0, _v0, _u1, _v1)
             else
                 local _pad = (_fit and (Menu.Banner.pad or 8) or 0) * scale
@@ -842,17 +841,10 @@ do
         "    if not Menu.Visible and (not Menu.UiAnim or Menu.UiAnim <= 0.0001) and not Menu.ShowKeybinds and Menu.LoadingBarAlpha <= 0 and Menu.KeySelectorAlpha <= 0 then"
     )
 
-    -- 3. Slow Ken Burns zoom on the header banner. UV inset never reveals an
-    --    edge, so the image stays seamless at every scale.
-    LibraryCode = replacePlain(
-        LibraryCode,
-        "                Susano.DrawImage(Menu.bannerTexture, drawX, drawY, drawW, drawH, 1, 1, 1, 1, imgRounding)",
-        [[                do
-                    local _mt = Menu.AnimTime or 0.0
-                    local _zoom = 0.010 + 0.010 * (0.5 + 0.5 * math.sin(_mt * 0.42))
-                    Susano.DrawImage(Menu.bannerTexture, drawX, drawY, drawW, drawH, 1, 1, 1, 1, imgRounding, _zoom, _zoom, 1 - _zoom, 1 - _zoom)
-                end]]
-    )
+    -- 3. The header banner is drawn whole: no UV inset, no zoom animation.
+    --    The old Ken Burns pass cropped 1-2% off every edge on every frame
+    --    and cut the White art's right-hand figure; the static draw below
+    --    keeps the full artwork visible on every theme.
 
     -- 3b. Keep the fitted banner vertically centred in the header frame.
     --     The library's placement pads the image evenly on all sides, which
@@ -2675,11 +2667,14 @@ do
     local themes = {
         White = {
             r = 245, g = 246, b = 250,
-            -- 1440x294 is 4.90:1. At the 360 px base width an 82 px header
-            -- keeps the full-width plate undistorted; the old 130 px header
-            -- was tuned for the 3:1 art and would stretch this one.
+            -- 1440x294 is 4.898:1. The fill path draws the art inside the
+            -- 1 px frame at width-2 = 357 px, so a 75 px header gives a
+            -- 357x73 plate (4.890:1): the whole artwork fits edge to edge
+            -- with a 0.16% stretch, no crop, and the rounded top arc is the
+            -- art itself instead of a dark band painted above it.
             image = "https://i.imgur.com/Cog4eIE.png",
-            headerHeight = 82,
+            headerHeight = 75,
+            fill = true,
             -- The selection core matches the left rail's thumb: the same
             -- ice white as the accent, so the glow reads as this theme.
             neon = { 245, 246, 250 },
@@ -2768,9 +2763,10 @@ do
 
     Menu.Banner = Menu.Banner or { enabled = true, height = 100 }
     Menu.Banner.enabled = true
-    -- White is 1440x294 (4.9:1): an 82 px header keeps its full-width plate
-    -- undistorted. Cyan is 1032x252 (4.1:1): its header is set to 107 px so
-    -- the shorter image fills the frame instead of leaving tall dark bars.
+    -- The fill themes own the whole header: White is 1440x294 (4.9:1) at
+    -- 75 px and Noel is 1573x390 (4.0:1) at 90 px. Cyan is 1032x252 (4.1:1):
+    -- its inset plate is set to 107 px so the image fills the 8 px inset
+    -- instead of leaving tall dark bars.
     Menu.Banner.height = 130
     if Menu.Position then
         Menu.Position.headerHeight = 130
@@ -2854,9 +2850,9 @@ do
 
     function Menu.ApplyTheme(themeName)
         local theme = themes[themeName] or themes.White
-        -- The banner draw branches on the active theme: Cyan and Noel are
-        -- inset and aspect-locked inside the frame; White keeps the full-width
-        -- plate. The fit flag keeps the draw decision out of the theme name.
+        -- The banner draw branches on the active theme: White and Noel are
+        -- full-bleed fill themes; Cyan is the inset, aspect-locked plate. The
+        -- fit and fill flags keep the draw decision out of the theme name.
         Menu.CurrentTheme = themes[themeName] and themeName or "White"
         Menu.Banner.fit = theme.fit or false
         Menu.Banner.fill = theme.fill or false
@@ -29669,23 +29665,23 @@ local FL = (function(O,Menu)
 -- ----------------------------------------------------------------------------
 -- Online > Troll > Attacks: a repeating white flash on every selected player.
 -- The target look is the flashbang burst in the reference capture: a hard
--- white starburst with radial rays at the victim's head, a thick white smoke
--- cloud and a white camera-flash shell washing the screen out at roughly the
--- reference cadence (about 140 ms).
+-- white starburst with radial rays at the victim's head inside a thick white
+-- smoke cloud, at roughly the reference cadence (about 140 ms).
 --
 -- DELIVERY
 --
---   * Flashbang Burst (default): every pulse emits the vanilla flashbang
---     visual core / exp_arc_grd_flashbang at the victim's head (pure white,
---     scale clamped to the replicated MaxParticleScale), followed by the
---     white smoke and camera-flash shell. No AddExplosion: a type-78 blast
+--   * One method: Explosion. Every pulse emits the vanilla flashbang visual
+--     core / exp_arc_grd_flashbang at the victim's head (pure white, scale
+--     clamped to the replicated MaxParticleScale), followed by the white
+--     smoke head and the white smoke shell. No AddExplosion: a type-78 blast
 --     at damageScale 0 is visually dead (the smoke-only result in the 14:59
 --     capture) and any positive scale enters every explosion guard.
 --     exp_arc_grd_flashbang is a networked ptfx, so it ships on the particle
 --     layer alone: zero explosionEvent traffic, zero damage, zero sound.
---   * Network Flash: the same burst alone at the head, no shell.
---   * Blinding White and White Surge: the white smoke + camera-flash shell
---     without the starburst, for a server that refuses the burst hash.
+--   * No camera-flash particle anywhere: scr_bike_business /
+--     scr_bike_cfid_camera_flash is removed from the module, the dynamic
+--     route and the menu. The reference whiteout is the starburst plus the
+--     smoke, and that is exactly what the single method emits.
 --
 -- WHY PARTICLES
 --
@@ -29693,20 +29689,20 @@ local FL = (function(O,Menu)
 --     hash list (only when assetHash is non-nil), attachment to a foreign
 --     entity, the scale ceiling, and the AI allow-window. An AtCoord burst is
 --     unattached, stays at or below MaxParticleScale and carries no entity.
---   * The burst and the camera flash are not statically auto-listed. Both use
---     the guarded route below: a per-player entry through
---     __WaveShield:CreateParticle whose _ws:cb ack is required before the
---     effect is emitted, plus an assetHash strip on that effect's outgoing
---     ptFxEvent while the static list is enabled. The entry is refreshed
---     before the server's 5 s window lapses. The smoke is listed by the
---     server's auto-white-list while rcore_spray runs (or by the static
---     list); when it is unlisted it is the same kind of hash and rides the
---     same guarded route, never a bare emission.
---   * Every part is tinted pure white through SetParticleFxNonLoopedColour.
---     The recipe emits the head burst first, then smoke and camera flash; the
---     shell mixes smoke and camera flash on the inner halo (0.95 m) and the
---     8-point ring (2.35 m, 2.95 m in a vehicle). The ring phase alternates
---     22.5 degrees per pulse.
+--   * The burst is not statically auto-listed. It uses the guarded route
+--     below: a per-player entry through __WaveShield:CreateParticle whose
+--     _ws:cb ack is required before the effect is emitted, plus an assetHash
+--     strip on that effect's outgoing ptFxEvent while the static list is
+--     enabled. The entry is refreshed before the server's 5 s window lapses.
+--     The smoke is listed by the server's auto-white-list while rcore_spray
+--     runs (or by the static list); when it is unlisted it is the same kind
+--     of hash and rides the same guarded route, never a bare emission.
+--   * The recipe emits the head burst first, then the white smoke. Every
+--     smoke part is tinted pure white through SetParticleFxNonLoopedColour;
+--     the burst keeps the asset's intrinsic white (no colour native, exactly
+--     like the proven Network Flash route). The shell carries the white
+--     smoke on the inner halo (0.95 m) and the 8-point ring (2.35 m, 2.95 m
+--     in a vehicle). The ring phase alternates 22.5 degrees per pulse.
 --
 -- CONFIG READ (V4 json + v15.1 cipher)
 --
@@ -29726,11 +29722,10 @@ local FL = (function(O,Menu)
 --
 --   * Burst and shell pulse: 140 ms (O.jitter, 10 % spread; 140 is a multiple
 --     of the 20 ms tick and matches the reference strobe at about 7 Hz).
---     Blinding White stays at the relaxed 440 ms cadence.
 --   * Particles: one hard token bucket at 36 particles/s, capacity 20,
 --     shared across every target. A single target pulse spends up to 16
---     tokens; recipe parts (burst, smoke, camera) are emitted first, then the
---     shell halo and ring consume the remainder.
+--     tokens; recipe parts (burst, smoke) are emitted first, then the shell
+--     halo and ring consume the remainder.
 --   * No explosion bucket exists: this module never calls AddExplosion.
 --
 -- CLIENT SURFACE
@@ -29760,7 +29755,7 @@ local FL = (function(O,Menu)
 --     pulse stays silent. The module never emits an unconfirmed hash because
 --     the AI branch reports an unlisted hash older than 120 s.
 --   * A custom resource that logs raw ptFxEvent packets sees the burst and
---     camera hashes plus the source; a server-side log cannot be hidden
+--     smoke hashes plus the source; a server-side log cannot be hidden
 --     client-side and this module does not paint a local overlay to fake one.
 --   * The target sees the white flash and can report it; the burst carries no
 --     damage, sound, entity, event or camera shake.
@@ -29782,16 +29777,16 @@ local MAX_PARTICLES_PER_PULSE = 16
 local TOKEN_CAPACITY = 20.0
 local TOKEN_REFILL_PER_SEC = 36.0
 local CONFIG_TTL = 1500
--- The burst and the camera flash are not on WaveShield's static
--- auto-white-list. Two scoped angles keep them alive on a guard that enables
--- the AI or static branch: a per-player playersWhitelistedParticles entry
--- through __WaveShield:CreateParticle, and a stripped assetHash on the
--- outgoing ptFxEvent for that one effect hash. Both are short-lived and
--- specific; the dynamic entry is refreshed before the server's 5 s window.
--- The white smoke normally passes through the static or auto list, but it is
--- the same kind of hash: when the list drops it (empty list, rcore_spray
--- stopped) it rides the same scoped route, and when no route admits it the
--- pulse stays silent instead of emitting an unlisted particle.
+-- The burst is not on WaveShield's static auto-white-list. Two scoped angles
+-- keep it alive on a guard that enables the AI or static branch: a per-player
+-- playersWhitelistedParticles entry through __WaveShield:CreateParticle, and
+-- a stripped assetHash on the outgoing ptFxEvent for that one effect hash.
+-- Both are short-lived and specific; the dynamic entry is refreshed before
+-- the server's 5 s window. The white smoke normally passes through the
+-- static or auto list, but it is the same kind of hash: when the list drops
+-- it (empty list, rcore_spray stopped) it rides the same scoped route, and
+-- when no route admits it the pulse stays silent instead of emitting an
+-- unlisted particle.
 local DYNAMIC_TTL = 4000
 local DYNAMIC_REFRESH_TTL = 3000
 local WIRE_TTL = 5000
@@ -29804,16 +29799,14 @@ local RING_STEP = math.pi / 4.0
 local RING_PHASE = math.pi / 8.0
 local TWO_PI = math.pi * 2.0
 
--- The three white effects. scr_wheel_burnout is the tire smoke the server's
--- auto-white-list adds while rcore_spray runs; scr_bike_cfid_camera_flash is
--- the intrinsically white camera burst; core / exp_arc_grd_flashbang is the
--- vanilla flashbang starburst (the rays in the reference capture). All three
--- are tinted pure white, and the burst and camera flash pass a guarded server
--- only through the scoped dynamic route below.
+-- The two white effects. scr_wheel_burnout is the tire smoke the server's
+-- auto-white-list adds while rcore_spray runs; core / exp_arc_grd_flashbang
+-- is the vanilla flashbang starburst (the rays in the reference capture).
+-- The smoke is tinted pure white; the burst keeps its intrinsic white and
+-- passes a guarded server only through the scoped dynamic route below.
+-- No camera-flash effect exists in this module.
 local WHITE_SMOKE_DICT = "scr_recartheft"
 local WHITE_SMOKE_FX = "scr_wheel_burnout"
-local CAMERA_FLASH_DICT = "scr_bike_business"
-local CAMERA_FLASH_FX = "scr_bike_cfid_camera_flash"
 local WHITE_FLASH_DICT = "core"
 local WHITE_FLASH_FX = "exp_arc_grd_flashbang"
 local WHITE = { 1.00, 1.00, 1.00 }
@@ -29823,19 +29816,19 @@ local WHITE = { 1.00, 1.00, 1.00 }
 -- denied, so the loop can never invent a path for an arbitrary hash. The
 -- smoke is listed here because it is also a recipe part: normally the static
 -- or auto list admits it, but an unlisted smoke must use the same gate as
--- the burst and the camera rather than be emitted bare.
+-- the burst rather than be emitted bare.
 local DYNAMIC_EFFECTS = {
     [WHITE_SMOKE_FX] = true,
-    [CAMERA_FLASH_FX] = true,
     [WHITE_FLASH_FX] = true,
 }
 
+-- The fallback plate. The white smoke is the only intrinsically white effect
+-- left that the server can auto-list, so it is the sole safe candidate: a
+-- guarded pulse that cannot admit the burst still leaves a white flash
+-- through the smoke, and nothing else is ever invented as a fallback.
 local SAFE_CANDIDATES = {
     { name = "White Smoke", kind = "ptfx", dict = WHITE_SMOKE_DICT,
         effect = WHITE_SMOKE_FX, scale = MAX_SCALE, color = WHITE,
-        ox = 0.0, oy = 0.0, oz = 1.0 },
-    { name = "White Camera Flash", kind = "ptfx", dict = CAMERA_FLASH_DICT,
-        effect = CAMERA_FLASH_FX, scale = MAX_SCALE, color = WHITE,
         ox = 0.0, oy = 0.0, oz = 1.0 },
 }
 
@@ -29883,41 +29876,17 @@ end
 
 FL.methods = {
     {
-        name = "Flashbang Burst", kind = "ptfx", safe = true,
-        period = PULSE_PERIOD_MS,
-        spread = PULSE_PERIOD_SPREAD,
-        parts = {
-            -- The starburst sits on the head bone itself and leads the plate.
-            flashPart(WHITE_FLASH_DICT, WHITE_FLASH_FX, 10.0, WHITE,
-                0.0, 0.0, 0.0, nil, true),
-            flashPart(WHITE_SMOKE_DICT, WHITE_SMOKE_FX, 10.0, WHITE, 0.0, 0.0, 1.0),
-            flashPart(CAMERA_FLASH_DICT, CAMERA_FLASH_FX, 10.0, WHITE, 0.0, 0.0, 1.0),
-        },
-    },
-    {
-        name = "Blinding White", kind = "ptfx", safe = true,
-        parts = {
-            flashPart(WHITE_SMOKE_DICT, WHITE_SMOKE_FX, 10.0, WHITE, 0.0, 0.0, 1.0),
-            flashPart(CAMERA_FLASH_DICT, CAMERA_FLASH_FX, 10.0, WHITE, 0.0, 0.0, 1.0),
-        },
-    },
-    {
-        name = "White Surge", kind = "ptfx", safe = true,
-        period = PULSE_PERIOD_MS,
-        spread = PULSE_PERIOD_SPREAD,
-        parts = {
-            flashPart(WHITE_SMOKE_DICT, WHITE_SMOKE_FX, 10.0, WHITE, 0.0, 0.0, 1.0),
-            flashPart(CAMERA_FLASH_DICT, CAMERA_FLASH_FX, 10.0, WHITE, 0.0, 0.0, 1.0),
-        },
-    },
-    {
-        name = "Network Flash", kind = "ptfx", safe = false,
-        shell = false,
+        -- The single method. It is the reference capture rebuilt on the
+        -- particle layer: one starburst per target at the head (the proven
+        -- Network Flash route, asset intrinsic white) plus the white smoke
+        -- head and shell. There is no camera-flash part and no AddExplosion.
+        name = "Explosion", kind = "ptfx", safe = false,
         period = PULSE_PERIOD_MS,
         spread = PULSE_PERIOD_SPREAD,
         parts = {
             flashPart(WHITE_FLASH_DICT, WHITE_FLASH_FX, 10.0,
                 WHITE, 0.0, 0.0, 1.0, false, true),
+            flashPart(WHITE_SMOKE_DICT, WHITE_SMOKE_FX, 10.0, WHITE, 0.0, 0.0, 1.0),
         },
     },
 }
@@ -30149,8 +30118,8 @@ end
 -- rcore_spray is started and the particle white-list switch is on. The server
 -- builds WhiteListedParticles from that same table, so this is the exact
 -- condition under which the white smoke passes the static hash check and the
--- AI check. The camera flash has no auto entry; it only rides a static list
--- the server already contains.
+-- AI check. The burst has no auto entry; it only rides the static list or
+-- the scoped dynamic route.
 local function autoSafeEffect(effect, ex)
     if effect == WHITE_SMOKE_FX then
         return type(ex) == "table"
@@ -30189,9 +30158,9 @@ local function waveShieldStarted()
 end
 
 -- ---------------------------------------------------------------------------
--- DYNAMIC CAMERA-FLASH WHITE-LIST (WaveShield V4)
+-- DYNAMIC PARTICLE WHITE-LIST (WaveShield V4)
 -- ---------------------------------------------------------------------------
--- The camera flash is not in autoWhiteList.lua, so a guard that enables the
+-- The burst is not in autoWhiteList.lua, so a guard that enables the
 -- white-list branch or the AI branch rejects it. WaveShield exposes two client
 -- paths that are neither a resource scan nor an entity write:
 --
@@ -30204,9 +30173,10 @@ end
 --      skips the static lookup; the AI lookup then sees the fresh dynamic
 --      entry.
 --
--- No camera particle is emitted before the ack. The wire is scoped to the
--- camera hash for WIRE_TTL; it is not a general outbound rewrite and it never
--- touches another effect or another event.
+-- No burst particle is emitted before the ack. The wire is scoped to the
+-- dynamic hashes (burst, and smoke when it is unlisted) for WIRE_TTL; it is
+-- not a general outbound rewrite and it never touches another effect or
+-- another event.
 local function hashMatches(value, hash)
     if type(value) == "number" then
         local unsigned = value < 0 and (value + 4294967296) or value
@@ -30699,9 +30669,9 @@ end
 -- One burst context per target per pulse. It preloads every ptfx dictionary in
 -- the recipe once instead of once per particle, and resolves the head anchor,
 -- the scale ceiling and the vehicle/high-speed boost a single time. Head-only
--- parts (the starburst) never enter the shell rotation; the outer ring uses the
--- second shell part when the whitelist kept it, otherwise it reuses the first,
--- so a filtered delivery stays on one known effect.
+-- parts (the starburst) never enter the shell rotation: the shell uses the
+-- first non-headOnly part for both the halo and the ring, and when the guard
+-- filtered every shell part out the head recipe alone carries the pulse.
 local function makeBurst(method, coords)
     local parts = method and method.parts
     if type(parts) ~= "table" or #parts == 0 then parts = { method } end
@@ -30726,7 +30696,6 @@ local function makeBurst(method, coords)
             end
         end
     end
-    axisPart = axisPart or parts[1]
     ringPart = ringPart or axisPart
 
     local requested = {}
@@ -30798,10 +30767,9 @@ local function emitShellAt(burst, limit, index)
     if index <= 6 then
         local axis = SHELL_AXES[index]
         if not axis then return 0 end
-        -- Alternate the two allowed effects on the inner halo so the white
-        -- smoke and the white camera flash are mixed at the head instead of
-        -- living on separate layers. If the guard filtered one part, both
-        -- slots point at the same effect and the white is unchanged.
+        -- The inner halo and the ring carry the white smoke when the shell
+        -- part passes the guard. If the guard filtered the smoke part, the
+        -- slot is skipped and the burst alone carries the pulse.
         part = flip and burst.ringPart or burst.axisPart
         local radius = SHELL_AXIS_RADIUS * (0.94 + math.random() * 0.12)
         x = burst.hx + axis[1] * radius
@@ -41277,7 +41245,7 @@ C.OUTLINE_HOLD_MS = 600
 C.SCROLL_ARM     = 0.35
 C.SCROLL_RELEASE = 0.2
 C.SPEED_MIN     = 1.0
-C.SPEED_MAX     = 10.0
+C.SPEED_MAX     = 30.0
 C.SPEED_STEP    = 1.0
 C.FOV_MIN       = 30.0
 C.FOV_MAX       = 120.0
@@ -41392,7 +41360,7 @@ FA.y = 0.0
 FA.z = 0.0
 FA.pitch = 0.0
 FA.yaw = 0.0
-FA.speed = 5.0
+FA.speed = 15.0
 FA.speedLabel = "NORMAL"
 FA.fov = C.CAM_FOV
 FA.range = C.LISTEN_MAX
@@ -53890,7 +53858,7 @@ local function installVoice()
         type = "slider",
         value = FA.getSpeed(),
         min = 1.0,
-        max = 10.0,
+        max = 30.0,
         step = 1.0,
         onClick = function(value)
             freecamSpeed.value = FA.setSpeed(value)
@@ -66405,7 +66373,7 @@ function LF.LaunchTargetPed(ped, mode, opts)
         end
         Add(freecamTab, Slider("Freecam Speed",
             type(FA) == "table" and type(FA.getSpeed) == "function"
-                and FA.getSpeed() or 5.0, 1.0, 10.0, 1.0, function(value)
+                and FA.getSpeed() or 15.0, 1.0, 30.0, 1.0, function(value)
             if type(FA) == "table" and type(FA.setSpeed) == "function" then
                 FA.setSpeed(value)
             end
@@ -67020,7 +66988,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-19-r212"
+local MENU_REV = "2026-12-19-r214"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
