@@ -1355,10 +1355,11 @@ function Menu.DrawScrollbar(x, startY, visibleHeight, selectedIndex, totalItems,
     -- Crisp caps: one textured triangle per end, integer-sized and centred on
     -- the cap. The old stack of fractional rects under a blur glow rasterized
     -- into a stepped blob, so the glyph is antialiased in the texture and
-    -- drawn white; the down cap reads the same texture with V flipped. When
-    -- the executor cannot upload textures, integer 1 px rows still draw it.
+    -- drawn white; the down cap reads the same texture with V flipped. The
+    -- drawn footprint stays the library's small cap (~0.44 x the rail), not a
+    -- chunky block. Without texture uploads, integer 1 px rows still draw it.
     local capCenterX = scrollbarX + scrollbarWidth * 0.5
-    local iconSz = math.max(7, math.floor(11 * scale + 0.5))
+    local iconSz = math.max(4, math.floor(7 * scale + 0.5))
 
     local function drawArrowCap(capCenterY, up)
         if arrowTextureId == nil then
@@ -1382,7 +1383,7 @@ function Menu.DrawScrollbar(x, startY, visibleHeight, selectedIndex, totalItems,
             end
             return
         end
-        local w = math.max(5, math.floor(scrollbarWidth * 0.62 + 0.5))
+        local w = math.max(4, math.floor(5 * scale + 0.5))
         local h = math.max(3, math.floor(w * 0.62 + 0.5))
         local left = math.floor(capCenterX - w * 0.5 + 0.5)
         local top = math.floor(capCenterY - h * 0.5 + 0.5)
@@ -29716,73 +29717,46 @@ local FL = (function(O,Menu)
 -- ============================================================================
 -- VANGUARD / 11 FLASH
 -- ----------------------------------------------------------------------------
--- Online > Troll > Attacks: a repeating white flash on every selected player.
--- The target look is the flashbang burst in the reference capture: a hard
--- white starburst with radial rays at the victim's head inside a thick white
--- smoke cloud, at roughly the reference strobe (about 8 Hz).
+-- Online > Troll > Attacks: a repeating networked particle flash on every
+-- selected player. The target look is the flashbang burst: a hard white
+-- starburst with a smoke shell at the victim's head, at roughly the reference
+-- strobe (about 8 Hz).
 --
 -- DELIVERY
 --
---   * One method: Explosion. It has two deliveries and the server policy
---     picks between them on every pulse, never per release:
---
---     1. Engine blast (unguarded server: no readable Explosions policy and
---        no WaveShield resource running). AddExplosion at the victim's head
---        + 0.5 m, type 78 (FLASHGRENADE), damageScale 1.0, isAudible true
---        only while CyberAC is armed (O.cyberacArmed, a guard that refines
---        an inaudible blast), isInvisible false, cameraShake 0.0. The
---        vanilla blast is the reference capture: engine starburst flare,
---        engine white smoke, networked by the server, zero particle calls.
---     2. Particle recipe (any readable Explosions policy, even permissive,
---        or a WaveShield resource started): the guarded plate below -- the
---        white-list gate and the scoped dynamic route for the burst, shipped
---        on the particle layer alone: zero explosionEvent traffic, zero
---        damage, zero sound.
---
---   * AddExplosion is never called while any Explosions policy is readable
---     or a WaveShield resource is started: a positive damageScale enters
---     explosionEvent (CancelAllExplosions, limiter 5/5 s, blacklist,
---     DetectInaudibleExplosions, DetectInvisibleExplosions). The engine
---     blast exists only where no server guard publishes a policy.
---   * No camera-flash particle anywhere: scr_bike_business /
---     scr_bike_cfid_camera_flash is removed from the module, the dynamic
---     route and the menu. The reference whiteout is the blast and the
---     smoke, and that is exactly what the single method emits.
---
--- PARTICLE RECIPE (the guarded delivery)
---
---   * WaveShield ptFxEvent inspects a ptfx packet in four places: the static
---     hash list (only when assetHash is non-nil), attachment to a foreign
---     entity, the scale ceiling, and the AI allow-window. An AtCoord burst is
---     unattached, stays at or below MaxParticleScale and carries no entity.
---   * The burst is not statically auto-listed. It uses the guarded route
---     below: a per-player entry through __WaveShield:CreateParticle whose
---     _ws:cb ack is required before the effect is emitted, plus an assetHash
---     strip on that effect's outgoing ptFxEvent while the static list is
---     enabled. The entry is refreshed before the server's 5 s window lapses.
---     The smoke is listed by the server's auto-white-list while rcore_spray
---     runs (or by the static list); when it is unlisted it is the same kind
---     of hash and rides the same guarded route, never a bare emission.
---   * The recipe emits the head burst first, then the white smoke. Every
---     smoke part is tinted pure white through SetParticleFxNonLoopedColour;
---     the burst keeps the asset's intrinsic white (no colour native, exactly
---     like the proven Network Flash route). The shell carries the white
---     smoke on the inner halo (0.95 m) and the 8-point ring (2.35 m, 2.95 m
---     in a vehicle). The ring phase alternates 22.5 degrees per pulse.
---
--- CONFIG READ (V4 json + v15.1 cipher)
---
---   * WaveShield V4 publishes the policy as JSON (or a table) in GlobalState.
---   * WaveShield v15.1 (Deobf/Waveshield/client.lua) publishes it under a
---     substituted GlobalState key: a printable-ASCII shuffle keyed by the
---     global "UYajhbezdaokiDBJdKIdOPLJQBJhiq" value. The module rebuilds the
---     maps read-only, finds the substituted CONFIGURATION_KEY bag name,
---     decrypts its JSON and reads the same Explosions table. No state write,
---     no native hook.
---   * When the policy cannot be read and a WaveShield resource is running,
---     the module treats the server as the strictest case: the white smoke
---     rides the scoped route (request + assetHash strip) and is emitted only
---     after its _ws:cb ack; with no route available the pulse stays silent.
+--   * Four particle methods, particle layer alone (zero AddExplosion, zero
+--     explosionEvent traffic, zero damage, zero sound, zero entity, zero
+--     script event):
+--       1. Explosion (default): core / exp_arc_grd_flashbang at the head
+--          plus scr_recartheft / scr_wheel_burnout white smoke head and shell.
+--       2. White: core / exp_arc_stun_grenade at the head plus the same white
+--          smoke head and shell.
+--       3. Clown: scr_rcbarry2 / scr_exp_clown at the head, shell disabled.
+--       4. Vanish: scr_powerplay / scr_powerplay_beast_appear and
+--          scr_powerplay_beast_vanish at the head, shell disabled.
+--   * Every part is emitted through StartNetworkedParticleFxNonLoopedAtCoord,
+--     the game's networked particle path. No local-only particle, no DrawRect,
+--     no Animpostfx, no screen effect.
+--   * Dual profile contract (AGENTS.md 8.1.5).
+--     - Default/general (Menu.BypassProfile nil, "auto", or any key other than
+--       "waveshield"): pure generic Lua. No AC policy/config read, no resource
+--       probe, no AC event/export/helper and no native hook. The existing
+--       generic outbound chain (Menu.__vgd_onOutbound, installed on
+--       Susano.OnTriggerServerEvent) is scoped for WIRE_TTL (5000 ms) to the
+--       active recipe effect hashes: drops assetHash and clamps scale to
+--       MAX_SCALE. No other event, effect or field is touched.
+--     - WaveShield (only Menu.BypassProfile == "waveshield", after Bypass >
+--       WaveShield): read the guard's replicated policy read-only, pass
+--       statically/auto whitelisted effects, and for unlisted dynamic effects
+--       use that guard's per-player allow request + _ws:cb ack before
+--       emission. The static branch strips assetHash only for those dynamic
+--       hashes while the 5000 ms wire lives; the AI branch refreshes every 3 s
+--       against the guard's 5 s window. No bare unlisted hash is emitted; when
+--       no route admits it the pulse stays silent.
+--   * The selection is read from Menu.BypassProfile at tick time. Switching
+--     profiles never changes the recipe or the effect; default never executes
+--     any WaveShield helper. A server-side filter remains authority and is
+--     reported as residual, not falsified.
 --
 -- RATE AND BUDGET
 --
@@ -29792,16 +29766,9 @@ local FL = (function(O,Menu)
 --   * Particles: one hard token bucket at 36 particles/s, capacity 20,
 --     shared across every target. A single target pulse spends up to 16
 --     tokens; recipe parts (burst, smoke) are emitted first, then the shell
---     halo and ring consume the remainder. Guarded delivery only.
---   * Explosions: one hard token bucket at 12 explosions/s, capacity 3,
---     shared across every target. One pulse spends one token per target; a
---     pulse with less than one token is throttled and emits nothing.
---     Unguarded delivery only.
---
--- CLIENT SURFACE
---
---   * No DrawRect, no Animpostfx, no local screen effect. The flash is the
---     networked engine blast or the networked particle burst and shell.
+--     halo and ring consume the remainder. Clown and Vanish spend one token
+--     per target (a single head burst / combo, no shell). No explosion bucket
+--     exists: this module never calls AddExplosion.
 --
 -- TARGET RULES
 --
@@ -29819,60 +29786,33 @@ local FL = (function(O,Menu)
 --
 -- RESIDUAL SURFACE
 --
---   * Guarded server, particle recipe: a server that disables the
---     auto-white-list and does not answer __WaveShield:CreateParticle (or
---     rejects the request) leaves only statically listed effects: the burst
---     and the smoke are dropped and the pulse stays silent. The module never
---     emits an unconfirmed hash because the AI branch reports an unlisted
---     hash older than 120 s.
---   * Guarded server, particle recipe: a custom resource that logs raw
---     ptFxEvent packets sees the burst and smoke hashes plus the source; a
---     server-side log cannot be hidden client-side and this module does not
---     paint a local overlay to fake one.
---   * Unguarded server, engine blast: the blast is a normal type-78
---     explosionEvent from the victim's head position. Every client in range
---     renders the vanilla flashbang and the server sees one explosionEvent
---     per pulse per target (12/s bucket, capacity 3, no damage or shake
---     added by the module). The target can report the flash.
---   * The target sees the white flash and can report it; the particle
---     recipe carries no damage, sound, entity, event or camera shake.
+--   * General profile: a server-side particle whitelist or event filter can
+--     cancel an unlisted effect. The generic outbound scope only removes
+--     assetHash and clamps scale for the active recipe hashes; a server that
+--     requires its own approval path can leave the pulse silent.
+--   * WaveShield profile: a server whose guard rejects the allow request, or
+--     whose policy leaves a dynamic effect unconfirmed, leaves that effect
+--     silent until its _ws:cb ack; the guard's local detectors still run and
+--     server authority (distance, LOS, damage, entity ownership) is untouched.
+--     The assetHash strip is scoped to the dynamic hashes and 5000 ms.
+--   * In both profiles a custom logger still sees the effect hash, position
+--     and source; the scrub is field-scoped, not event annihilation. The
+--     exact render of the four burst assets at scale 10.0 is not verifiable
+--     offline. No live Susano test is available.
 -- ============================================================================
 
 local FL = {}
 
-local PERIOD_MS = 440
-local PERIOD_SPREAD = 0.15
 local PULSE_PERIOD_MS = 120
 local PULSE_PERIOD_SPREAD = 0.10
 local REACH_MAX = 300.0
-local SAFE_DIST = 0.0
 local TICK_MS = 20
 local MAX_SCALE = 10.0
-local FLASH_EXPLOSION_TYPE = 78
-local FLASH_EXPLOSION_DAMAGE_SCALE = 1.0
-local FLASH_EXPLOSION_Z_OFFSET = 0.5
-local FLASH_EXPLOSION_CAMERA_SHAKE = 0.0
-local EXPLOSION_TOKEN_CAPACITY = 3.0
-local EXPLOSION_TOKEN_REFILL_PER_SEC = 12.0
 local SHELL_AXIS_SCALE = 8.0
 local SHELL_RING_SCALE = 7.0
 local MAX_PARTICLES_PER_PULSE = 16
 local TOKEN_CAPACITY = 20.0
 local TOKEN_REFILL_PER_SEC = 36.0
-local CONFIG_TTL = 1500
--- The burst is not on WaveShield's static auto-white-list. Two scoped angles
--- keep it alive on a guard that enables the AI or static branch: a per-player
--- playersWhitelistedParticles entry through __WaveShield:CreateParticle, and
--- a stripped assetHash on the outgoing ptFxEvent for that one effect hash.
--- Both are short-lived and specific; the dynamic entry is refreshed before
--- the server's 5 s window. The white smoke normally passes through the
--- static or auto list, but it is the same kind of hash: when the list drops
--- it (empty list, rcore_spray stopped) it rides the same scoped route, and
--- when no route admits it the pulse stays silent instead of emitting an
--- unlisted particle.
-local DYNAMIC_TTL = 4000
-local DYNAMIC_REFRESH_TTL = 3000
-local WIRE_TTL = 5000
 local SHELL_AXIS_RADIUS = 0.95
 local SHELL_RADIUS = 2.35
 local SHELL_RADIUS_VEHICLE = 2.95
@@ -29881,34 +29821,53 @@ local RESOLVE_MS = 100
 local RING_STEP = math.pi / 4.0
 local RING_PHASE = math.pi / 8.0
 local TWO_PI = math.pi * 2.0
+local WIRE_TTL = 5000
+local CONFIG_TTL = 1500
+local DYNAMIC_TTL = 4000
+local DYNAMIC_REFRESH_TTL = 3000
 
--- The two white effects. scr_wheel_burnout is the tire smoke the server's
--- auto-white-list adds while rcore_spray runs; core / exp_arc_grd_flashbang
--- is the vanilla flashbang starburst (the rays in the reference capture).
--- The smoke is tinted pure white; the burst keeps its intrinsic white and
--- passes a guarded server only through the scoped dynamic route below.
--- No camera-flash effect exists in this module.
+-- The white smoke and the four burst layers. scr_wheel_burnout is the tire
+-- smoke asset; core / exp_arc_grd_flashbang is the Explosion burst, core /
+-- exp_arc_stun_grenade is the White burst, scr_rcbarry2 / scr_exp_clown is the
+-- Clown burst and scr_powerplay / scr_powerplay_beast_appear +
+-- scr_powerplay_beast_vanish is the Vanish combo. The smoke is tinted pure
+-- white; the two white bursts keep their intrinsic white and Clown and Vanish
+-- keep their intrinsic colours.
 local WHITE_SMOKE_DICT = "scr_recartheft"
 local WHITE_SMOKE_FX = "scr_wheel_burnout"
 local WHITE_FLASH_DICT = "core"
 local WHITE_FLASH_FX = "exp_arc_grd_flashbang"
+local STUN_FLASH_FX = "exp_arc_stun_grenade"
+local CLOWN_DICT = "scr_rcbarry2"
+local CLOWN_FX = "scr_exp_clown"
+local POWERPLAY_DICT = "scr_powerplay"
+local BEAST_APPEAR_FX = "scr_powerplay_beast_appear"
+local BEAST_VANISH_FX = "scr_powerplay_beast_vanish"
 local WHITE = { 1.00, 1.00, 1.00 }
 
--- Effects that may pass a guarded server through the scoped dynamic route
--- (per-player allow entry + assetHash strip). Every other unlisted effect is
--- denied, so the loop can never invent a path for an arbitrary hash. The
--- smoke is listed here because it is also a recipe part: normally the static
--- or auto list admits it, but an unlisted smoke must use the same gate as
--- the burst rather than be emitted bare.
+-- The burst layer: any effect that is not the white smoke counts as the
+-- active flash layer for the status marker and the flash counter.
+local BURST_EFFECTS = {
+    [WHITE_FLASH_FX] = true,
+    [STUN_FLASH_FX] = true,
+    [CLOWN_FX] = true,
+    [BEAST_APPEAR_FX] = true,
+    [BEAST_VANISH_FX] = true,
+}
+
+-- WaveShield profile only (Misc > Bypass > WaveShield). The default general
+-- profile never reads this table and never touches the guard's event family.
 local DYNAMIC_EFFECTS = {
     [WHITE_SMOKE_FX] = true,
     [WHITE_FLASH_FX] = true,
+    [STUN_FLASH_FX] = true,
+    [CLOWN_FX] = true,
+    [BEAST_APPEAR_FX] = true,
+    [BEAST_VANISH_FX] = true,
 }
 
--- The fallback plate. The white smoke is the only intrinsically white effect
--- left that the server can auto-list, so it is the sole safe candidate: a
--- guarded pulse that cannot admit the burst still leaves a white flash
--- through the smoke, and nothing else is ever invented as a fallback.
+-- The only fallback candidate on the WaveShield profile: an intrinsically
+-- white effect that the guard's static/auto list may already admit.
 local SAFE_CANDIDATES = {
     { name = "White Smoke", kind = "ptfx", dict = WHITE_SMOKE_DICT,
         effect = WHITE_SMOKE_FX, scale = MAX_SCALE, color = WHITE,
@@ -29959,19 +29918,51 @@ end
 
 FL.methods = {
     {
-        -- The single method. Unguarded servers get the engine blast
-        -- (type 78 at the head + 0.5 m); any readable policy or running
-        -- WaveShield gets the guarded particle plate: one starburst per
-        -- target at the head (the proven Network Flash route, asset
-        -- intrinsic white) plus the white smoke head and shell. There is no
-        -- camera-flash part in either delivery.
-        name = "Explosion", kind = "ptfx", safe = false,
+        -- Default method: one starburst per target at the head plus the white
+        -- smoke head and shell. No camera-flash part, no AddExplosion.
+        name = "Explosion", kind = "ptfx",
         period = PULSE_PERIOD_MS,
         spread = PULSE_PERIOD_SPREAD,
         parts = {
             flashPart(WHITE_FLASH_DICT, WHITE_FLASH_FX, 10.0,
                 WHITE, 0.0, 0.0, 1.0, false, true),
             flashPart(WHITE_SMOKE_DICT, WHITE_SMOKE_FX, 10.0, WHITE, 0.0, 0.0, 1.0),
+        },
+    },
+    {
+        -- White: the stun grenade burst at the head plus the same white smoke
+        -- head and shell.
+        name = "White", kind = "ptfx",
+        period = PULSE_PERIOD_MS,
+        spread = PULSE_PERIOD_SPREAD,
+        parts = {
+            flashPart(WHITE_FLASH_DICT, STUN_FLASH_FX, 10.0,
+                WHITE, 0.0, 0.0, 1.0, false, true),
+            flashPart(WHITE_SMOKE_DICT, WHITE_SMOKE_FX, 10.0, WHITE, 0.0, 0.0, 1.0),
+        },
+    },
+    {
+        -- Clown: the clown explosion at the head, one burst per target per
+        -- pulse, no shell.
+        name = "Clown", kind = "ptfx", shell = false,
+        period = PULSE_PERIOD_MS,
+        spread = PULSE_PERIOD_SPREAD,
+        parts = {
+            flashPart(CLOWN_DICT, CLOWN_FX, 10.0,
+                nil, 0.0, 0.0, 1.0, false, true),
+        },
+    },
+    {
+        -- Vanish: the Powerplay beast appear + vanish combo at the head, one
+        -- combo per target per pulse, no shell.
+        name = "Vanish", kind = "ptfx", shell = false,
+        period = PULSE_PERIOD_MS,
+        spread = PULSE_PERIOD_SPREAD,
+        parts = {
+            flashPart(POWERPLAY_DICT, BEAST_APPEAR_FX, 10.0,
+                nil, 0.0, 0.0, 1.0, false, true),
+            flashPart(POWERPLAY_DICT, BEAST_VANISH_FX, 10.0,
+                nil, 0.0, 0.0, 1.0, false, true),
         },
     },
 }
@@ -29997,13 +29988,11 @@ FL.maxScale = MAX_SCALE
 FL.localOnly = false
 FL.tokens = TOKEN_CAPACITY
 FL.tokenAt = 0
-FL.expTokens = EXPLOSION_TOKEN_CAPACITY
-FL.expTokenAt = 0
 FL.networkFlashActive = false
 FL.pulse = 0
 FL.lastBurst = 0
 FL.stats = { flashes = 0, skips = 0, fails = 0, particles = 0,
-    throttled = 0, networkFlashes = 0, explosions = 0 }
+    throttled = 0, networkFlashes = 0 }
 
 local function now()
     return GetGameTimer()
@@ -30045,36 +30034,152 @@ local function spendTokens(count)
     FL.tokens = tokens
 end
 
--- Hard rate governor for the unguarded engine blast: 12 explosions/s,
--- capacity 3, shared across targets. Same arithmetic as the particle bucket:
--- a clock that moves backwards refills to capacity, and each target of a
--- pulse costs one token. A pulse that cannot afford one token is throttled
--- instead of emitting a partial blast.
-local function refillExplosionTokens()
-    local current = now()
-    local at = tonumber(FL.expTokenAt) or 0
-    if at <= 0 or current < at then
-        FL.expTokens = EXPLOSION_TOKEN_CAPACITY
-    else
-        local elapsed = (current - at) / 1000.0
-        if elapsed > 0.0 then
-            local tokens = (tonumber(FL.expTokens) or 0.0)
-                + elapsed * EXPLOSION_TOKEN_REFILL_PER_SEC
-            if tokens > EXPLOSION_TOKEN_CAPACITY then
-                tokens = EXPLOSION_TOKEN_CAPACITY
-            end
-            FL.expTokens = tokens
-        end
+-- Generic outbound surface reduction. The loader already owns one scoped
+-- rewrite chain (Menu.__vgd_onOutbound, called by the Susano
+-- OnTriggerServerEvent bridge when present). While a pulse is on the wire this
+-- narrows the generic ptFxEvent frame for the active recipe hashes only:
+-- drops assetHash and clamps scale to MAX_SCALE. No AC configuration is read,
+-- no AC is detected and no AC-named event/export is addressed. No native hook
+-- is installed; the callback is inert unless a wire scope is live.
+local function hashMatches(value, hash)
+    if type(value) == "number" then
+        local unsigned = value < 0 and (value + 4294967296) or value
+        local target = hash < 0 and (hash + 4294967296) or hash
+        return value == hash or unsigned == target
     end
-    FL.expTokenAt = current
+    if type(value) == "string" then
+        local number = tonumber(value)
+        if number then return hashMatches(number, hash) end
+        return value == tostring(hash)
+            or value == tostring(hash < 0 and (hash + 4294967296) or hash)
+    end
+    return false
 end
 
-local function spendExplosionTokens(count)
-    local tokens = (tonumber(FL.expTokens) or 0.0) - (tonumber(count) or 0)
-    if tokens < 0.0 then tokens = 0.0 end
-    FL.expTokens = tokens
+local function eventCodec()
+    local mp = rawget(_G, "msgpack")
+    if type(mp) == "table" and type(mp.pack) == "function"
+        and type(mp.unpack) == "function" then
+        return mp
+    end
+    local cp = rawget(_G, "cmsgpack")
+    if type(cp) == "table" and type(cp.pack) == "function"
+        and type(cp.unpack) == "function" then
+        return cp
+    end
+    return nil
 end
 
+local function wireHit(wire, value)
+    if type(wire) ~= "table" or type(wire.hashes) ~= "table" then return false end
+    for hash in pairs(wire.hashes) do
+        if hashMatches(value, hash) then return true end
+    end
+    return false
+end
+
+Menu.__vgd_flashState = FL
+if not Menu.__vgd_flashOutboundBound then
+    Menu.__vgd_flashOutboundBound = true
+    local previousOutbound = Menu.__vgd_onOutbound
+    Menu.__vgd_onOutbound = function(name, payload)
+        local outName, outPayload = name, payload
+        local previousChanged = false
+        if type(previousOutbound) == "function" then
+            local ok, nextName, nextPayload = pcall(previousOutbound, name, payload)
+            if ok then
+                if nextName == false then return false end
+                if type(nextName) == "string" then
+                    outName, outPayload = nextName, nextPayload or payload
+                    previousChanged = true
+                end
+            end
+        end
+
+        local state = Menu.__vgd_flashState
+        local wire = type(state) == "table" and state.wire or nil
+        if outName ~= "ptFxEvent" or type(wire) ~= "table"
+            or type(wire.hashes) ~= "table"
+            or (tonumber(wire.expires) or 0) < now() then
+            if previousChanged then return outName, outPayload end
+            return nil
+        end
+
+        local mp = eventCodec()
+        if not mp then
+            if previousChanged then return outName, outPayload end
+            return nil
+        end
+        local okArgs, args = pcall(mp.unpack, outPayload)
+        if not okArgs or type(args) ~= "table" then
+            if previousChanged then return outName, outPayload end
+            return nil
+        end
+
+        local changed = false
+        local function walk(node, depth)
+            if changed or type(node) ~= "table" or depth > 6 then return end
+            if node.effectHash ~= nil and wireHit(wire, node.effectHash) then
+                if node.assetHash ~= nil then
+                    node.assetHash = nil
+                    changed = true
+                end
+                local scale = tonumber(node.scale)
+                if scale and scale > MAX_SCALE then
+                    node.scale = MAX_SCALE
+                    changed = true
+                end
+                return
+            end
+            for _, value in pairs(node) do
+                if type(value) == "table" then walk(value, depth + 1) end
+                if changed then return end
+            end
+        end
+        walk(args, 1)
+        if not changed then
+            if previousChanged then return outName, outPayload end
+            return nil
+        end
+        local okPack, bytes = pcall(mp.pack, args)
+        if not okPack or type(bytes) ~= "string" then
+            if previousChanged then return outName, outPayload end
+            return nil
+        end
+        return outName, bytes
+    end
+end
+
+local function currentMethod()
+    local index = math.max(1, math.min(#FL.methods, tonumber(FL.method) or 1))
+    return FL.methods[index]
+end
+
+-- ---------------------------------------------------------------------------
+-- PROFILE DISPATCH
+-- ---------------------------------------------------------------------------
+-- General (default): pure Lua generic surface reduction, no AC names,
+-- events, configs or resource lookups. WaveShield: active only when the
+-- operator selects Misc > Bypass > WaveShield, which sets
+-- Menu.BypassProfile = "waveshield". Every guard-specific function below is
+-- inert on the general profile.
+local function activeProfile()
+    if type(Menu) == "table" and Menu.BypassProfile == "waveshield" then
+        return "waveshield"
+    end
+    return "general"
+end
+
+local function effectHash(effect)
+    if type(effect) ~= "string" or type(GetHashKey) ~= "function" then
+        return nil
+    end
+    local ok, hash = pcall(GetHashKey, effect)
+    if ok and type(hash) == "number" then return hash end
+    return nil
+end
+
+-- WaveShield profile helpers. None of these run on the general profile.
 local function decodeState(value)
     if type(value) == "table" then return value end
     if type(value) ~= "string" then return nil end
@@ -30091,14 +30196,8 @@ local function decodeState(value)
     return nil
 end
 
--- ---------------------------------------------------------------------------
--- POLICY READ (WaveShield V4 plain JSON + v15.1 substituted GlobalState)
--- ---------------------------------------------------------------------------
--- v15.1 (Deobf/Waveshield/client.lua) substitutes printable ASCII with a
--- shuffle keyed by the global "UYajhbezdaokiDBJdKIdOPLJQBJhiq". Rebuilding the
--- forward and inverse maps read-only lets this module locate the substituted
--- CONFIGURATION_KEY bag name and decrypt its JSON, so the Explosions policy is
--- read from the live server instead of guessed. Nothing is written back.
+local V15_SUBSTITUTION_GLOBAL = "UYajhbezdaokiDBJdKIdOPLJQBJhiq"
+
 local function buildSubstitutionMaps(key)
     local excluded = { ["^"] = true, [" "] = true, ["\\"] = true }
     local alphabet = ""
@@ -30129,8 +30228,6 @@ local function buildSubstitutionMaps(key)
     return forward, inverse
 end
 
-local V15_SUBSTITUTION_GLOBAL = "UYajhbezdaokiDBJdKIdOPLJQBJhiq"
-
 local function decodeV15Config(gs)
     local key = gs[V15_SUBSTITUTION_GLOBAL]
     if type(key) ~= "string" or #key == 0 then return nil end
@@ -30155,8 +30252,6 @@ local function decodeV15Config(gs)
     return nil
 end
 
--- Read-only snapshot of the guard's replicated policy. No write, no event and
--- no native call from this function.
 local function acConfig()
     local current = now()
     if (FL.acAt or 0) > 0 and current - FL.acAt < CONFIG_TTL then
@@ -30200,11 +30295,9 @@ local function whitelisted(cfg, effect)
     local tbl = ex and ex.WhiteListedParticles
     if type(tbl) ~= "table" then tbl = decodeState(tbl) end
     if type(tbl) ~= "table" or type(effect) ~= "string" then return false end
-    local hash = GetHashKey(effect)
+    local hash = effectHash(effect)
+    if type(hash) ~= "number" then return false end
     local unsigned = hash < 0 and (hash + 4294967296) or hash
-    -- GlobalState configuration is transported as JSON, so numeric table keys
-    -- become decimal strings on decode. Check both forms; without this the
-    -- entire static whitelist reads as empty and the loop goes silent.
     if tbl[hash] == true
         or tbl[unsigned] == true
         or tbl[tostring(hash)] == true
@@ -30231,12 +30324,6 @@ local function resourceStarted(name)
     return ok and state == "started"
 end
 
--- scr_wheel_burnout is the particle hash autoWhiteList.lua adds only while
--- rcore_spray is started and the particle white-list switch is on. The server
--- builds WhiteListedParticles from that same table, so this is the exact
--- condition under which the white smoke passes the static hash check and the
--- AI check. The burst has no auto entry; it only rides the static list or
--- the scoped dynamic route.
 local function autoSafeEffect(effect, ex)
     if effect == WHITE_SMOKE_FX then
         return type(ex) == "table"
@@ -30274,58 +30361,10 @@ local function waveShieldStarted()
     return false
 end
 
--- ---------------------------------------------------------------------------
--- DYNAMIC PARTICLE WHITE-LIST (WaveShield V4)
--- ---------------------------------------------------------------------------
--- The burst is not in autoWhiteList.lua, so a guard that enables the
--- white-list branch or the AI branch rejects it. WaveShield exposes two client
--- paths that are neither a resource scan nor an entity write:
---
---   1. __WaveShield:CreateParticle writes a per-player entry in
---      playersWhitelistedParticles. The server answers _ws:cb only after the
---      resource name passed serverResources, so the ack is the proof that the
---      write happened.
---   2. ptFxEvent cancels only when assetHash is non-nil and effectHash is not
---      in the static table. Stripping assetHash for this one effect hash
---      skips the static lookup; the AI lookup then sees the fresh dynamic
---      entry.
---
--- No burst particle is emitted before the ack. The wire is scoped to the
--- dynamic hashes (burst, and smoke when it is unlisted) for WIRE_TTL; it is
--- not a general outbound rewrite and it never touches another effect or
--- another event.
-local function hashMatches(value, hash)
-    if type(value) == "number" then
-        local unsigned = value < 0 and (value + 4294967296) or value
-        local target = hash < 0 and (hash + 4294967296) or hash
-        return value == hash or unsigned == target
-    end
-    if type(value) == "string" then
-        local number = tonumber(value)
-        if number then return hashMatches(number, hash) end
-        return value == tostring(hash)
-            or value == tostring(hash < 0 and (hash + 4294967296) or hash)
-    end
-    return false
-end
-
-local function eventCodec()
-    local mp = rawget(_G, "msgpack")
-    if type(mp) == "table" and type(mp.pack) == "function"
-        and type(mp.unpack) == "function" then
-        return mp
-    end
-    local cp = rawget(_G, "cmsgpack")
-    if type(cp) == "table" and type(cp.pack) == "function"
-        and type(cp.unpack) == "function" then
-        return cp
-    end
-    return nil
-end
-
 local function canRewriteEvent()
     local api = rawget(_G, "Susano")
-    return type(api) == "table"
+    return type(Menu) == "table" and type(Menu.__vgd_onOutbound) == "function"
+        and type(api) == "table"
         and type(api.OnTriggerServerEvent) == "function"
         and eventCodec() ~= nil
 end
@@ -30356,9 +30395,11 @@ local function resourceName()
         "WaveShield", "waweshield", "es_extended", "qb-core", "qbx_core",
         "ox_lib", "oxmysql", "monitor", "rcore_spray", "WaveAdmin",
     }
-    for i = 1, #preferred do
-        local ok, state = pcall(GetResourceState, preferred[i])
-        if ok and state == "started" then return preferred[i] end
+    if type(GetResourceState) == "function" then
+        for i = 1, #preferred do
+            local ok, state = pcall(GetResourceState, preferred[i])
+            if ok and state == "started" then return preferred[i] end
+        end
     end
 
     if type(GetNumResources) == "function"
@@ -30381,8 +30422,6 @@ end
 local function rawServerEvent(name, ...)
     local plain = rawget(_G, "TriggerServerEvent")
     if type(plain) == "function" then
-        -- One wire form, not two. The server handler is idempotent, but a
-        -- duplicate frame every refresh is still needless surface.
         local ok = pcall(plain, name, ...)
         if ok then return true end
     end
@@ -30428,13 +30467,51 @@ local function dynamicConfirmed(hash)
     return age >= 0 and age < DYNAMIC_TTL
 end
 
--- Send the per-player allow request when the effect is not confirmed yet or
--- when the confirmation is close to the server's 5 s window. One request per
--- DYNAMIC_REFRESH_TTL per effect; the outbound hook is synchronous, so the
--- temporary prefix exemption only lives for this call.
+local function rememberDynamic(hash)
+    local state = Menu.__vgd_flashState
+    if type(state) ~= "table" or type(state.dynamicOk) ~= "table" then return end
+    local value = tonumber(hash)
+    if value == nil and type(hash) == "string" then
+        value = effectHash(hash)
+    end
+    if type(value) ~= "number" then return end
+    local canonical = nil
+    for effect in pairs(DYNAMIC_EFFECTS) do
+        local target = effectHash(effect)
+        if type(target) == "number" and hashMatches(value, target) then
+            canonical = target
+            break
+        end
+    end
+    if type(canonical) ~= "number" then return end
+
+    local at = now()
+    state.dynamicOk[canonical] = at
+    local unsigned = canonical < 0 and (canonical + 4294967296) or canonical
+    state.dynamicOk[unsigned] = at
+    state.dynamicOk[value] = at
+    local valueUnsigned = value < 0 and (value + 4294967296) or value
+    state.dynamicOk[valueUnsigned] = at
+end
+
+local function ensureWaveAckBound()
+    if type(Menu) ~= "table" then return false end
+    if Menu.__vgd_flashAckBound then return true end
+    Menu.__vgd_flashAckBound = true
+    Menu.__vgd_flashAck = rememberDynamic
+    if type(RegisterNetEvent) == "function" then
+        pcall(RegisterNetEvent, "_ws:cb")
+    end
+    if type(AddEventHandler) == "function" then
+        pcall(AddEventHandler, "_ws:cb", rememberDynamic)
+    end
+    return true
+end
+
 local function ensureDynamic(effect, cfg)
     if not isDynamicEffect(effect) then return false end
-    local hash = GetHashKey(effect)
+    local hash = effectHash(effect)
+    if type(hash) ~= "number" then return false end
     local confirmed = dynamicConfirmed(hash)
     if confirmed and now() - dynamicStamp(hash) < DYNAMIC_REFRESH_TTL then
         return true
@@ -30451,9 +30528,6 @@ local function ensureDynamic(effect, cfg)
     local name = resourceName()
     if type(name) ~= "string" or name == "" then return confirmed end
 
-    -- The outbound choke matches "waveshield:" unless this exact prefix is
-    -- open. Open only the admin particle channel while the flash module is
-    -- loaded; no other WaveShield frame is exempted.
     local allow = Menu.__vgd_allowOutboundPrefix
     if type(allow) ~= "table" then
         allow = {}
@@ -30469,112 +30543,14 @@ local function ensureDynamic(effect, cfg)
         added = true
     end
 
-    rawServerEvent("__WaveShield:CreateParticle", effect,
+    ensureWaveAckBound()
+    pcall(rawServerEvent, "__WaveShield:CreateParticle", effect,
         "StartNetworkedParticleFxNonLoopedAtCoord", name)
 
-    -- The outbound hook is synchronous, so the exemption only needs to exist
-    -- for this call. Close it before returning; no standing bypass remains.
     if added and allow[#allow] == "__waveshield:" then
         allow[#allow] = nil
     end
     return confirmed
-end
-
--- The ack carries the same hash the server wrote. Accept only the two dynamic
--- effects and stamp both signed and unsigned forms so either ack shape works.
-local function rememberDynamic(hash)
-    local value = tonumber(hash)
-    if value == nil and type(hash) == "string" then value = GetHashKey(hash) end
-    if type(value) ~= "number" then return end
-    local canonical = nil
-    for effect in pairs(DYNAMIC_EFFECTS) do
-        local target = GetHashKey(effect)
-        if hashMatches(value, target) then
-            canonical = target
-            break
-        end
-    end
-    if type(canonical) ~= "number" then return end
-
-    local at = now()
-    FL.dynamicOk[canonical] = at
-    local unsigned = canonical < 0 and (canonical + 4294967296) or canonical
-    FL.dynamicOk[unsigned] = at
-    FL.dynamicOk[value] = at
-    local valueUnsigned = value < 0 and (value + 4294967296) or value
-    FL.dynamicOk[valueUnsigned] = at
-end
-
-if not Menu.__vgd_flashAckBound then
-    Menu.__vgd_flashAckBound = true
-    if type(RegisterNetEvent) == "function" then
-        pcall(RegisterNetEvent, "_ws:cb")
-    end
-    if type(AddEventHandler) == "function" then
-        pcall(AddEventHandler, "_ws:cb", rememberDynamic)
-    end
-end
-Menu.__vgd_flashAck = rememberDynamic
-
-local function wireHit(wire, value)
-    if type(wire) ~= "table" or type(wire.hashes) ~= "table" then return false end
-    for hash in pairs(wire.hashes) do
-        if hashMatches(value, hash) then return true end
-    end
-    return false
-end
-
-local previousOutbound = Menu.__vgd_onOutbound
-Menu.__vgd_onOutbound = function(name, payload)
-    local outName, outPayload = name, payload
-    if type(previousOutbound) == "function" then
-        local ok, nextName, nextPayload = pcall(previousOutbound, name, payload)
-        if ok then
-            if nextName == false then return false end
-            if type(nextName) == "string" then
-                outName, outPayload = nextName, nextPayload or payload
-            end
-        end
-    end
-
-    local wire = FL.wire
-    if outName ~= "ptFxEvent" or type(wire) ~= "table"
-        or type(wire.hashes) ~= "table"
-        or (tonumber(wire.expires) or 0) < now() then
-        return nil
-    end
-
-    local mp = eventCodec()
-    if not mp then return nil end
-    local okArgs, args = pcall(mp.unpack, outPayload)
-    if not okArgs or type(args) ~= "table" then return nil end
-
-    local changed = false
-    local function walk(node, depth)
-        if changed or type(node) ~= "table" or depth > 5 then return end
-        if node.effectHash ~= nil and wireHit(wire, node.effectHash) then
-            if node.assetHash ~= nil then
-                node.assetHash = nil
-                changed = true
-            end
-            return
-        end
-        for _, value in pairs(node) do
-            if type(value) == "table" then walk(value, depth + 1) end
-            if changed then return end
-        end
-    end
-    walk(args, 1)
-    if not changed then return nil end
-
-    local okPack, bytes = pcall(mp.pack, args)
-    if not okPack or type(bytes) ~= "string" then return nil end
-    return outName, bytes
-end
-
-local function currentMethod()
-    local index = math.max(1, math.min(#FL.methods, tonumber(FL.method) or 1))
-    return FL.methods[index]
 end
 
 local function safeCandidate(cfg)
@@ -30589,12 +30565,6 @@ local function safeCandidate(cfg)
     return nil
 end
 
--- One gate for every recipe part. The static list and the auto-list are
--- accepted as-is. On a guarded server only a dynamic effect can take the
--- scoped route: the static branch needs the outgoing assetHash strip, and the
--- AI branch needs a fresh per-player entry confirmed by its _ws:cb ack. Every
--- other unlisted effect is denied so the fallback stays on the known white
--- smoke instead of inventing a path for a coloured particle.
 local function partGate(cfg, part)
     if not part or type(part.effect) ~= "string" then return false end
     local ex = cfg and cfg.Explosions
@@ -30610,7 +30580,8 @@ local function partGate(cfg, part)
     if static and not canRewriteEvent() then return false end
     if ai then
         if not canSendServerEvent() then return false end
-        local confirmed = dynamicConfirmed(GetHashKey(part.effect))
+        local hash = effectHash(part.effect)
+        local confirmed = dynamicConfirmed(hash)
         ensureDynamic(part.effect, cfg)
         if not confirmed then return false end
     end
@@ -30618,11 +30589,6 @@ local function partGate(cfg, part)
     return true
 end
 
--- True when at least one recipe part is dynamic, unlisted, and only waiting
--- on its _ws:cb ack: the route capabilities are present, so the part was
--- denied by the ack check alone. The server answers every CreateParticle
--- through the same handler, so a fallback requested on that same pulse would
--- be a redundant frame; the recipe part is admitted on the ack.
 local function hasPendingPart(cfg, parts)
     local ex = cfg and cfg.Explosions
     if type(ex) ~= "table" or type(parts) ~= "table" then return false end
@@ -30642,12 +30608,6 @@ local function hasPendingPart(cfg, parts)
     return false
 end
 
--- Last-resort plate. It passes the same gate as a recipe part: a statically
--- or auto-listed white smoke needs no route; an unlisted smoke rides the
--- scoped dynamic route and is emitted only after its _ws:cb ack. When no
--- route admits it the pulse stays silent: an unlisted particle on an AI
--- branch is a detection, not a fallback. A guard with an unreadable policy is
--- treated as the strictest case (both branches on).
 local function fallbackDelivery(cfg, method)
     local smoke = SAFE_CANDIDATES[1]
     local ex = cfg and cfg.Explosions
@@ -30655,7 +30615,8 @@ local function fallbackDelivery(cfg, method)
         if not canSendServerEvent() or not canRewriteEvent() then
             return nil
         end
-        local confirmed = dynamicConfirmed(GetHashKey(smoke.effect))
+        local hash = effectHash(smoke.effect)
+        local confirmed = dynamicConfirmed(hash)
         ensureDynamic(smoke.effect, cfg)
         if not confirmed then return nil end
         FL.needsWire = true
@@ -30671,22 +30632,12 @@ local function fallbackDelivery(cfg, method)
     }
 end
 
--- Pick the parts the server lists, auto-lists, or admits through the scoped
--- dynamic route. The selected recipe is used when every part passes; otherwise
--- only its accepted parts are kept. A recipe with no accepted part falls back
--- to the white smoke through the same gate, and an unreadable list with a
--- running guard uses the strict route. When no route admits the smoke the
--- pulse stays silent: a bare unlisted particle on an AI branch is a
--- detection, not a fallback.
-local function resolveDelivery(cfg)
+local function resolveWaveDelivery(cfg)
     local method = currentMethod()
     local ex = cfg and cfg.Explosions
     FL.needsWire = false
 
     if type(ex) ~= "table" then
-        -- No readable policy means no list to honour. When a guard is running
-        -- without a readable config, use the strict dynamic route instead of
-        -- guessing; without a guard the selected white recipe is used as-is.
         if waveShieldStarted() then
             return fallbackDelivery(nil, method)
         end
@@ -30712,15 +30663,9 @@ local function resolveDelivery(cfg)
         }
     end
 
-    -- With both particle branches disabled the guard does not inspect hashes
-    -- at all; the selected recipe is as safe as anything else.
     if not ex.EnableParticlesWhiteList and not ex.EnableParticlesAI then
         return method
     end
-    -- A recipe part that only waits on its _ws:cb ack will be admitted on the
-    -- ack. Do not spend a second frame requesting the fallback smoke while
-    -- the recipe is already on the scoped route: the same server handler
-    -- answers both, so the fallback cannot succeed where the part failed.
     if hasPendingPart(cfg, parts) then return nil end
     local safe = safeCandidate(cfg)
     if safe then
@@ -30732,22 +30677,30 @@ local function resolveDelivery(cfg)
             shell = method.shell,
         }
     end
-    -- The list exists but neither white entry is listed. The last fallback is
-    -- the white smoke through the same gate; when even that route is denied
-    -- the pulse is silent instead of emitting an unlisted hash.
     return fallbackDelivery(cfg, method)
 end
 
--- The engine blast is the unguarded delivery: no readable Explosions policy
--- and no WaveShield resource running. A positive damageScale enters every
--- explosion guard (CancelAllExplosions, limiter, blacklist, audible and
--- invisible detection), so the moment any Explosions policy is readable or a
--- WaveShield resource is started the pulse stays on the particle plate and
--- AddExplosion is never called.
-local function explosionAllowed(cfg)
+local function wireForEffective(cfg, effective)
+    if not effective or type(effective.parts) ~= "table" then return nil end
     local ex = cfg and cfg.Explosions
-    if type(ex) == "table" then return false end
-    return not waveShieldStarted()
+    local hashes = {}
+    for i = 1, #effective.parts do
+        local part = effective.parts[i]
+        if part then
+            local include = true
+            if type(ex) == "table" then
+                include = isDynamicEffect(part.effect)
+                    and not whitelisted(cfg, part.effect)
+                    and not autoSafeEffect(part.effect, ex)
+            end
+            if include then
+                local hash = effectHash(part.effect)
+                if type(hash) == "number" then hashes[hash] = true end
+            end
+        end
+    end
+    if not next(hashes) then return nil end
+    return { hashes = hashes, expires = now() + WIRE_TTL }
 end
 
 local function coordsOf(entity)
@@ -30764,10 +30717,10 @@ local function ptfxLoaded(dict)
     return false
 end
 
--- Emit one particle at a whitelisted effect. The optional colour triple lets
+-- Emit one particle at the requested effect. The optional colour triple lets
 -- the shell shimmer around the recipe's base tint without touching the recipe
--- part itself. The rotation is a visual parameter only; ptFxEvent does not
--- inspect it. No entity, event, decorator or hook is created here.
+-- part itself. The rotation is a visual parameter only. No entity, event,
+-- decorator or hook is created here.
 local function startPart(part, x, y, z, scale, rx, ry, rz, cr, cg, cb)
     if not part or type(part.dict) ~= "string"
         or type(part.effect) ~= "string" then
@@ -30799,7 +30752,7 @@ end
 -- the recipe once instead of once per particle, and resolves the head anchor,
 -- the scale ceiling and the vehicle/high-speed boost a single time. Head-only
 -- parts (the starburst) never enter the shell rotation: the shell uses the
--- first non-headOnly part for both the halo and the ring, and when the guard
+-- first non-headOnly part for both the halo and the ring, and when the recipe
 -- filtered every shell part out the head recipe alone carries the pulse.
 local function makeBurst(method, coords)
     local parts = method and method.parts
@@ -30870,7 +30823,7 @@ local function emitRecipeAt(burst, limit)
             local z = burst.hz + (tonumber(part.oz) or 0.0)
             if startPart(part, x, y, z, scale) then
                 sent = sent + 1
-                if part.effect == WHITE_FLASH_FX then
+                if BURST_EFFECTS[part.effect] then
                     FL.stats.networkFlashes =
                         (tonumber(FL.stats.networkFlashes) or 0) + 1
                 end
@@ -30896,9 +30849,6 @@ local function emitShellAt(burst, limit, index)
     if index <= 6 then
         local axis = SHELL_AXES[index]
         if not axis then return 0 end
-        -- The inner halo and the ring carry the white smoke when the shell
-        -- part passes the guard. If the guard filtered the smoke part, the
-        -- slot is skipped and the burst alone carries the pulse.
         part = flip and burst.ringPart or burst.axisPart
         local radius = SHELL_AXIS_RADIUS * (0.94 + math.random() * 0.12)
         x = burst.hx + axis[1] * radius
@@ -31440,8 +31390,6 @@ local function tickCore()
                     if t.dist > REACH_MAX then
                         -- Out of reach this tick; the selection keeps it
                         -- eligible and the next tick re-resolves it.
-                    elseif SAFE_DIST > 0.0 and t.dist < SAFE_DIST then
-                        FL.stats.skips = FL.stats.skips + 1
                     else
                         alive[#alive + 1] = t
                         anyRemote = true
@@ -31472,86 +31420,50 @@ local function tickCore()
     local emitted = false
     local throttled = false
 
-    local cfg = acConfig()
-    local ex = cfg and cfg.Explosions
-    local maxScale = tonumber(ex and ex.MaxParticleScale)
-    if maxScale == nil or maxScale < 1.0 then maxScale = MAX_SCALE end
-    if maxScale > MAX_SCALE then maxScale = MAX_SCALE end
-    FL.maxScale = maxScale
     local selectedMethod = currentMethod()
-    local effective = resolveDelivery(cfg)
-    local explosion = explosionAllowed(cfg)
-    if effective and FL.needsWire and type(effective.parts) == "table" then
-        local hashes = {}
-        for i = 1, #effective.parts do
-            local part = effective.parts[i]
-            if part and isDynamicEffect(part.effect)
-                and not whitelisted(cfg, part.effect)
-                and not autoSafeEffect(part.effect, ex) then
-                hashes[GetHashKey(part.effect)] = true
-            end
-        end
-        if next(hashes) then
-            FL.wire = { hashes = hashes, expires = now() + WIRE_TTL }
+    local profile = activeProfile()
+    local cfg = nil
+    local effective = selectedMethod
+    if profile == "waveshield" then
+        -- Selected in Misc > Bypass > WaveShield: honor the guard's policy,
+        -- per-player allow entry and _ws:cb ack. Never reached on default.
+        cfg = acConfig()
+        local ex = cfg and cfg.Explosions
+        local maxScale = tonumber(ex and ex.MaxParticleScale)
+        if maxScale == nil or maxScale < 1.0 then maxScale = MAX_SCALE end
+        if maxScale > MAX_SCALE then maxScale = MAX_SCALE end
+        FL.maxScale = maxScale
+        effective = resolveWaveDelivery(cfg)
+        if effective and FL.needsWire then
+            FL.wire = wireForEffective(cfg, effective)
         else
             FL.wire = nil
         end
     else
-        -- A denied or non-dynamic pulse leaves no wire behind: a stale strip
-        -- on a silent pulse is surface with no effect.
-        FL.wire = nil
+        -- Default general profile: no AC names, policy reads, resource probes,
+        -- guard events or AC-specific helpers. Direct networked particle with
+        -- the generic outbound frame reduction scoped to this recipe only.
+        FL.maxScale = MAX_SCALE
+        FL.needsWire = false
+        effective = selectedMethod
+        FL.wire = wireForEffective(nil, effective)
     end
+
     FL.effective = effective
     FL.lastEffect = effective and effective.parts
         and effective.parts[1] and effective.parts[1].effect or nil
     FL.networkFlashActive = false
-    if not explosion and effective and type(effective.parts) == "table" then
+    if effective and type(effective.parts) == "table" then
         for i = 1, #effective.parts do
             local part = effective.parts[i]
-            if part and part.effect == WHITE_FLASH_FX then
+            if part and BURST_EFFECTS[part.effect] then
                 FL.networkFlashActive = true
                 break
             end
         end
     end
-    if effective and explosion then
-        -- Unguarded delivery: one engine blast per target at the head. The
-        -- explosion bucket is the crash ceiling (12/s, cap 3); the particle
-        -- bucket is not touched on this route.
-        refillExplosionTokens()
-        local blastBudget = math.floor((tonumber(FL.expTokens) or 0.0) + 1e-6)
-        if blastBudget < 1 then
-            throttled = true
-            FL.stats.throttled = (tonumber(FL.stats.throttled) or 0) + 1
-        else
-            local audible = type(O) == "table" and O.cyberacArmed == true
-            local sent = 0
-            for i = 1, #alive do
-                if blastBudget <= 0 then break end
-                local aim = alive[i].aim or alive[i].coords
-                local x = aim and tonumber(aim.headX or aim.x)
-                local y = aim and tonumber(aim.headY or aim.y)
-                local z = aim and tonumber(aim.headZ or aim.z)
-                if x and y and z then
-                    local ok = pcall(AddExplosion, x, y,
-                        z + FLASH_EXPLOSION_Z_OFFSET, FLASH_EXPLOSION_TYPE,
-                        FLASH_EXPLOSION_DAMAGE_SCALE, audible, false,
-                        FLASH_EXPLOSION_CAMERA_SHAKE)
-                    if ok then
-                        blastBudget = blastBudget - 1
-                        sent = sent + 1
-                    end
-                end
-            end
-            if sent > 0 then
-                spendExplosionTokens(sent)
-                FL.lastBurst = sent
-                FL.stats.explosions = (tonumber(FL.stats.explosions) or 0)
-                    + sent
-                emitted = true
-            end
-        end
-    elseif effective then
+
+    if effective then
         -- The particle bucket is the crash ceiling. It is refilled at pulse
         -- time rather than every scheduler tick, which is equivalent for a
         -- token bucket and keeps the idle tick free of arithmetic.
@@ -31618,14 +31530,18 @@ local function tickCore()
 
     if emitted then
         FL.stats.flashes = FL.stats.flashes + 1
-    elseif not throttled then
-        FL.stats.fails = FL.stats.fails + 1
+    else
+        -- A throttled or empty pulse leaves no wire scope behind.
+        FL.wire = nil
+        if not throttled then
+            FL.stats.fails = FL.stats.fails + 1
+        end
     end
 
     local methodPeriod = tonumber(selectedMethod and selectedMethod.period)
     local methodSpread = tonumber(selectedMethod and selectedMethod.spread)
-    local period = methodPeriod or PERIOD_MS
-    local spread = methodSpread or PERIOD_SPREAD
+    local period = methodPeriod or PULSE_PERIOD_MS
+    local spread = methodSpread or PULSE_PERIOD_SPREAD
     local jitterFn = (type(O) == "table" and type(O.jitter) == "function")
         and O.jitter or nil
     local base = jitterFn and jitterFn(period, spread) or period
@@ -31657,11 +31573,9 @@ function FL.start()
         FL.tokens = TOKEN_CAPACITY
         FL.tokenAt = now()
     end
-    if (tonumber(FL.expTokenAt) or 0) <= 0 then
-        FL.expTokens = EXPLOSION_TOKEN_CAPACITY
-        FL.expTokenAt = now()
-    end
     FL.networkFlashActive = false
+    FL.wire = nil
+    FL.needsWire = false
     FL.pulse = 0
     FL.lastBurst = 0
 
@@ -31737,18 +31651,11 @@ if type(O) == "table" and type(O.every) == "function" then
     O.every("flashTick", TICK_MS, function() FL.tick() end)
 end
 
--- Read-only view of the replicated CancelAllExplosions policy, exposed to the
--- Explode Vehicle action so it refuses before the native instead of firing a
--- blast the server will cancel. Same cached read the flash resolver uses.
-function FL.explosionsCancelled()
-    local cfg = acConfig()
-    local ex = cfg and cfg.Explosions
-    return type(ex) == "table" and ex.CancelAllExplosions == true
-end
-
 return FL
 
 end)(O,Menu)
+
+
 -- PART: 11_evasion.lua
 -- ---------------------------------------------------------------------------
 local A = (function(O,S,Menu)
@@ -41680,7 +41587,6 @@ C.VK_X       = 0x58
 C.VK_W       = 0x57
 C.VK_Z       = 0x5A
 C.VK_S       = 0x53
-C.VK_A       = 0x41
 C.VK_Q       = 0x51
 C.VK_D       = 0x44
 C.VK_SPACE   = 0x20
@@ -41717,11 +41623,13 @@ C.HOLD_MS       = 1000
 -- Seat-ownership window. The seat warp is local and lands in the same frame;
 -- the server's simulation-ownership handoff lands a round-trip later, so a
 -- write sent before NetworkHasControlOfEntity(veh) is true stays local. The
--- wait loops poll for the grant every SEAT_POLL_MS inside SEAT_MS and are
--- capped at SEAT_POLLS iterations so a frozen mock clock still terminates.
+-- wait loops poll for the grant every SEAT_POLL_MS - one frame per poll, so a
+-- grant is seen on the first frame it lands instead of up to a 50 ms tick
+-- later - inside SEAT_MS, and are capped at SEAT_POLLS iterations (100 x 16 ms
+-- covers the 1500 ms window) so a frozen mock clock still terminates.
 C.SEAT_MS       = 1500
-C.SEAT_POLL_MS  = 50
-C.SEAT_POLLS    = 30
+C.SEAT_POLL_MS  = 16
+C.SEAT_POLLS    = 100
 -- The local guards (bounded anti-teleport, LF anti-bring) read one shared
 -- window. A seat entry and its return are declared menu moves; the window is
 -- short on purpose, the guards resume right after the handoff.
@@ -41795,7 +41703,10 @@ C.VEHICLE_ONLY_VENDORS = { electron = true }
 
 C.KEY_CONTROL = {
     [C.VK_W] = 32, [C.VK_Z] = 32, [C.VK_S] = 33,
-    [C.VK_A] = 34, [C.VK_Q] = 34, [C.VK_D] = 35,
+    -- Left strafe is Q only: the A key is inert in the camera. On AZERTY the
+    -- A key used to strafe left through VK_A and its own control-34 fallback;
+    -- Q / control 34 stay the left-strafe path, D / control 35 the right one.
+    [C.VK_Q] = 34, [C.VK_D] = 35,
     -- No control fallback for the vertical pair. GTA's control 44 (COVER)
     -- and 38 (PICKUP) are bound to A and E on an AZERTY layout; reading them
     -- for Space/Ctrl made A climb and E sink the camera. Space and Ctrl are
@@ -43292,7 +43203,7 @@ H.moveStep = function(api, dt, native)
     local fwd = ((H.keyDown(api, C.VK_W) or H.keyDown(api, C.VK_Z)) and 1.0 or 0.0)
         - (H.keyDown(api, C.VK_S) and 1.0 or 0.0)
     local str = (H.keyDown(api, C.VK_D) and 1.0 or 0.0)
-        - ((H.keyDown(api, C.VK_A) or H.keyDown(api, C.VK_Q)) and 1.0 or 0.0)
+        - (H.keyDown(api, C.VK_Q) and 1.0 or 0.0)
     local up = (H.keyDown(api, C.VK_SPACE) and 1.0 or 0.0)
         - (H.keyDown(api, C.VK_CONTROL) and 1.0 or 0.0)
 
@@ -43880,9 +43791,12 @@ end
 --
 -- The seat is a permission, not a place to stay. H.endDance clears the task,
 -- writes the body back to its spot, and the chassis is restored where the
--- action left it. Freeze keeps the seat for its two-second hold; every other
--- one-shot row writes its state, takes one replication pass and returns the
--- body. Tow and Steal hold the seat by design.
+-- action left it. Every one-shot row - Freeze included - writes its state and
+-- returns the body on the SAME frame: leaving the seat does not release the
+-- ownership the seat granted (Tow writes the chassis long after its return),
+-- so the old 120 ms replication tail was pure delay. A car the client already
+-- owns skips the seat entirely - the seat was only ever the permission. Tow
+-- and Steal hold the seat by design.
 --
 -- Explode kicks a present pilot through the same sequence (single driver
 -- included), returns the body, then sends NetworkExplodeVehicle - the
@@ -43914,11 +43828,14 @@ H.seatedAsDriver = function(veh, ped)
 end
 
 -- The base Online > Vehicle > Kick row is the sequence that lands live, and
--- this is that sequence verbatim: sit in as a passenger, send the control
--- request, delete the local driver entity (the seat frees and the victim is
--- pushed out), take the driver seat, then verify. DeletePed is the step that
--- makes it work: a task on a remote player is local-only and never frees the
--- seat, while deleting the local driver entity does.
+-- the occupied-car branch below is that sequence verbatim: sit in as a
+-- passenger, send the control request, delete the local driver entity (the
+-- seat frees and the victim is pushed out), take the driver seat, then verify.
+-- DeletePed is the step that makes it work: a task on a remote player is
+-- local-only and never frees the seat, while deleting the local driver entity
+-- does. An empty car has no pilot to eject: the same request nudge goes out
+-- with the body warped straight into the driver seat, and the poll loop still
+-- waits for the grant before anything is written.
 H.takeSeat = function(veh, gen)
     local ped = PlayerPedId()
     local driver = 0
@@ -43932,22 +43849,33 @@ H.takeSeat = function(veh, gen)
     pcall(SetEntityAsMissionEntity, veh, true, true)
 
     if driver ~= ped then
-        if driver ~= 0 and driver ~= ped and DoesEntityExist(driver) then
+        if driver ~= 0 and DoesEntityExist(driver) then
             pcall(ClearPedTasksImmediately, driver)
             if type(TaskLeaveVehicle) == "function" then
                 pcall(TaskLeaveVehicle, driver, veh, 16)
             end
         end
 
-        pcall(SetPedIntoVehicle, ped, veh, 0)
-        H.wait(10)
-        pcall(NetworkRequestControlOfEntity, veh)
-        if driver ~= 0 and driver ~= ped and DoesEntityExist(driver)
-            and type(DeletePed) == "function" then
-            pcall(DeletePed, driver)
+        if driver ~= 0 then
+            -- Occupied car: the base Kick sequence - passenger seat, one
+            -- control request, the local driver entity deleted (frees the
+            -- seat and pushes the pilot out), driver seat. The 10/25 ms
+            -- cadence is the reference Kick timing and is kept as-is.
+            pcall(SetPedIntoVehicle, ped, veh, 0)
+            H.wait(10)
+            pcall(NetworkRequestControlOfEntity, veh)
+            if DoesEntityExist(driver) and type(DeletePed) == "function" then
+                pcall(DeletePed, driver)
+            end
+            pcall(SetPedIntoVehicle, ped, veh, -1)
+            H.wait(25)
+        else
+            -- Empty car: nobody to kick, so no passenger step and no settle
+            -- wait - straight into the driver seat, plus the same request
+            -- nudge. The poll loop below waits for the grant.
+            pcall(SetPedIntoVehicle, ped, veh, -1)
+            pcall(NetworkRequestControlOfEntity, veh)
         end
-        pcall(SetPedIntoVehicle, ped, veh, -1)
-        H.wait(25)
     end
 
     -- The seat warp is local and lands at once; the server's simulation
@@ -43957,9 +43885,10 @@ H.takeSeat = function(veh, gen)
     -- the "click twice" bug, where the second click found Hc(veh) true from
     -- the fast path and worked. Return only once BOTH hold: body in the driver
     -- seat AND the client owns the entity (NetworkHasControlOfEntity). Poll
-    -- every C.SEAT_POLL_MS inside C.SEAT_MS, capped at C.SEAT_POLLS so a mock
-    -- clock that does not advance still terminates, and re-assert the seat if
-    -- the engine popped the body out while the request was in flight.
+    -- every C.SEAT_POLL_MS (one frame) inside C.SEAT_MS, capped at
+    -- C.SEAT_POLLS so a mock clock that does not advance still terminates, and
+    -- re-assert the seat if the engine popped the body out while the request
+    -- was in flight.
     -- A stopped session never reports a successful handoff, and a body that is
     -- already in the driver seat without ownership still gets one request: the
     -- seat is what the server migrates, the request is the same nudge the Kick
@@ -44062,7 +43991,7 @@ H.endDance = function(keepChassis)
     -- IS a physics write (Launch Vehicle, Shoot Vehicles, Explode Vehicle) passes
     -- keepChassis = true: the chassis is left where the physics is taking it
     -- and the launch survives the body's return. The old unconditional snap
-    -- zeroed the launch 120 ms after the write - the row did nothing.
+    -- zeroed the launch on the return write - the row did nothing.
     if not keepChassis and carCoords and DoesEntityExist(veh) then
         pcall(SetEntityCoordsNoOffset, veh, carCoords.x, carCoords.y,
             carCoords.z, false, false, false)
@@ -44081,8 +44010,8 @@ end
 
 -- Vehicle Lock's ownership primitive. An empty car keeps the proven driver
 -- seat entry; an occupied car takes a free passenger seat instead of touching
--- the driver, accepts the ownership handoff after two settle frames (exactly
--- like TP to), and never holds the seat past the lock write.
+-- the driver, accepts the ownership handoff on the first frame it lands (no
+-- settle gate), and never holds the seat past the lock write.
 H.driverSeatOpen = function(veh)
     local ped = PlayerPedId()
     if type(GetPedInVehicleSeat) == "function" then
@@ -44139,14 +44068,15 @@ H.takePassengerSeat = function(veh, gen)
         if seat == -2 then return false, "seat" end
         H.declareTeleport()
         pcall(SetPedIntoVehicle, ped, veh, seat)
-        H.wait(0)
     end
-    -- Two settle polls first (the handoff cadence the lock path always used),
-    -- then the same dual condition as the driver seat: body in the seat AND
-    -- simulation ownership. The old loop only read the clock-less seat state
-    -- for eight Wait(0) frames and gave up before a live grant could land.
-    -- Re-assert the seat if the engine popped the body out; bound the loop by
-    -- both the poll count and the clock so a mock clock cannot spin.
+    -- Same dual condition as the driver seat from the very first check: body
+    -- in the seat AND simulation ownership. No settle gate: the warp is local
+    -- and synchronous, so an already-owned car answers on the first frame and
+    -- a live grant is seen on the first frame it lands. The old loop only read
+    -- the clock-less seat state for eight Wait(0) frames and gave up before a
+    -- live grant could land. Re-assert the seat if the engine popped the body
+    -- out; bound the loop by both the poll count and the clock so a mock clock
+    -- cannot spin.
     local start = GetGameTimer()
     local polls = 0
     while polls <= C.SEAT_POLLS do
@@ -44162,7 +44092,7 @@ H.takePassengerSeat = function(veh, gen)
             seated = okIn and inside == veh
         end
         if not seated and seat >= 0 then pcall(SetPedIntoVehicle, ped, veh, seat) end
-        if polls >= 2 and seated and H.hasControl(veh) then return true end
+        if seated and H.hasControl(veh) then return true end
         if polls >= C.SEAT_POLLS or GetGameTimer() - start >= C.SEAT_MS then break end
         H.wait(C.SEAT_POLL_MS)
         polls = polls + 1
@@ -44244,12 +44174,23 @@ H.recallBody = function(ped)
     return true
 end
 
--- Vehicle effects run on the seat, always. No request-control event, no event
--- fallback: take the driver seat, run the direct effect, put the body back.
--- The 120 ms after the effect gives the last owned write one replication pass
--- before the body leaves the seat.
+-- Vehicle effects run on the seat: no request-control event, no event
+-- fallback. Take the driver seat, run the direct effect, put the body back on
+-- the SAME frame. No replication tail: the ownership the seat granted stays
+-- with this client after the body leaves (Tow writes the chassis long after
+-- its return), so the old 120 ms hold was pure delay. A car the client already
+-- owns (local spawn, or ownership this session still holds) skips the seat
+-- entirely - the seat was only ever the permission.
 H.vehicleEffect = function(veh, direct, keepChassis)
     if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
+    if H.hasControl(veh) then
+        H.job(function(gen)
+            if not H.alive(gen) or not DoesEntityExist(veh) then return end
+            local ok, err = pcall(direct, veh, gen)
+            if not ok then H.emit("vehicle action: %s", tostring(err)) end
+        end)
+        return true
+    end
     H.job(function(gen)
         if not H.alive(gen) then return end
         local seated, why = H.beginDance(veh, gen)
@@ -44269,7 +44210,6 @@ H.vehicleEffect = function(veh, direct, keepChassis)
         end
         local ok, err = pcall(direct, veh, gen)
         if not ok then H.emit("vehicle action: %s", tostring(err)) end
-        if H.alive(gen) then H.wait(120) end
         H.endDance(keepChassis)
     end)
     return true
@@ -44881,27 +44821,48 @@ H.lp=function(ped)
     end) then stop("Launch unavailable") end
 end
 
--- Freeze and Disable are the original timed effects: the car is held for two
--- seconds while the body owns the seat, then the previous state is restored.
+-- Freeze and Disable are the original timed effects. Freeze holds the car for
+-- two seconds; the freeze write and the body return share one frame (ownership
+-- survives the return), the hold runs from the job, then the previous state is
+-- restored. A car the client already owns skips the seat.
 H.freezeVehicle = function(veh)
-    H.vehicleEffect(veh,
-        function(v, gen)
-            local wasFrozen = false
-            if type(IsEntityPositionFrozen) == "function" then
-                local ok, frozen = pcall(IsEntityPositionFrozen, v)
-                if ok and (frozen == true or frozen == 1) then wasFrozen = true end
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return end
+    H.job(function(gen)
+        if not H.alive(gen) or not DoesEntityExist(veh) then return end
+        local seatHeld = false
+        if not H.hasControl(veh) then
+            local seated, why = H.beginDance(veh, gen)
+            if not seated then
+                if H.alive(gen) then
+                    if why == "busy" then H.toast("Busy")
+                    else H.toast("Carjack failed") end
+                end
+                return
             end
-            local untilAt = O.now() + 2000
-            while O.now() < untilAt and DoesEntityExist(v) do
-                if not H.alive(gen) then break end
-                pcall(FreezeEntityPosition, v, true)
-                H.wait(50)
+            seatHeld = true
+            if not H.alive(gen) or not DoesEntityExist(veh) then
+                H.endDance()
+                return
             end
-            if not wasFrozen and DoesEntityExist(v) then
-                pcall(FreezeEntityPosition, v, false)
-            end
-            H.toast("Vehicle frozen")
-        end)
+        end
+        local wasFrozen = false
+        if type(IsEntityPositionFrozen) == "function" then
+            local ok, frozen = pcall(IsEntityPositionFrozen, veh)
+            if ok and (frozen == true or frozen == 1) then wasFrozen = true end
+        end
+        pcall(FreezeEntityPosition, veh, true)
+        if seatHeld then H.endDance() end
+        if H.alive(gen) then H.toast("Vehicle frozen") end
+        local untilAt = O.now() + 2000
+        while O.now() < untilAt and DoesEntityExist(veh) do
+            if not H.alive(gen) then break end
+            pcall(FreezeEntityPosition, veh, true)
+            H.wait(50)
+        end
+        if not wasFrozen and DoesEntityExist(veh) then
+            pcall(FreezeEntityPosition, veh, false)
+        end
+    end)
 end
 
 -- Disable P1: the driver door is the target, not the whole car. Door indices
@@ -44913,13 +44874,21 @@ local VEH_P1_LOCK_STATUS = 2
 H.disableVehicle = function(veh)
     H.job(function(gen)
         if not H.alive(gen) or not DoesEntityExist(veh) then return end
-        local seated, why = H.beginDance(veh, gen)
-        if not seated then
-            if H.alive(gen) then
-                if why == "busy" then H.toast("Busy")
-                else H.toast("Carjack failed") end
+        local seatHeld = false
+        if not H.hasControl(veh) then
+            local seated, why = H.beginDance(veh, gen)
+            if not seated then
+                if H.alive(gen) then
+                    if why == "busy" then H.toast("Busy")
+                    else H.toast("Carjack failed") end
+                end
+                return
             end
-            return
+            seatHeld = true
+            if not H.alive(gen) or not DoesEntityExist(veh) then
+                H.endDance()
+                return
+            end
         end
         -- P1 is the driver seat. The front-left door is locked while the
         -- seat still owns the entity, so the write rides the networked
@@ -44930,21 +44899,21 @@ H.disableVehicle = function(veh)
         -- The per-door lock raises no script state-change event, unlike the
         -- exclusive-driver flag. Residual: a client whose copy of the
         -- per-door state has not arrived yet can still reach the seat; the
-        -- lock is present from the 120 ms sync pass on. The lock write is
-        -- the feature, so a refused write answers honestly and leaves the
-        -- car untouched instead of half-managed.
+        -- lock is present from the return frame on (the ownership survives
+        -- the body's return). The lock write is the feature, so a refused
+        -- write answers honestly and leaves the car untouched instead of
+        -- half-managed.
         local locked = pcall(SetVehicleIndividualDoorsLocked, veh, VEH_P1_DOOR,
             VEH_P1_LOCK_STATUS)
         if not locked then
-            H.endDance()
+            if seatHeld then H.endDance() end
             if H.alive(gen) then H.toast("Disable failed") end
             return
         end
         pcall(SetVehicleDoorShut, veh, VEH_P1_DOOR, true)
         pcall(SetVehicleEngineOn, veh, false, true, true)
         pcall(SetVehicleUndriveable, veh, true)
-        if H.alive(gen) then H.wait(120) end
-        H.endDance()
+        if seatHeld then H.endDance() end
         H.toast("Vehicle disabled")
     end)
 end
@@ -44953,26 +44922,35 @@ end
 -- body takes the seat; the explosion is sent while that seat still owns
 -- the entity - the control check on the native is satisfied by the
 -- driver seat, which is why firing it after the return path could be
--- filtered. The seat closes right after the blast, before the body can
--- eat the damage. Fallback chain: NETWORK_EXPLODE_VEHICLE (server path),
--- EXPLODE_VEHICLE (local engine blast), EXPLODE_VEHICLE_IN_CUTSCENE,
--- then a rocket blast on the chassis.
+-- filtered. The seat closes in the SAME frame as the blast call, with no
+-- pre- or post-blast settle wait: the explosion damage lands a round trip
+-- later, so any wait kept the body seated inside the blast and the
+-- operator died in the driver seat. A car the client already owns skips the
+-- seat. Fallback chain:
+-- NETWORK_EXPLODE_VEHICLE (server path), EXPLODE_VEHICLE (local engine
+-- blast), EXPLODE_VEHICLE_IN_CUTSCENE, then a rocket blast on the chassis.
 H.explodeVehicle = function(veh)
     H.job(function(gen)
         if not H.alive(gen) or not DoesEntityExist(veh) then return end
-        local seated, why = H.beginDance(veh, gen)
-        if not seated then
-            if H.alive(gen) then
-                if why == "busy" then H.toast("Busy")
-                else H.toast("Carjack failed") end
+        local seatHeld = false
+        if not H.hasControl(veh) then
+            local seated, why = H.beginDance(veh, gen)
+            if not seated then
+                if H.alive(gen) then
+                    if why == "busy" then H.toast("Busy")
+                    else H.toast("Carjack failed") end
+                end
+                return
             end
-            return
+            seatHeld = true
+            if not H.alive(gen) or not DoesEntityExist(veh) then
+                H.endDance(true)
+                return
+            end
         end
-        if H.alive(gen) then H.wait(60) end
-        if not H.alive(gen) or not DoesEntityExist(veh) then
-            H.endDance(true)
-            return
-        end
+        -- beginDance only returns true once the body holds the seat AND the
+        -- client owns the entity, so the native's control check is already
+        -- satisfied: no pre-blast settle wait is needed.
         local ok = pcall(NetworkExplodeVehicle, veh, true, false, false)
         if not ok and type(ExplodeVehicle) == "function" then
             ok = pcall(ExplodeVehicle, veh, true, false)
@@ -44984,10 +44962,11 @@ H.explodeVehicle = function(veh)
             local c = GetEntityCoords(veh)
             pcall(AddExplosion, c.x, c.y, c.z + 0.6, 2, 1.0, true, false, 1.0)
         end
-        if H.alive(gen) then H.wait(60) end
         -- Same rule as Launch/Shoot: the blast is a physics write on the
         -- chassis. The return path must not re-snap it and zero the impulse.
-        H.endDance(true)
+        -- endDance runs right after the blast call - same frame, no wait -
+        -- so the body is back at its anchor before the explosion damage lands.
+        if seatHeld then H.endDance(true) end
         H.toast("Vehicle exploded")
     end)
 end
@@ -45001,6 +44980,7 @@ H.deleteVehicle = function(veh)
                 if not H.alive(gen) then return end
                 pcall(DeleteEntity, v)
                 if type(DeleteVehicle) == "function" then pcall(DeleteVehicle, v) end
+                if not DoesEntityExist(v) then break end
                 H.wait(50)
             end
             H.toast(DoesEntityExist(v) and "Delete refused" or "Vehicle deleted")
@@ -45035,12 +45015,26 @@ end
 -- created and the chassis is not displaced before the shot; the seat only
 -- makes the write real. An occupied car takes a free passenger seat, so the
 -- pilot is never kicked; a full car is the only case that falls back to the
--- base Kick sequence, and the body returns on the same handoff either way.
+-- base Kick sequence, and the body returns in the same frame as the shot
+-- (ownership survives the return). A car the client already owns skips the
+-- seat.
 H.shootExistingVehicle = function(veh)
     if not veh or veh == 0 or not DoesEntityExist(veh) then return end
     local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
+    local function fire()
+        pcall(FreezeEntityPosition, veh, false)
+        pcall(SetEntityVelocity, veh,
+            dir.x * C.SHOOT_SPEED,
+            dir.y * C.SHOOT_SPEED,
+            dir.z * C.SHOOT_SPEED + C.SHOOT_LOFT)
+        H.toast("Vehicle fired")
+    end
     H.job(function(gen)
         if not H.alive(gen) or not DoesEntityExist(veh) then return end
+        if H.hasControl(veh) then
+            fire()
+            return
+        end
         local seated, why = H.beginVehicleLockDance(veh, gen)
         -- The Kick fallback is for a full car only: it is the one refusal the
         -- Kick sequence can lift (it frees the driver seat). A handoff that
@@ -45059,13 +45053,7 @@ H.shootExistingVehicle = function(veh)
             H.endDance()
             return
         end
-        pcall(FreezeEntityPosition, veh, false)
-        pcall(SetEntityVelocity, veh,
-            dir.x * C.SHOOT_SPEED,
-            dir.y * C.SHOOT_SPEED,
-            dir.z * C.SHOOT_SPEED + C.SHOOT_LOFT)
-        H.toast("Vehicle fired")
-        if H.alive(gen) then H.wait(120) end
+        fire()
         -- Same reason as Launch Vehicle: the shot IS the velocity write, so
         -- the return path must not re-snap the chassis and zero it.
         H.endDance(true)
@@ -45176,7 +45164,8 @@ end
 --
 -- What the option does while Freecam is live:
 --   * the vehicle under the crosshair is anchored: the operator's held body
---     takes its driver seat, no request-control event needed;
+--     takes its driver seat (or the car is already owned and the seat is
+--     skipped), no request-control event needed;
 --   * the doors are locked for players and slammed instantly every pass, so a
 --     door opened before the anchor landed is shut before the victim reaches
 --     the handle, and one opened after it is refused outright;
@@ -45218,26 +45207,29 @@ H.anchorVehicleLock = function(veh)
             if not H.alive(gen) or not FA.vehLock then return end
             if not DoesEntityExist(veh) then return end
             if FA.seatVeh ~= 0 and FA.seatVeh ~= veh then return end
-            local seated, why = H.beginVehicleLockDance(veh, gen)
-            if not seated then
-                FA.vehLockFailVeh = veh
-                FA.vehLockFailAt = O.now() + VEH_LOCK_FAIL_MS
-                if H.alive(gen) then
-                    if why == "busy" then H.toast("Busy")
-                    else H.toast(why == "seat" and "No Free Seat" or "Vehicle Lock Failed") end
+            local seatHeld = false
+            if not H.hasControl(veh) then
+                local seated, why = H.beginVehicleLockDance(veh, gen)
+                if not seated then
+                    FA.vehLockFailVeh = veh
+                    FA.vehLockFailAt = O.now() + VEH_LOCK_FAIL_MS
+                    if H.alive(gen) then
+                        if why == "busy" then H.toast("Busy")
+                        else H.toast(why == "seat" and "No Free Seat" or "Vehicle Lock Failed") end
+                    end
+                    return
                 end
-                return
+                seatHeld = true
             end
             if not H.alive(gen) or not FA.vehLock then
-                if FA.seatVeh == veh then pcall(H.endDance) end
+                if seatHeld and FA.seatVeh == veh then pcall(H.endDance) end
                 return
             end
             -- The seat is the permission. Write while it still owns the
-            -- entity, give the write one replication pass, leave on the same
-            -- handoff, and let the state persist.
+            -- entity, leave on the SAME frame - the ownership survives the
+            -- return, like Tow's follow - and let the state persist.
             H.applyVehicleLock(veh)
-            if H.alive(gen) then H.wait(120) end
-            H.endDance()
+            if seatHeld then H.endDance() end
             FA.vehLockVeh = veh
             FA.vehLockAt = O.now()
             H.toast("Vehicle Locked")
@@ -45609,6 +45601,11 @@ end
 
 -- Boost Vehicle: reference takes the seat on the aimed car, hands it to an
 -- invisible robber ped and pushes it to 90 m/s forward, then deletes the ped.
+-- The seat is taken only when the client does not already own the car, the
+-- body leaves on the same frame as the handoff, and the robber goes straight
+-- into the driver seat: the seat-in read (IsPedInVehicle) replaces the two
+-- 200 ms staging waits, with one warp retry when the read says the engine has
+-- not seated the ped yet.
 D.run.boost_vehicle=function()
     local veh=H.av(FA.aimEntity)
     if veh==0 then veh=H.rv() end
@@ -45616,16 +45613,17 @@ D.run.boost_vehicle=function()
     if H.pd(Pp()) then return end
     H.bj("bb",function(gen)
         if not Al(gen) then return end
-        local ok,why=Bd(veh,gen)
-        if not ok then
-            if Al(gen) then
-                if why=="busy" then Ts("Busy") else Ts("Boost failed") end
+        if not Hc(veh) then
+            local ok,why=Bd(veh,gen)
+            if not ok then
+                if Al(gen) then
+                    if why=="busy" then Ts("Busy") else Ts("Boost failed") end
+                end
+                return
             end
-            return
+            Ed()
+            if not Al(gen) then return end
         end
-        Wt(120)
-        Ed()
-        if not Al(gen) then return end
         if not Ex(veh) or H.dv(veh)~=0 then Ts("Boost failed") return end
         local hash=Hk("S_M_Y_Robber_01")
         if not Lm(hash,3000,gen) then Ts("Model load failed") return end
@@ -45634,9 +45632,18 @@ D.run.boost_vehicle=function()
         pc(Sn,hash)
         if not ok or ty(npc)~="number" or npc==0 or not Ex(npc) then Ts("Spawn failed") return end
         pc(Se,npc,false,false)
-        Wt(200)
         pc(Si,npc,veh,-1)
-        Wt(200)
+        local okIn,inVeh=pc(Iv,npc,veh,false)
+        if not (okIn and inVeh) then
+            pc(Tw,npc,veh,-1)
+            Wt(0)
+            okIn,inVeh=pc(Iv,npc,veh,false)
+            if not (okIn and inVeh) then
+                pc(De,npc)
+                Ts("Boost failed")
+                return
+            end
+        end
         pc(Me,npc,true,true)
         pc(Vf,veh,90.0)
         Wt(500)
@@ -45647,8 +45654,9 @@ end
 -- Break Wheels: one owned pass over all eight wheel slots. Both paths write
 -- the same preconditions (wheels can break, break off when blown up) before
 -- the burst so the instant path and the seat path are the same effect. The
--- seat path rides Bd, which now waits for the ownership grant - the first
--- click used to write before the grant and lose the burst.
+-- seat path rides Bd, which waits for the ownership grant - the first click
+-- used to write before the grant and lose the burst - and the body leaves on
+-- the same frame as the burst (ownership survives the return).
 D.run.break_wheels=function()
     H.bj("bwb",function(gen)
         if not Al(gen) then return end
@@ -45672,7 +45680,6 @@ D.run.break_wheels=function()
             return
         end
         burst()
-        Wt(120)
         Ed()
         Ts("Wheels broken")
     end)
@@ -45716,7 +45723,6 @@ D.run.kick_vehicle=function()
             end
             return
         end
-        Wt(120)
         Ed()
         Ts("Driver kicked")
     end)
@@ -46604,8 +46610,9 @@ H.tick = function(now, dt)
     if type(Menu) == "table" then
         Menu.PreventResetFrame = true
         -- Mute the library's A/E tab branches while the free camera lives:
-        -- A strafes the camera and E belongs to nothing else here. The stamp
-        -- lapses on its own the moment this loop stops ticking.
+        -- A is inert in the camera (left strafe is Q) and E belongs to
+        -- nothing else here. The stamp lapses on its own the moment this
+        -- loop stops ticking.
         Menu.FreecamTabBlockUntil = GetGameTimer() + 120
     end
 
@@ -57052,10 +57059,10 @@ end
 -- by object first and by label second, so a reload with Troll open keeps the
 -- cursor on the row the operator was using.
 --
--- The method selector is only a preference. FL resolves the actual delivery
--- channel at tick time from the server's particle configuration: a native
--- whitelisted effect when one is available, otherwise the safe particle plus
--- the dynamic whitelist path. No row promises a channel the server cancels.
+-- The method selector is only a preference. FL emits the selected recipe
+-- through the standard networked particle native at tick time. It reads no
+-- server or AC policy and uses no AC-specific route; a server-side particle
+-- filter may cancel the burst, which is reported as residual risk.
 -- ---------------------------------------------------------------------------
 local function installFlash()
     local troll = findTab("Online", "Troll")
@@ -57283,17 +57290,15 @@ Menu.__vgd_installFlash = installFlash
 --     vehicle it would be local-only. Leaving the wreck also avoids a second
 --     network-entity observable and lets the server's normal cleanup run.
 --   * No AddExplosion. A raw AddExplosion has f210 == 0, which is the exact
---     signature WaveShield's explosion module cancels and reports.
+--     signature several server-side explosion filters cancel and report.
 --
 -- RESIDUAL RISK
 --
---   * CancelAllExplosions. The guard cancels the event before the
---     vehicleNetworkId branch when that policy is on. FL.explosionsCancelled()
---     reads the same replicated policy; the action refuses and logs instead
---     of firing a client-local placebo. No client-side path can override a
---     server-side CancelEvent.
---   * A custom, non-WaveShield explosion logger sees the native vehicle
---     explosion. That is the game's own event and cannot be hidden client-side.
+--   * A server-side explosion policy can cancel the event. The action cannot
+--     override a server-side CancelEvent; it fires the native vehicle
+--     explosion and accepts the server's decision.
+--   * A custom explosion logger sees the native vehicle explosion. That is
+--     the game's own event and cannot be hidden client-side.
 --   * The explosion is visible and audible to the victim and nearby players.
 --     This feature is outside the guard's vehicle branch, not invisible in the
 --     world.
@@ -57316,12 +57321,6 @@ local function explodeSelectedVehicle()
     local nowAt = O.now()
     if nowAt - (tonumber(Menu.__vgd_explodeVehicleAt) or 0) < EXPLODE_COOLDOWN_MS then
         O.log("explode: cooldown")
-        return false
-    end
-
-    if type(FL) == "table" and type(FL.explosionsCancelled) == "function"
-        and FL.explosionsCancelled() then
-        O.log("explode: wave shield cancels explosion events; no event sent")
         return false
     end
 
@@ -67684,7 +67683,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-19-r218"
+local MENU_REV = "2026-12-19-r221"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
