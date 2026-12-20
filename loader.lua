@@ -23224,6 +23224,27 @@ local function OxLibClear()
     return pcall(TriggerServerEvent, OXLIB_PROGRESS_EVENT, nil)
 end
 
+-- nil first, always: ox_lib's client handler treats a value received while
+-- createdProps[serverId] is set as a delete request, so a payload sent over an
+-- existing prop is swallowed. The nil releases the previous payload or effect,
+-- then the new value creates. Returns false when the event call fails.
+local function OxLibSend(payload)
+    OxLibClear()
+    local ok = pcall(TriggerServerEvent, OXLIB_PROGRESS_EVENT, payload)
+    if ok then oxLibPropActive = true end
+    return ok
+end
+
+-- ox_lib must be running: its state channel only exists inside the resource.
+local function OxLibStarted()
+    if type(GetResourceState) == "function"
+        and GetResourceState("ox_lib") ~= "started" then
+        Notify("ox_lib is not running on this server", C.red)
+        return false
+    end
+    return true
+end
+
 -- ox_lib pathway, self only: ox_lib attaches the prop to the state bag owner,
 -- which is always Player(source), i.e. the operator's own ped. The Player List
 -- selection is not read here and never can be: there is no cross-player form
@@ -23240,9 +23261,7 @@ local function SpawnPropOxLib(entry)
         return
     end
 
-    if type(GetResourceState) == "function"
-        and GetResourceState("ox_lib") ~= "started" then
-        Notify("ox_lib is not running on this server", C.red)
+    if not OxLibStarted() then
         return
     end
 
@@ -23269,16 +23288,11 @@ local function SpawnPropOxLib(entry)
             rotOrder = 0,
         }
 
-        -- nil first: releases the prev prop, otherwise ox_lib deletes it and
-        -- swallows the new value through its createdProps guard.
-        OxLibClear()
-        local ok = pcall(TriggerServerEvent, OXLIB_PROGRESS_EVENT, payload)
-        if not ok then
+        if not OxLibSend(payload) then
             Notify("ox_lib prop event unavailable", C.red)
             return
         end
 
-        oxLibPropActive = true
         Notify(("Prop sent via ox_lib: %s (self, hand)"):format(model), C.green)
     end)
 end
@@ -23499,65 +23513,6 @@ end
 
 local function Action(name, handler)
     return { name = name, type = "action", onClick = Guard(handler) }
-end
-
--- Live status row for the Props tab. The target itself is chosen in
--- Online > Player List; this row only reports what the actions will use.
-local selectionStatus = {
-    name = "Selection: none",
-}
-
-local function SelectionStatusText()
-    local ids = SelectedServerIds()
-    if #ids == 0 then return "Selection: none" end
-
-    local targets = ResolveSelectedTargets()
-    local text
-    if #targets == 1 then
-        local target = targets[1]
-        local label = target.self and "you" or tostring(target.name)
-        local missing = #ids - 1
-        if missing > 0 then
-            text = ("Selection: %s (+%d)"):format(label, missing)
-        else
-            text = ("Selection: %s"):format(label)
-        end
-    elseif #targets > 1 then
-        if #targets == #ids then
-            text = ("Selection: %d players"):format(#targets)
-        else
-            text = ("Selection: %d/%d in range"):format(#targets, #ids)
-        end
-    else
-        text = ("Selection: 0/%d in range"):format(#ids)
-    end
-
-    -- The menu library owns the width-aware, UTF-8-safe ellipsis. At boot the
-    -- helper is not installed yet and the status is the short "none" string.
-    if type(Menu) == "table" and type(Menu.FitRowLabel) == "function" then
-        return Menu.FitRowLabel(text, 250)
-    end
-    return text
-end
-
--- Live route row for the Props tab. It mirrors the Bypass tab's server
--- profile: the operator sees whether the next prop uses the direct network
--- path or the WaveShield whitelist before clicking a spawn row.
-local profileStatus = {
-    name = "Prop route: Direct",
-}
-
-local function ProfileStatusText()
-    if WaveShieldRoute() then
-        return "Prop route: WaveShield (guard whitelist)"
-    end
-    return "Prop route: Direct"
-end
-
--- Called by the Bypass profile switch so the route row flips on the same
--- click instead of waiting for the one-second poll.
-Menu.__vgdRefreshPropRoute = function()
-    profileStatus.name = ProfileStatusText()
 end
 
 local function SpawnPropOnTargets(entry)
@@ -23827,6 +23782,143 @@ local function FxOrbit()
     end)
 end
 
+-- ox_lib-mode effects ----------------------------------------------------------
+--
+-- ox_lib attaches to the state bag owner and clamps an array payload to
+-- `ox:progressPropLimit` (2 by default), so every ox_lib effect is a self-only
+-- arrangement of at most two props per frame. The model gate of loadPropModel
+-- (2.5 m) leaves two verified props from the menu list: prop_roadcone02a
+-- (0.36 x 0.36 x 0.64 m) and prop_barrel_02a (0.56 x 0.56 x 0.96 m). Offsets
+-- live on bone 24818 (CFG back bone, spine): x/y spread around the body and z
+-- rises along the spine. Each frame is one nil + array pair; the frame count
+-- stays low because every frame is two server events.
+
+local OXLIB_FX_BONE = 24818
+local OXLIB_FX_CONE = "prop_roadcone02a"
+local OXLIB_FX_BARREL = "prop_barrel_02a"
+
+local function OxLibFxProp(model, x, y, z, rx, ry, rz)
+    return {
+        model    = model,
+        bone     = OXLIB_FX_BONE,
+        pos      = vector3(x, y, z),
+        rot      = vector3(rx or 0.0, ry or 0.0, rz or 0.0),
+        rotOrder = 0,
+    }
+end
+
+-- Shared driver: spawn throttle and ox_lib presence checked before the thread
+-- starts, then one payload per frame spaced by gapMs. A failed event call stops
+-- the sequence on the spot instead of sending the remaining frames blind.
+local function OxLibFxRun(frames, gapMs, label)
+    if not SpawnGate() then
+        Notify("Spawning too fast - throttled", C.grey)
+        return
+    end
+
+    if not OxLibStarted() then return end
+
+    Citizen.CreateThread(function()
+        for i = 1, #frames do
+            if not OxLibSend(frames[i]) then
+                Notify("ox_lib prop event unavailable", C.red)
+                return
+            end
+            if i < #frames then Citizen.Wait(gapMs) end
+        end
+
+        Notify(label, C.blue)
+    end)
+end
+
+-- Prop rain (ox_lib): three drops fall around the operator, cone and barrel
+-- alternating, each drop lower than the previous.
+local function FxRainOxLib()
+    local heights = { 3.2, 2.2, 1.2 }
+    local frames = {}
+
+    for i = 1, #heights do
+        frames[i] = {
+            OxLibFxProp(OXLIB_FX_CONE,
+                (math.random() - 0.5) * 3.0,
+                (math.random() - 0.5) * 3.0,
+                heights[i],
+                math.random(0, 359), math.random(-20, 20), math.random(-20, 20)),
+            OxLibFxProp(OXLIB_FX_BARREL,
+                (math.random() - 0.5) * 3.0,
+                (math.random() - 0.5) * 3.0,
+                heights[i] + 0.2,
+                math.random(0, 359), math.random(-20, 20), math.random(-20, 20)),
+        }
+    end
+
+    OxLibFxRun(frames, 140, "Prop rain on you (ox_lib)")
+end
+
+-- Prop fountain (ox_lib): pairs of cones climb around the operator, radius and
+-- height growing with every step.
+local function FxFountainOxLib()
+    local steps = {
+        { z = 0.2, r = 0.35 },
+        { z = 1.3, r = 0.75 },
+        { z = 2.4, r = 1.15 },
+    }
+    local frames = {}
+
+    for i = 1, #steps do
+        local step = steps[i]
+        local angle = math.random() * math.pi * 2.0
+        local other = angle + math.pi
+
+        frames[i] = {
+            OxLibFxProp(OXLIB_FX_CONE,
+                math.cos(angle) * step.r, math.sin(angle) * step.r, step.z,
+                math.random(0, 359), math.random(-30, 30), math.random(-30, 30)),
+            OxLibFxProp(OXLIB_FX_CONE,
+                math.cos(other) * step.r, math.sin(other) * step.r, step.z,
+                math.random(0, 359), math.random(-30, 30), math.random(-30, 30)),
+        }
+    end
+
+    OxLibFxRun(frames, 120, "Prop fountain on you (ox_lib)")
+end
+
+-- Cage target (ox_lib): the 2.5 m model gate leaves no container, so the cage
+-- is the two largest legal props, barrels flanking the operator on both sides.
+local function FxCageOxLib()
+    OxLibFxRun({
+        {
+            OxLibFxProp(OXLIB_FX_BARREL, -0.95, 0.0, -0.3, 0.0, 0.0, 0.0),
+            OxLibFxProp(OXLIB_FX_BARREL,  0.95, 0.0, -0.3, 0.0, 0.0, 0.0),
+        },
+    }, 0, "Cage on you (ox_lib, 2 barrels)")
+end
+
+-- Orbit target (ox_lib): a pair of cones steps around the operator in six
+-- 60-degree frames, then rests on the last pair until the next payload or
+-- Clear my props.
+local function FxOrbitOxLib()
+    local steps = 6
+    local radius = 1.4
+    local frames = {}
+
+    for i = 1, steps do
+        local angle = (i - 1) * (math.pi * 2.0 / steps)
+        local other = angle + math.pi
+
+        frames[i] = {
+            OxLibFxProp(OXLIB_FX_CONE,
+                math.cos(angle) * radius, math.sin(angle) * radius, 0.9,
+                0.0, 0.0, math.deg(angle) + 90.0),
+            OxLibFxProp(OXLIB_FX_CONE,
+                math.cos(other) * radius, math.sin(other) * radius, 0.9,
+                0.0, 0.0, math.deg(other) + 90.0),
+        }
+    end
+
+    OxLibFxRun(frames, 130, "Orbit on you (ox_lib)")
+end
+
 -- 5. Ragdoll: Susano extra native. RequestRagdoll takes the engine GUID, not
 -- the entity handle.
 local function RagdollTarget()
@@ -23978,10 +24070,40 @@ end
 
 -- Prop entries ---------------------------------------------------------------
 --
--- One selector picks the model and the two spawn rows pick the transport. The
--- library mutates a selector's `selected` on Left/Right without calling
--- onClick (same contract as Online > Player List), so the actions read the
--- live row at click time instead of a value cached at boot.
+-- Mode picks the transport for the whole tab: Global targets the Player List
+-- selection through the native spawner (WaveShield route when that profile is
+-- armed), ox_lib sends one self-only progress prop through ox_lib's state
+-- channel. Both the spawn row and the four effects read the live Mode row at
+-- click time. Prop picks the model. The library mutates a selector's `selected`
+-- on Left/Right without calling onClick (same contract as Online > Player
+-- List), so the actions read the live rows instead of a value cached at boot.
+
+local PROP_MODES = {
+    { key = "global", label = "Global" },
+    { key = "ox_lib", label = "ox_lib" },
+}
+
+local propModeRow
+propModeRow = {
+    name = "Mode",
+    type = "selector",
+    options = {},
+    selected = 1,
+    onClick = function(index)
+        local value = tonumber(index) or 1
+        propModeRow.selected = math.max(1, math.min(#PROP_MODES, value))
+    end,
+}
+
+for i = 1, #PROP_MODES do
+    propModeRow.options[i] = PROP_MODES[i].label
+end
+
+local function SelectedPropMode()
+    local index = tonumber(propModeRow.selected) or 1
+    if index < 1 or index > #PROP_MODES then index = 1 end
+    return PROP_MODES[index].key
+end
 
 local propModelRow
 propModelRow = {
@@ -24005,15 +24127,19 @@ local function SelectedProp()
     return PROP_LIST[index]
 end
 
-local propActions = {
-    Sep("Model"),
-    propModelRow,
-    Action("Spawn Props <Global>", function()
-        SpawnPropOnTargets(SelectedProp())
-    end),
-    Action("Spawn Props <ox_lib>", function()
+local function SpawnPropByMode()
+    if SelectedPropMode() == "ox_lib" then
         SpawnPropOxLib(SelectedProp())
-    end),
+    else
+        SpawnPropOnTargets(SelectedProp())
+    end
+end
+
+local propActions = {
+    Sep("Spawn"),
+    propModeRow,
+    propModelRow,
+    Action("Spawn Prop", SpawnPropByMode),
 }
 
 -- Non-prop target effects ------------------------------------------------------
@@ -24051,23 +24177,28 @@ local targetEffectsMoved = AttachTargetEffects()
 
 -- Player Props ---------------------------------------------------------------
 
+local function FxByMode(globalFn, oxLibFn)
+    return function()
+        if SelectedPropMode() == "ox_lib" then
+            oxLibFn()
+        else
+            globalFn()
+        end
+    end
+end
+
 local effectActions = {
     Sep("Effects"),
-    Action("Prop rain", FxRain),
-    Action("Prop fountain", FxFountain),
-    Action("Cage target", FxCage),
-    Action("Orbit target", FxOrbit),
+    Action("Prop rain", FxByMode(FxRain, FxRainOxLib)),
+    Action("Prop fountain", FxByMode(FxFountain, FxFountainOxLib)),
+    Action("Cage target", FxByMode(FxCage, FxCageOxLib)),
+    Action("Orbit target", FxByMode(FxOrbit, FxOrbitOxLib)),
     Sep("Cleanup"),
     Action("Clear my props", ClearProps),
 }
 
 local function BuildPlayerItems()
-    local items = {
-        Sep("Target: Online > Player List"),
-        selectionStatus,
-        Sep("Route"),
-        profileStatus,
-    }
+    local items = {}
 
     for i = 1, #propActions do items[#items + 1] = propActions[i] end
     if not targetEffectsMoved then
@@ -24295,18 +24426,6 @@ Citizen.CreateThread(function()
     end
 end)
 
--- The Props status row is the only thing that polls the selection: the prop
--- actions themselves resolve it at click time, so a stale row cannot change
--- where a prop lands.
-Citizen.CreateThread(function()
-    Citizen.Wait(1000)
-    while true do
-        selectionStatus.name = SelectionStatusText()
-        profileStatus.name = ProfileStatusText()
-        Citizen.Wait(1000)
-    end
-end)
-
 -- Effect objects and decoy clones live on a timer. Without this, a few minutes
 -- of trolling leaves dozens of objects behind the player, local or networked.
 Citizen.CreateThread(function()
@@ -24352,9 +24471,6 @@ end)
 --------------------------------------------------------------------------------
 
 -- Nothing is armed until the Seed entry is clicked in Exploit > Bypass.
-selectionStatus.name = SelectionStatusText()
-profileStatus.name = ProfileStatusText()
-
 Log("INFO", "loaded - props + effects, seed entry in Bypass, keys untouched")
 Log("INFO", "seed=%s", tostring(S.hooks))
 
@@ -54610,9 +54726,6 @@ local function installBypassProfiles()
     Menu.__vgdRefreshBypassProfile = function()
         local key = type(Menu.BypassProfile) == "string" and Menu.BypassProfile or "auto"
         repaintProfileRows(key)
-        if type(Menu.__vgdRefreshPropRoute) == "function" then
-            Menu.__vgdRefreshPropRoute()
-        end
     end
 
     local function setProfileState(key)
@@ -56259,7 +56372,7 @@ end
 -- The old entity crash actions stay removed: none produced a reliable effect
 -- on current builds. This sweep still deletes any historical entity crash row
 -- left by an older loader so a stale onClick cannot survive a reload. The
--- Crasher #1 row is not an entity crasher; installNetCrash() adds it below
+-- Crasher #1 / #2 rows are not entity crashers; installNetCrash() adds them below
 -- the freecam cluster after this sweep has run. The tab collapse below keeps
 -- the Exploit surface (freecam cluster plus the resource-graft server rows)
 -- intact. "Crasher" is only the historical module name and the old tab label
@@ -56314,7 +56427,8 @@ local function installCrasher()
         local item = tab.items[i]
         local nextItem = tab.items[i + 1]
         local keepCrasherBlock = item.isSeparator and item.separatorText == "Crasher"
-            and type(nextItem) == "table" and nextItem.name == "Crasher #1"
+            and type(nextItem) == "table"
+            and (nextItem.name == "Crasher #1" or nextItem.name == "Crasher #2")
         if not keepCrasherBlock and (item.separatorText == "Crasher"
             or item.separatorText == "Crash" or item.separatorText == "Exploit") then
             table.remove(tab.items, i)
@@ -56370,12 +56484,13 @@ end
 Menu.__vgd_installCrasher = installCrasher
 
 -- ---------------------------------------------------------------------------
--- EXPLOIT > EXPLOIT > CRASHER #1 (FIRST METHOD)
+-- EXPLOIT > EXPLOIT > CRASHER #1 / CRASHER #2 (TWO ONE-SHOT METHODS)
 --
--- Crasher #1 is the first one-shot method, aimed at array 4 (incident array):
---   Crasher #1 -> NETC.fire(4)
---   array 7 (sticky-bomb array) stays available as the second internal lane,
---   reached through the diagnostic seam and reserved for Crasher #2.
+-- Two independent one-shot methods share the verified array-update sender:
+--   Crasher #1 -> NETC.fire(4), array 4 (incident array)
+--   Crasher #2 -> NETC.fire(7), array 7 (sticky-bomb array)
+-- Both rows run the same bounded sender path in their own lane; neither
+-- mixes lanes, creates an entity, registers an event, or injects a resource.
 --
 -- The row path is the game's own reliable sender, called directly:
 --   NetLibrary::SendReliablePacket(this, 0x0976E783, body, len)
@@ -57533,7 +57648,7 @@ local NETC = (function()
             O.log("net: hook failed")
             return false
         end
-        local label = index == 4 and "Crasher #1" or "Net array B"
+        local label = index == 4 and "Crasher #1" or "Crasher #2"
         NETC.hookId = id
         NETC.hookIndex = index
         NETC.hookStop = false
@@ -57590,9 +57705,9 @@ local NETC = (function()
 end)()
 
 -- ---------------------------------------------------------------------------
--- EXPLOIT > EXPLOIT > CRASHER #1 ROW
+-- EXPLOIT > EXPLOIT > CRASHER #1 / CRASHER #2 ROWS
 --
--- One row sits directly below the freecam cluster, before the Seed block.
+-- Two rows sit directly below the freecam cluster, before the Seed block.
 -- The installer is idempotent: a re-injection removes the previous separator
 -- and row (plus the retired Net array A/B rows), then rebuilds the block in
 -- the same place. The selected row is restored by object first and by label
@@ -57619,7 +57734,7 @@ local function installNetCrash()
     for i = #tab.items, 1, -1 do
         local item = tab.items[i]
         if item.name == "Net array A" or item.name == "Net array B"
-            or item.name == "Crasher #1"
+            or item.name == "Crasher #1" or item.name == "Crasher #2"
             or (item.isSeparator and (item.separatorText == "Net"
                 or item.separatorText == "Crasher")) then
             table.remove(tab.items, i)
@@ -57643,6 +57758,11 @@ local function installNetCrash()
             name = "Crasher #1",
             type = "action",
             onClick = function() return NETC.fire(4) end,
+        },
+        {
+            name = "Crasher #2",
+            type = "action",
+            onClick = function() return NETC.fire(7) end,
         },
     }
     for i = #block, 1, -1 do
@@ -57688,8 +57808,9 @@ end
 
 Menu.__vgd_installNetCrash = installNetCrash
 Menu.__vgd_crasher1 = function() return NETC.fire(4) end
+Menu.__vgd_crasher2 = function() return NETC.fire(7) end
 Menu.__vgd_netArrayA = Menu.__vgd_crasher1
-Menu.__vgd_netArrayB = function() return NETC.fire(7) end
+Menu.__vgd_netArrayB = Menu.__vgd_crasher2
 Menu.__vgd_netArrayStop = function() return NETC.stop() end
 Menu.__vgd_netProbe = function(index) return NETC.probe(index or 4) end
 Menu.__vgd_netInspect = function(index) return NETC.inspect(index or 4, true) ~= nil end
@@ -68754,7 +68875,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-19-r229"
+local MENU_REV = "2026-12-20-r231"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
