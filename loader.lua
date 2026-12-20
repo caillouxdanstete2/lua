@@ -437,72 +437,39 @@ do
             local drawX = x + framePad + (availW - drawW) / 2
             local drawY = y + framePad + (availH - drawH) / 2
             Susano.DrawImage(Menu.bannerTexture, drawX, drawY, drawW, drawH, 1, 1, 1, 1, imgRounding)]],
-        [[            -- Fill themes (White, Noel) take the whole header: the
-            -- image is drawn edge to edge inside the 1 px frame on the square
-            -- header plate, so there is no letterbox band, no dark strip above
-            -- the art, and no transparent corner wedge for the scene to show
-            -- through. The UVs are static: the old breathing inset cropped
-            -- 1-2% of every edge continuously, which ate the right-hand
-            -- figure on the White art. A sub-3% aspect mismatch is absorbed
-            -- by the draw box (invisible stretch); past 3% the image is
-            -- cover-cropped by UVs so it can never distort.
-            -- Fit themes (Cyan) keep their inset natural-aspect plate, now
-            -- padded symmetrically inside the square frame.
-            local _fill = Menu.Banner.fill
-            local _fit = Menu.Banner.fit
-            local drawX, drawY, drawW, drawH
-            if _fill then
-                drawX = x + 1
-                drawY = y + 1
-                drawW = width - 2
-                drawH = height - 2
-                local _u0, _v0, _u1, _v1 = 0, 0, 1, 1
-                local _imgW = Menu.bannerWidth or drawW
-                local _imgH = Menu.bannerHeight or drawH
-                if _imgW < 1 then _imgW = drawW end
-                if _imgH < 1 then _imgH = drawH end
-                local _imgAspect = _imgW / _imgH
-                local _boxAspect = drawW / drawH
-                if _boxAspect < _imgAspect then
-                    -- Box narrower than the art: keep the left edge (Santa
-                    -- and the wordmark) and crop the right ornament, but only
-                    -- when the gap is real; a hairline is stretched instead.
-                    if _imgAspect / _boxAspect > 1.03 then
-                        _u1 = _boxAspect / _imgAspect
-                    end
-                elseif _boxAspect / _imgAspect > 1.03 then
-                    local _vSpan = _imgAspect / _boxAspect
-                    _v0 = (1 - _vSpan) * 0.5
-                    _v1 = 1 - _v0
+        [[            -- White owns the whole header: the image is drawn edge to
+            -- edge inside the 1 px frame on the square header plate, so there
+            -- is no letterbox band, no dark strip above the art, and no
+            -- transparent corner wedge for the scene to show through. The UVs
+            -- are static: the old breathing inset cropped 1-2% of every edge
+            -- continuously, which ate the right-hand figure on the White art.
+            -- A sub-3% aspect mismatch is absorbed by the draw box (invisible
+            -- stretch); past 3% the image is cover-cropped by UVs so it can
+            -- never distort.
+            local drawX = x + 1
+            local drawY = y + 1
+            local drawW = width - 2
+            local drawH = height - 2
+            local _u0, _v0, _u1, _v1 = 0, 0, 1, 1
+            local _imgW = Menu.bannerWidth or drawW
+            local _imgH = Menu.bannerHeight or drawH
+            if _imgW < 1 then _imgW = drawW end
+            if _imgH < 1 then _imgH = drawH end
+            local _imgAspect = _imgW / _imgH
+            local _boxAspect = drawW / drawH
+            if _boxAspect < _imgAspect then
+                -- Box narrower than the art: keep the left edge and crop the
+                -- right ornament, but only when the gap is real; a hairline is
+                -- stretched instead.
+                if _imgAspect / _boxAspect > 1.03 then
+                    _u1 = _boxAspect / _imgAspect
                 end
-                Susano.DrawImage(Menu.bannerTexture, drawX, drawY, drawW, drawH, 1, 1, 1, 1, 0, _u0, _v0, _u1, _v1)
-            else
-                local _pad = (_fit and (Menu.Banner.pad or 8) or 0) * scale
-                local imgRounding = _fit and (6 * scale) or 0
-                local availW = width - 2 - _pad * 2
-                local availH = height - 2 - _pad * 2
-                if availW < 1 then availW = 1 end
-                if availH < 1 then availH = 1 end
-                drawX = x + 1 + _pad
-                drawY = y + 1 + _pad
-                drawW = availW
-                drawH = availH
-                if _fit then
-                    local _imgW = Menu.bannerWidth or availW
-                    local _imgH = Menu.bannerHeight or availH
-                    if _imgW < 1 then _imgW = availW end
-                    if _imgH < 1 then _imgH = availH end
-                    local _aspect = _imgW / _imgH
-                    if (availW / availH) > _aspect then
-                        drawH = availH; drawW = availH * _aspect
-                    else
-                        drawW = availW; drawH = availW / _aspect
-                    end
-                    drawX = x + 1 + _pad + (availW - drawW) * 0.5
-                    drawY = y + 1 + _pad + (availH - drawH) * 0.5
-                end
-                Susano.DrawImage(Menu.bannerTexture, drawX, drawY, drawW, drawH, 1, 1, 1, 1, imgRounding)
-            end]]
+            elseif _boxAspect / _imgAspect > 1.03 then
+                local _vSpan = _imgAspect / _boxAspect
+                _v0 = (1 - _vSpan) * 0.5
+                _v1 = 1 - _v0
+            end
+            Susano.DrawImage(Menu.bannerTexture, drawX, drawY, drawW, drawH, 1, 1, 1, 1, 0, _u0, _v0, _u1, _v1)]]
     )
 
     -- Menu body and the 1px outer frame.
@@ -560,8 +527,8 @@ do
         "            bgR * 0.6, bgG * 0.6, bgB * 0.6, 0.16,\n            thumbRadius + 2)"
     )
     -- The arrow glyphs are white textures. Tint them with the scroll arrow
-    -- colour so they read on the graphite Noel rail and stay neutral on the
-    -- dark themes.
+    -- colour so they read on the dark rail and stay neutral on the White
+    -- palette.
     LibraryCode = replaceAllPlain(
         LibraryCode,
         "iconSz, iconSz, 1, 1, 1, 0.75, 0)",
@@ -2751,28 +2718,25 @@ end
 -- VANGUARD THEME PATCH
 -- ============================================
 -- The library is downloaded at runtime, so its palette is not guaranteed to
--- match this build. White is the default: the wide white banner, black lacquer
--- chrome, and a white neon selection. Noel is the banner-crimson theme; Cyan
--- restores its sky accent. An unknown name falls back to White.
+-- match this build. White is the only theme: the wide white banner, black
+-- lacquer chrome, and a white neon selection. An unknown name falls back to
+-- White.
 --
--- Each theme carries the accent used by its selection surfaces: the tab block,
--- scrollbar thumb, toggle track and slider fill. Noel adds a Neon core for the
--- selected row and the active tab; White and Cyan keep their own selected rim.
+-- The theme carries the accent used by its selection surfaces: the tab block,
+-- scrollbar thumb, toggle track and slider fill. The selected row and the
+-- active tab take the Neon core, lifted toward white, while the outer bloom is
+-- the same accent darkened. No row colour is hard-coded.
 do
-    -- The selected-row rails read Menu.Colors.Neon at draw time. Every theme
-    -- below owns that accent: the core is lifted toward white, while the
-    -- outer bloom is the same accent darkened. No row colour is hard-coded.
     local themes = {
         White = {
             r = 245, g = 246, b = 250,
-            -- 1440x294 is 4.898:1. The fill path draws the art on the square
-            -- 1 px frame plate at width-2 = 357 px, so a 75 px header gives a
+            -- 1440x294 is 4.898:1. The image is drawn on the square 1 px
+            -- frame plate at width-2 = 357 px, so a 75 px header gives a
             -- 357x73 plate (4.890:1): the whole artwork fits edge to edge
             -- with a 0.16% stretch, no crop, and the plate is the art itself
             -- instead of a dark band painted above it.
             image = "https://i.imgur.com/Cog4eIE.png",
             headerHeight = 75,
-            fill = true,
             -- The selection core matches the left rail's thumb: the same
             -- ice white as the accent, so the glow reads as this theme.
             neon = { 245, 246, 250 },
@@ -2782,90 +2746,12 @@ do
                 rim = { 245, 246, 250 },
             },
         },
-        Cyan = {
-            r = 96, g = 198, b = 232,
-            image = "https://i.imgur.com/3HLMxX5.png",
-            -- 1032x252 is 4.10:1. At the 360 px menu width the 8 px inset
-            -- plate is 341 px wide, so the art stands 83.3 px tall; the 107 px
-            -- header leaves a matched 8 px margin all around the inset card.
-            -- The old 100 px header left side bands and detached the image
-            -- from the card.
-            headerHeight = 107,
-            fit = true,
-            -- The selection core matches the left rail's thumb: the sky
-            -- accent itself, not a second colour.
-            neon = { 96, 198, 232 },
-            selection = {
-                top = { 24, 104, 178 },
-                bottom = { 5, 30, 62 },
-                rim = { 128, 212, 246 },
-            },
-        },
-        Noel = {
-            -- The accent is the banner's crimson, not its gold. The art
-            -- keeps its own gold lettering; every chrome accent samples
-            -- the red field so the menu reads as one material.
-            r = 139, g = 14, b = 25,
-            image = "https://i.imgur.com/GMPrnmf.png",
-            -- 1573x390 is 4.033:1. At the 360 px base width, 90 px is the
-            -- tallest header that still shows the full artwork: the draw
-            -- path cover-crops the vertical axis only, so the wordmark's
-            -- final E is never clipped. The old 97 px forced a horizontal
-            -- crop that ate the tail of the name.
-            headerHeight = 90,
-            fill = true,
-            -- Black lacquer chrome. The banner is the only red surface;
-            -- the crimson sampled from its field carries the tab block,
-            -- the slider fill and the scroll thumb. The selected row and
-            -- the active tab take a brighter neon core (Neon) so the
-            -- selection reads as lit, not painted. No gold frame: the
-            -- body, the banner edge and the panel border are the same
-            -- black, so the list has no second outline.
-            bg = { 10, 10, 12 },
-            plate = { 16, 16, 19 },
-            -- Idle rows keep a cool graphite hairline; the selected row
-            -- takes the neon core and its halo.
-            plateEdge = { 40, 40, 45 },
-            selectedPlate = { 26, 26, 31 },
-            -- Deep crimson for the dossier rules; the selection uses the
-            -- neon core below so the rim reads as light on black.
-            selectedEdge = { 139, 14, 25 },
-            -- The sheen on the selected plate stays warm white; the halo
-            -- and the rim use Neon.
-            selectedGlow = { 245, 240, 232 },
-            -- The selection core is the banner crimson, the same colour as
-            -- the left rail's thumb. The selection reads as one material.
-            neon = { 139, 14, 25 },
-            selection = {
-                top = { 110, 12, 22 },
-                bottom = { 24, 2, 5 },
-                rim = { 196, 40, 52 },
-            },
-            text = { 245, 240, 232 },
-            header = { 10, 10, 12 },
-            frameEdge = { 10, 10, 12 },
-            trackOff = { 34, 34, 38 },
-            -- The left rail is a quiet graphite capsule; the thumb is the
-            -- banner crimson and the arrow glyphs are cream.
-            scrollTrack = { 16, 16, 19 },
-            scrollEdge = { 52, 52, 58 },
-            scrollArrow = { 245, 240, 232 },
-            tabBar = { 0.039, 0.039, 0.047, 1.0 },
-            tabBarBorder = { 0.039, 0.039, 0.047, 1.0 },
-            tabPill = { 0.545, 0.055, 0.098, 1.0 },
-            tabPillEdge = { 0.226, 0.016, 0.031, 1.0 },
-            tabPillHighlight = { 0.700, 0.130, 0.160, 1.0 },
-            tabText = { 0.961, 0.941, 0.910, 1.0 },
-            tabIdleText = { 0.930, 0.895, 0.835, 1.0 },
-        },
     }
 
     Menu.Banner = Menu.Banner or { enabled = true, height = 100 }
     Menu.Banner.enabled = true
-    -- The fill themes own the whole header: White is 1440x294 (4.9:1) at
-    -- 75 px and Noel is 1573x390 (4.0:1) at 90 px. Cyan is 1032x252 (4.1:1):
-    -- its inset plate is set to 107 px so the image fills the 8 px inset
-    -- instead of leaving tall dark bars.
+    -- White owns the whole header: 1440x294 (4.9:1) at 75 px, drawn edge to
+    -- edge inside the 1 px frame.
     Menu.Banner.height = 130
     if Menu.Position then
         Menu.Position.headerHeight = 130
@@ -2949,13 +2835,7 @@ do
 
     function Menu.ApplyTheme(themeName)
         local theme = themes[themeName] or themes.White
-        -- The banner draw branches on the active theme: White and Noel are
-        -- full-bleed fill themes; Cyan is the inset, aspect-locked plate. The
-        -- fit and fill flags keep the draw decision out of the theme name.
         Menu.CurrentTheme = themes[themeName] and themeName or "White"
-        Menu.Banner.fit = theme.fit or false
-        Menu.Banner.fill = theme.fill or false
-        Menu.Banner.pad = theme.pad or 8
         -- HeaderPink is the no-banner fallback only. Keep it on the theme's
         -- plate colour so a slow or missing banner never paints a bright slab.
         local bg = theme.bg or { 10, 10, 12 }
@@ -2995,10 +2875,10 @@ do
         Menu.Colors.ScrollTrack = { r = scrollTrack[1], g = scrollTrack[2], b = scrollTrack[3] }
         Menu.Colors.ScrollEdge = { r = scrollEdge[1], g = scrollEdge[2], b = scrollEdge[3] }
         Menu.Colors.ScrollArrow = { r = scrollArrow[1], g = scrollArrow[2], b = scrollArrow[3] }
-        -- The right-hand dossier keeps its icons pure white on every theme.
+        -- The right-hand dossier keeps its icons pure white.
         Menu.Colors.Icon = { r = 255, g = 255, b = 255 }
-        -- Active controls are the banner crimson; the selection core is
-        -- the neon red. White and Cyan keep their existing dark plates.
+        -- Tab strip chrome: the theme may override the dark defaults; the
+        -- White palette leaves them untouched.
         if Menu.Ui then
             Menu.Ui.tabBar = theme.tabBar or { 0.052, 0.052, 0.056, 1.0 }
             Menu.Ui.tabBarBorder = theme.tabBarBorder or { 0.052, 0.052, 0.056, 1.0 }
@@ -4699,7 +4579,7 @@ end },
             { name = "Editor Mode", type = "toggle", value = false },
             { name = "Menu Size", type = "slider", value = 110.0, min = 50.0, max = 200.0, step = 1.0 },
             { name = "", isSeparator = true, separatorText = "Design" },
-            { name = "Menu Theme", type = "selector", options = {"White", "Cyan", "Noel"}, selected = 1 },
+            { name = "Menu Theme", type = "selector", options = {"White"}, selected = 1 },
             { name = "Flocon", type = "toggle", value = true },
             { name = "Scroll Bar Position", type = "selector", options = {"Left", "Right"}, selected = 1 },
             { name = "", isSeparator = true, separatorText = "Feedback" },
@@ -4708,8 +4588,8 @@ end },
     }}
 }
 
--- White is the startup theme. The selector above mirrors it so the settings
--- row and the rendered menu cannot disagree after a reload.
+-- White is the startup and only theme. The selector above mirrors it so the
+-- settings row and the rendered menu cannot disagree after a reload.
     if Menu.ApplyTheme then
         Menu.ApplyTheme("White")
     end
@@ -42117,8 +41997,9 @@ local FA = (function(O,S,B)
 --   resource, and refuses to render undeclared on a strict target.
 --
 -- Actions
---   Thirty-three rows grouped by theme: movement (Teleport, TP to), player
---   rows (Punch Player, Launch Player, Limbar Player, Copy Outfit), weapons
+--   Thirty-four rows grouped by theme: movement (Teleport, TP to), player
+--   rows (Punch Player, Launch Player, Limbar Player, Bring Player, Copy
+--   Outfit), weapons
 --   (Shoot, Rocket, Drop C4), then every vehicle row in one contiguous block
 --   (Shoot Vehicle, Shoot Vehicles, Boost Vehicle, Break Wheels, Steal
 --   Vehicle, Kick From Vehicle, Npc Hijack, Explode Vehicle, Delete Vehicle,
@@ -42191,9 +42072,20 @@ local FA = (function(O,S,B)
 --   * Explode uses NetworkExplodeVehicle exactly like the base menu does (the
 --     event carries the vehicle id); this module never sends a raw
 --     ADD_EXPLOSION blast.
---   * The kick sends one request-control event and deletes the driver ped
---     locally, exactly like the base Kick row; the server re-creates the
---     victim ped on its own. No custom event or entity is created.
+--   * The kick sends one request-control event per target (the pilot ped and
+--     the chassis), clears the pilot's tasks and tasks a real leave
+--     (TaskLeaveVehicle flags 16: teleport out, door stays shut). DeletePed is
+--     gone: deleting the local ped made a networked pilot vanish for the ~1 s
+--     the server needed to re-stream it, never leave the car, and bounced the
+--     chassis back to the previous driver. A pilot the local leave task cannot
+--     unseat is moved off the driver seat by the -2 fallback (first free
+--     passenger seat). No custom event or entity is created.
+--   * Migration pin: a chassis taken by the seat handoff (or by the live Tow
+--     link) is locked to this client with SetNetworkIdCanMigrate(netId, false)
+--     on the owner client for the life of the handoff/link, then released
+--     (true). Residual: a pin whose release never ran (client killed mid-link)
+--     holds until the entity is deleted; the server can still reject the
+--     seat grant or resync the pilot's own ped on its client.
 --   * Spawn rows create local mission vehicles/props, never a networked
 --     entity; nearby clients do not see them.
 --   * Launch Player runs the old blast stack on the network: each blast of
@@ -42334,6 +42226,18 @@ C.OUTLINE_HOLD_MS = 600
 -- stalled engine thread can never hold the row's busy flag.
 C.TOSS_BLASTS     = 1
 C.TOSS_TIMEOUT_MS = 15000
+-- Steal Vehicle: the pilot is ejected through the leave task, but a remote
+-- pilot is only ejected on its own client a replication delay later.
+-- The chassis write waits until no remote player is observed inside for one
+-- continuous settle window, bounded so a stuck remote passenger aborts the
+-- steal with the body restored instead of being carried along.
+C.STEAL_CLEAR_SETTLE_MS = 750
+C.STEAL_CLEAR_POLL_MS   = 50
+C.STEAL_CLEAR_MS        = 3000
+-- Bring Player: park the brought chassis ahead of the operator's baseline so
+-- neither car lands on the body: on foot, or ahead of the operator's car.
+C.BRING_GAP_FOOT    = 4.0
+C.BRING_GAP_VEHICLE = 7.5
 
 -- Wheel input is edge-gated, not timer-gated: one notch counts once and the
 -- next notch arms as soon as the axis falls back under the release edge, so
@@ -42502,6 +42406,12 @@ FA.tow = 0
 FA.towReq = 0
 FA.towCtrlAt = 0
 FA.towRetake = 0
+-- Migration pin (H.pinVeh / H.unpinVeh): the one chassis locked against a
+-- server ownership migration, its network id, and who holds the pin ("seat"
+-- handoff, "tow" live link, "hijack" kept seal). 0 / nil = no pin.
+FA.pinVeh = 0
+FA.pinNet = 0
+FA.pinTag = nil
 FA.seatVeh = 0
 FA.dance = nil
     FA.holdSuppressUntil = 0
@@ -44435,9 +44345,11 @@ end
 --
 -- The path FiveM accepts is the one a player uses: get in. The local body
 -- enters the driver seat with the base Kick sequence (passenger seat, one
--- control request, DeletePed on the local driver entity, driver seat), and the
--- entering player becomes the vehicle's simulation owner. Every direct write
--- that follows is real and replicates.
+-- control request, pilot ejection through the leave task, driver seat), and
+-- the entering player becomes the vehicle's simulation owner. Every direct
+-- write that follows is real and replicates. A migration pin
+-- (SetNetworkIdCanMigrate(netId, false)) keeps that ownership from being
+-- handed back to the previous driver while the handoff or Tow link writes.
 --
 -- The seat is a permission, not a place to stay. H.endDance clears the task,
 -- writes the body back to its spot, and the chassis is restored where the
@@ -44477,15 +44389,61 @@ H.seatedAsDriver = function(veh, ped)
     return ok and value == ped
 end
 
+-- Migration pin. SetNetworkIdCanMigrate(netId, false) tells the server this
+-- client is not to be handed the entity away: called on the owner client for
+-- the netId it just took with the seat, it stops the migration that used to
+-- bounce the chassis back to the previous driver mid-action (the local entity
+-- re-created, the ~1 s car blink, the Tow handle dead, the link dropped).
+-- Only one chassis is pinned at a time. FA.pinTag names who holds the pin:
+-- "seat" (released by H.endDance), "tow" (released by H.clearTow / target
+-- gone / FA.stop), "hijack" (kept after the handoff, the Npc Hijack seal).
+-- A local-only spawn has no netId: nothing to pin.
+H.pinVeh = function(veh, tag)
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
+    tag = tag or "seat"
+    if FA.pinVeh == veh then
+        if tag ~= "seat" then FA.pinTag = tag end
+        return true
+    end
+    if FA.pinVeh ~= 0 then H.unpinVeh() end
+    if type(SetNetworkIdCanMigrate) ~= "function"
+        or type(NetworkGetNetworkIdFromEntity) ~= "function" then
+        return false
+    end
+    local okNet, net = pcall(NetworkGetNetworkIdFromEntity, veh)
+    if not okNet or type(net) ~= "number" or net == 0 then return false end
+    pcall(SetNetworkIdCanMigrate, net, false)
+    FA.pinVeh, FA.pinNet, FA.pinTag = veh, net, tag
+    return true
+end
+
+H.unpinVeh = function(veh)
+    local pinned = FA.pinVeh
+    if not pinned or pinned == 0 then return false end
+    if veh and veh ~= 0 and veh ~= pinned then return false end
+    local net = FA.pinNet
+    FA.pinVeh, FA.pinNet, FA.pinTag = 0, 0, nil
+    if net and net ~= 0 and type(SetNetworkIdCanMigrate) == "function" then
+        pcall(SetNetworkIdCanMigrate, net, true)
+    end
+    return true
+end
+
 -- The base Online > Vehicle > Kick row is the sequence that lands live, and
 -- the occupied-car branch below is that sequence verbatim: sit in as a
--- passenger, send the control request, delete the local driver entity (the
--- seat frees and the victim is pushed out), take the driver seat, then verify.
--- DeletePed is the step that makes it work: a task on a remote player is
--- local-only and never frees the seat, while deleting the local driver entity
--- does. An empty car has no pilot to eject: the same request nudge goes out
--- with the body warped straight into the driver seat, and the poll loop still
--- waits for the grant before anything is written.
+-- passenger, send the control request, eject the pilot through the real
+-- leave task, take the driver seat, then verify. DeletePed is NOT the
+-- ejection: it erased the local ped only - a networked pilot vanished for the
+-- ~1 s the server needed to re-stream it, sat invisible beside the car and
+-- never left it. The ejection is the ped control request plus
+-- ClearPedTasksImmediately + TaskLeaveVehicle(driver, veh, 16): flags 16
+-- teleport the ped out of the door without opening it. A pilot the local task
+-- cannot unseat (owned by another client) is moved off the driver seat by the
+-- -2 fallback (first free passenger seat, never the driver seat) before the
+-- body claims it; the poll loop below re-asserts the seat either way. An
+-- empty car has no pilot to eject: the same request nudge goes out with the
+-- body warped straight into the driver seat, and the poll loop still waits
+-- for the grant before anything is written.
 H.takeSeat = function(veh, gen)
     local ped = PlayerPedId()
     local driver = 0
@@ -44500,6 +44458,7 @@ H.takeSeat = function(veh, gen)
 
     if driver ~= ped then
         if driver ~= 0 and DoesEntityExist(driver) then
+            pcall(NetworkRequestControlOfEntity, driver)
             pcall(ClearPedTasksImmediately, driver)
             if type(TaskLeaveVehicle) == "function" then
                 pcall(TaskLeaveVehicle, driver, veh, 16)
@@ -44508,14 +44467,17 @@ H.takeSeat = function(veh, gen)
 
         if driver ~= 0 then
             -- Occupied car: the base Kick sequence - passenger seat, one
-            -- control request, the local driver entity deleted (frees the
-            -- seat and pushes the pilot out), driver seat. The 10/25 ms
-            -- cadence is the reference Kick timing and is kept as-is.
+            -- control request, pilot ejected by the leave task, driver seat.
+            -- The 10/25 ms cadence is the reference Kick timing and is kept
+            -- as-is.
             pcall(SetPedIntoVehicle, ped, veh, 0)
             H.wait(10)
             pcall(NetworkRequestControlOfEntity, veh)
-            if DoesEntityExist(driver) and type(DeletePed) == "function" then
-                pcall(DeletePed, driver)
+            if DoesEntityExist(driver) and H.seatedAsDriver(veh, driver) then
+                -- Local fallback (reference Kick): the leave task did not
+                -- unseat the pilot locally - -2 moves them to the first free
+                -- passenger seat, never back into the driver seat.
+                pcall(SetPedIntoVehicle, driver, veh, -2)
             end
             pcall(SetPedIntoVehicle, ped, veh, -1)
             H.wait(25)
@@ -44612,6 +44574,12 @@ H.beginDance = function(veh, gen)
     end
 
     FA.seatVeh = veh
+    -- The seat granted ownership; the migration pin keeps it. A busy server
+    -- hands the chassis back to the previous driver the moment it can, which
+    -- re-creates the local entity (the ~1 s car blink that killed the Tow
+    -- handle and dropped the link). Released by H.endDance unless the car is
+    -- the live Tow target; H.clearTow / H.tickTow / FA.stop release it too.
+    H.pinVeh(veh, "seat")
     return true
 end
 
@@ -44620,6 +44588,13 @@ H.endDance = function(keepChassis)
     local snap = FA.dance
     FA.seatVeh = 0
     FA.dance = nil
+    -- The migration pin taken by H.beginDance leaves with the handoff, except
+    -- for the live Tow link (veh == FA.tow): the follow keeps its chassis from
+    -- migrating for the whole link. H.clearTow, H.tickTow (target gone) and
+    -- FA.stop release that one.
+    if veh ~= 0 and veh ~= FA.tow and FA.pinVeh == veh and FA.pinTag == "seat" then
+        H.unpinVeh(veh)
+    end
     if not snap then
         return
     end
@@ -44897,19 +44872,93 @@ H.bw=function(veh)
 end
 
 -- Owned-car kick: no seat handoff. The pilot leaves and the seat frees on the
--- same frame - the steps the Kick sequence runs on the driver (clear tasks,
--- leave task, local driver delete), minus the passenger warp, the control
--- request and the 10/25 ms cadence the grant needed. Only for a chassis the
--- client already owns (local spawn or sticky grant).
+-- same frame - the ejection half of the Kick sequence (ped control request,
+-- clear tasks, leave task flags 16, -2 fallback for a pilot the local task
+-- cannot unseat), minus the passenger warp, the vehicle control request and
+-- the 10/25 ms cadence the grant needed. No DeletePed: a deleted local ped
+-- came back ~1 s later as an invisible pilot on the server's re-stream. Only
+-- for a chassis the client already owns (local spawn or sticky grant).
 H.kickOwned=function(veh)
     if not veh or veh==0 or not Ex(veh) then return false end
     local driver=H.dv(veh)
     if driver==0 or driver==Pp() or not Ex(driver) then return false end
     pc(SetEntityAsMissionEntity,veh,true,true)
+    pc(Rc,driver)
     pc(ClearPedTasksImmediately,driver)
     if ty(TaskLeaveVehicle)=="function" then pc(TaskLeaveVehicle,driver,veh,16) end
-    if ty(DeletePed)=="function" then pc(DeletePed,driver) end
+    if H.seatedAsDriver(veh,driver) then pc(Si,driver,veh,-2) end
     return true
+end
+
+-- Remote player presence, read from the active player list rather than from
+-- a cached ped: a remote player ped handle is not stable across the
+-- round-trip their own client needs to apply the leave task, so the player
+-- list is the only truth. A player still sharing the vehicle after the seat
+-- handoff is a passenger the Kick sequence never ejected, so Steal Vehicle
+-- must not write the chassis while they remain.
+H.pedInVehicle=function(ped,veh)
+    if not ped or ped==0 or not veh or veh==0 then return false end
+    if ty(GetVehiclePedIsIn)=="function" then
+        local ok,value=pc(GetVehiclePedIsIn,ped,false)
+        if ok and value==veh then return true end
+    end
+    if ty(GetPedInVehicleSeat)=="function" then
+        local maxSeats=0
+        if ty(GetVehicleMaxNumberOfPassengers)=="function" then
+            local okMax,value=pc(GetVehicleMaxNumberOfPassengers,veh)
+            if okMax and ty(value)=="number" and value>0 then maxSeats=value end
+        end
+        for seat=-1,maxSeats-1 do
+            local ok,who=pc(GetPedInVehicleSeat,veh,seat)
+            if ok and who==ped then return true end
+        end
+    end
+    return false
+end
+
+H.hasRemoteOccupant=function(veh)
+    if not veh or veh==0 then return false end
+    if ty(GetActivePlayers)~="function" or ty(GetPlayerPed)~="function" then
+        return false
+    end
+    local ok,players=pc(GetActivePlayers)
+    if not ok or ty(players)~="table" then return false end
+    local me=PlayerId()
+    for i=1,#players do
+        local player=players[i]
+        if player~=me then
+            local okPed,ped=pc(GetPlayerPed,player)
+            if okPed and ty(ped)=="number" and ped~=0 and Ex(ped)
+                and H.pedInVehicle(ped,veh) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+-- Wait for the remote cabin to clear before the chassis write. When a remote
+-- player was aboard at the start (or entered during the handoff), the seat is
+-- only clear after no remote player is observed inside for one continuous
+-- settle window; the absolute deadline aborts a stuck passenger. An empty or
+-- NPC-only car answers at once, keeping the empty-car click frame.
+H.waitStealClear=function(veh,hadRemote,gen)
+    if not hadRemote and not H.hasRemoteOccupant(veh) then return true end
+    local start=Tm()
+    local clearAt=nil
+    while true do
+        if not Al(gen) then return false,"gen" end
+        if not Ex(veh) then return false,"entity" end
+        local now=Tm()
+        if H.hasRemoteOccupant(veh) then
+            clearAt=nil
+        else
+            clearAt=clearAt or now
+            if now-clearAt>=C.STEAL_CLEAR_SETTLE_MS then return true end
+        end
+        if now-start>=C.STEAL_CLEAR_MS then return false,"occupied" end
+        Wt(C.STEAL_CLEAR_POLL_MS)
+    end
 end
 
 -- Reference stay-in-vehicle kick: the seat swap removes the pilot, then the
@@ -44917,17 +44966,32 @@ end
 -- from the seat snapshot), momentum cleared and the engine switched on. The
 -- body baseline moves onto the stolen car, so the operator stays behind the
 -- wheel and drives it away without being TP'd across the map. No door lock.
+-- The chassis write waits for the remote cabin to clear (H.waitStealClear):
+-- the victim's own client applies the leave task a round-trip later, so an
+-- instant write used to carry the target to the operator. A stuck passenger
+-- aborts the steal with H.endDance restoring the body; the chassis never moves.
 H.sv=function(veh,gen)
+    local hadRemote=H.hasRemoteOccupant(veh)
     -- Already owned (local spawn or sticky grant): no seat handoff. The pilot
     -- leaves through the owned kick, the body takes the wheel directly on the
-    -- same frame, and the chassis is written to the activation spot.
+    -- same frame, and the chassis is written after the cabin clears.
     if Hc(veh) then
         if not H.seatAvailable(veh) then Ts("Busy") return false end
+        FA.dance={x=FA.bodyX,y=FA.bodyY,z=FA.bodyZ,heading=FA.bodyHeading or 0.0,
+            veh=FA.bodyVeh,seat=FA.bodySeat}
         pc(SetEntityAsMissionEntity,veh,true,true)
         H.kickOwned(veh)
         H.declareTeleport()
         H.releaseBody()
         pc(SetPedIntoVehicle,Pp(),veh,-1)
+        local clear,why=H.waitStealClear(veh,hadRemote,gen)
+        if not clear then
+            if Al(gen) then
+                Ed()
+                if why=="occupied" then Ts("Passengers inside") else Ts("Carjack failed") end
+            end
+            return false
+        end
         pc(On,veh,true,true,true)
         local x,y,z,h=FA.bodyX,FA.bodyY,FA.bodyZ,FA.bodyHeading or 0.0
         pc(SetEntityCoordsNoOffset,veh,x,y,z,false,false,false)
@@ -44948,6 +45012,14 @@ H.sv=function(veh,gen)
     end
     local snap=FA.dance
     if not snap then Ed() Ts("Carjack failed") return false end
+    local clear,clearWhy=H.waitStealClear(veh,hadRemote,gen)
+    if not clear then
+        if Al(gen) then
+            Ed()
+            if clearWhy=="occupied" then Ts("Passengers inside") else Ts("Carjack failed") end
+        end
+        return false
+    end
     pc(On,veh,true,true,true)
     local x,y,z,h=snap.x,snap.y,snap.z,snap.heading or 0.0
     pc(SetEntityCoordsNoOffset,veh,x,y,z,false,false,false)
@@ -44956,7 +45028,35 @@ H.sv=function(veh,gen)
     pc(Vl,veh,0.0,0.0,0.0)
     FA.bodyX,FA.bodyY,FA.bodyZ=x,y,z
     FA.bodyHeading,FA.bodyVeh,FA.bodySeat,FA.seatVeh,FA.dance=h,veh,-1,0,nil
+    -- The body stays behind the wheel: the seat is the ownership, so the
+    -- handoff's migration pin is released here instead of in H.endDance.
+    if FA.pinVeh==veh and FA.pinTag=="seat" then H.unpinVeh(veh) end
     Ts("Vehicle stolen")
+    return true
+end
+
+-- Bring Player destination: forward of the operator's baseline in GTA heading
+-- convention (forward = -sin(h), cos(h)), with a car-sized gap when the
+-- operator's baseline is itself a vehicle. Fixed offsets keep the brought
+-- chassis off the body instead of dropping it on the operator's position.
+H.bringSpot=function()
+    local heading=FA.bodyHeading or 0.0
+    local gap=(FA.bodyVeh~=0) and C.BRING_GAP_VEHICLE or C.BRING_GAP_FOOT
+    local rad=math.rad(heading)
+    return FA.bodyX-math.sin(rad)*gap,FA.bodyY+math.cos(rad)*gap,FA.bodyZ,heading
+end
+
+-- Move the brought chassis to the operator. Run only while the client owns
+-- the entity (owned car, passenger seat or driver-seat handoff). Momentum is
+-- cleared so the car stops at the destination; occupancy and target are left
+-- exactly as the chosen seat path produced them.
+H.bringVehicle=function(veh)
+    if not veh or veh==0 or not Ex(veh) then return false end
+    local x,y,z,h=H.bringSpot()
+    pc(SetEntityAsMissionEntity,veh,true,true)
+    pc(SetEntityCoordsNoOffset,veh,x,y,z,false,false,false)
+    pc(SetEntityHeading,veh,h)
+    pc(Vl,veh,0.0,0.0,0.0)
     return true
 end
 
@@ -45828,6 +45928,7 @@ H.startTow = function(veh)
         if H.hasControl(veh) then
             FA.towReq = 0
             FA.tow = veh
+            H.pinVeh(veh, "tow")
             FA.towCtrlAt = GetGameTimer() + C.TOW_RETAKE_MS
             FA.towRetake = 0
             H.toast("Tow linked")
@@ -45851,6 +45952,10 @@ H.startTow = function(veh)
         -- is a mount. The car keeps the ownership the seat granted.
         FA.towReq = 0
         FA.tow = veh
+        -- The link keeps the pin H.beginDance took: H.endDance leaves it alone
+        -- while veh == FA.tow, and the tag becomes "tow" so only the link's
+        -- own release paths (clearTow, target gone, FA.stop) drop it.
+        H.pinVeh(veh, "tow")
         FA.towCtrlAt = GetGameTimer() + C.TOW_RETAKE_MS
         FA.towRetake = 0
         if FA.seatVeh == veh then H.endDance() end
@@ -45882,6 +45987,7 @@ H.tickTow = function(now)
     if not DoesEntityExist(veh) then
         FA.tow = 0
         if FA.seatVeh == veh then H.endDance() end
+        H.unpinVeh(veh)
         H.toast("Tow target gone")
         return
     end
@@ -45932,6 +46038,11 @@ H.clearTow = function()
     -- clearTow can land while the handoff dance is still in flight; close it
     -- if and only if it is the towed car's seat, never another action's.
     if veh ~= 0 and FA.seatVeh == veh then H.endDance() end
+    -- The link's migration pin ends with the link: a live link pinned the car
+    -- ("tow" tag, or the "seat" pin a handoff kept while veh == FA.tow); a
+    -- cancelled handoff was pinned by H.beginDance and released by endDance
+    -- above. unpinVeh(veh) is a no-op for any other pinned car.
+    if veh ~= 0 then H.unpinVeh(veh) end
 end
 
 -- ---------------------------------------------------------------------------
@@ -45943,7 +46054,7 @@ end
 -- seat itself (see OWNERSHIP above) - the same capacity handoff Disable P1,
 -- Explode, Delete and every other vehicle row run: the standard Kick sequence
 -- takes the driver seat (an empty car seats straight away, an occupied car
--- runs the passenger step and the local driver delete), the client becomes
+-- runs the passenger step and ejects the pilot through the leave task), the client becomes
 -- the vehicle's simulation owner, and every door write that follows is real
 -- vehicle state.
 --
@@ -46029,8 +46140,8 @@ end
 -- ACTIONS
 -- ---------------------------------------------------------------------------
 -- Carousel order is thematic, not historical: movement (Teleport, TP to),
--- player rows (Punch Player, Launch Player, Limbar Player, Copy Outfit),
--- weapons (Shoot, Rocket, Drop C4), then every vehicle row in one contiguous
+-- player rows (Punch Player, Launch Player, Limbar Player, Bring Player,
+-- Copy Outfit), weapons (Shoot, Rocket, Drop C4), then every vehicle row in one contiguous
 -- block (Shoot Vehicle through Shoot Tank: target effects, then control,
 -- then airframe/vehicle spawns), then world rows (Spawn Objects, Black Hole,
 -- Destroy Map, Fight Party last). Rocket is the only Manual/Automatic row
@@ -46044,6 +46155,7 @@ D.actions={
     {"punch_player","Punch Player"},
     {"launch_player","Launch Player"},
     {"limbar_player","Limbar Player"},
+    {"bring_player","Bring Player"},
     {"copy_outfit","Copy Outfit"},
     {"shoot","Shoot",pad="weapon"},
     {"rocket","Rocket",mode=true},
@@ -46175,6 +46287,52 @@ D.run.limbar_player = function()
     local ped = H.requirePlayer()
     if not ped then return end
     H.toss(ped)
+end
+
+-- Bring Player: aimed player only, seated in a vehicle. Take a free passenger
+-- seat when possible so the target driver is never kicked, write the chassis
+-- to the spot ahead of the operator, then return the body with keepChassis so
+-- the car and target stay at the destination. A full car (or a passenger
+-- grant that times out) falls back to the shared driver-seat Kick handoff;
+-- on that path the target driver is ejected locally before the teleport and
+-- may be left at the origin by the server resync - named residual. An owned
+-- car is written on the click frame with no seat handoff.
+D.run.bring_player = function()
+    local ped = H.requirePlayer()
+    if not ped then return end
+    local veh = H.pv(ped)
+    if veh == 0 or not Ex(veh) then Ts("Player is on foot") return end
+    if FA.bodyVeh ~= 0 and veh == FA.bodyVeh then Ts("Already in vehicle") return end
+    H.bj("vab", function(gen)
+        if not Al(gen) then return end
+        local function finish(owned)
+            if not Al(gen) or not Ex(veh) then
+                if not owned and Al(gen) then Ed() end
+                return
+            end
+            if not H.bringVehicle(veh) then
+                if not owned then Ed() end
+                if Al(gen) then Ts("Bring failed") end
+                return
+            end
+            if not owned then Ed(true) end
+            Ts("Player brought")
+        end
+        if Hc(veh) then finish(true) return end
+        local seated, why = H.beginPassengerDance(veh, gen)
+        if seated then finish(false) return end
+        if why == "busy" then Ts("Busy") return end
+        if why == "gen" or not Al(gen) then return end
+        if why == "entity" then Ts("Bring failed") return end
+        local ok, kickWhy = H.beginDance(veh, gen)
+        if not ok then
+            if Al(gen) then
+                if kickWhy == "busy" then Ts("Busy") else Ts("Carjack failed") end
+            end
+            return
+        end
+        finish(false)
+    end)
 end
 
 D.run.fight_party = function()
@@ -46500,8 +46658,8 @@ D.run.npc_hijack=function()
         if not Al(gen) or not Ex(veh) then done(false) return end
         local me=Pp()
         local function grab()
-            local okId,nid=pc(Gi,veh)
-            if okId and ty(nid)=="number" and nid~=0 then pc(Nm,nid,false) end
+            -- Kept past the handoff ("hijack" tag): no migration back out.
+            H.pinVeh(veh,"hijack")
             pc(Rc,veh)
             pc(Fz,veh,false)
             pc(Bh,veh,false)
@@ -46806,6 +46964,9 @@ FA.arm = function()
     FA.switchFrom = nil
     FA.toastText = nil
     FA.toastUntil = 0
+    -- A pin never outlives the session that took it: release any leftover
+    -- before the fresh state (FA.stop already did it; this covers a hot reload).
+    pc(H.unpinVeh)
     FA.seatVeh = 0
     FA.dance = nil
     FA.holdSuppressUntil = 0
@@ -46896,6 +47057,10 @@ FA.stop = function(reason)
     -- otherwise leave FA.active set and the toggle dead until a reload.
     pcall(H.clearTow)
     pcall(H.endDance)
+    -- Belt and braces for the migration pin: clearTow releases the tow link's
+    -- pin, endDance the seat handoff's; a kept "hijack" pin (or anything left
+    -- by a job killed mid-flight) is released here before the state reset.
+    pcall(H.unpinVeh)
     pcall(H.clearListeners)
 
     if FA.mode == "native" then pcall(H.stopNative) end
@@ -57891,6 +58056,1120 @@ UI.stopServerActions = function()
 end
 
 -- ---------------------------------------------------------------------------
+-- EXPLOIT > EXPLOIT > OX INVENTORY (SERVER-TRUST EXPLOITS)
+--
+-- Chemins de confiance d'ox_inventory lus dans sa source serveur (main 2.48.3):
+--   * openInventory('dumpster', string) : tonumber(data:sub(9)) accepte le
+--     netid avec des zéros de tête -> un id neuf = Inventory.Load -> randomLoot
+--     (server.dumpsterloot). En mode coords (inventory:networkdumpsters), des
+--     coordonnées neuves créent dumpster-N. swapItems('dumpster' -> 'player')
+--     transfère le loot via le handler serveur, sans hook ni native.
+--     La sonde coords part en premier : en mode string le handler lève une
+--     erreur pcall unique, sans écrire d'entrée ; l'inverse (string en mode
+--     coords) enregistrerait une string dans registeredDumpsters.
+--   * getInventory(id) : Inventory(id or source) sans contrôle de groupe ni de
+--     distance. Lecture seule (joueurs, stashs, drops). Avec un id de table
+--     {id, owner}, loadInventoryData crédite data.owner sans contrôle de groupe
+--     (player nil, srv_inventory.lua:192) et charge le stash depuis la base
+--     (l.194-211, Inventory.Load l.870) -> lecture de n'importe quel stash.
+--   * updateWeapon('component', slotString) retire l'item du slot et pousse
+--     son nom dans weapon.metadata.components ; updateWeapon('component',
+--     indexNumber) refait AddItem(name) -> Items.Metadata régénère serial,
+--     durabilité et conteneur. L'arme porteuse doit porter un autre nom.
+--   * openInventory('stash', {id, owner}) : loadInventoryData crédite owner
+--     depuis data.owner pour un stash owner=true ; sans groups ni coords
+--     bloquants, un owner connu ouvre le stash d'un autre joueur.
+--   * Drops : le serveur envoie le registre complet Inventory.Drops au joueur
+--     à son chargement (setPlayerInventory, root_server.lua:76), puis chaque
+--     drop à -1 (createDrop, srv_inventory.lua:1589/1615/1688) et sa
+--     suppression (removeDrop, Inventory.Remove l.663). openInventory('drop',
+--     {id}) (root_server.lua:200-201) résout Inventory(data.id) ; le contrôle
+--     générique right.coords (l.284-288) borne l'ouverture à stash.distance or
+--     10 (l.108) = 10 m ; les drops n'ont jamais inventory.instance (Create
+--     l.610-630), donc le check instance l.263 ne s'applique pas ; swapItems
+--     drop -> player passe le garde de types (l.1712). Un drop vidé est
+--     supprimé à la fermeture (l.349-350). Le vacuum ouvre chaque drop connu
+--     à moins de 9 m (marge sous les 10 m serveur) et le draine, y compris
+--     les death drops (CreateDropFromPlayer l.1597-1618).
+--
+-- Profil : défaut/général pur, Lua seul, aucune lecture ni nom d'AC.
+-- Risque résiduel : la ressource loggue ses swapSlots (loglevel) et déclenche
+-- ses hooks serveur ; le tag de callback "vgd_ox" et l'event de réponse
+-- "__ox_cb_vgd_ox" sont des artefacts client/ox_lib observables côté serveur ;
+-- les dumpsters créés restent en mémoire jusqu'au nettoyage ox_inventory ;
+-- le vacuum exige d'être à moins de 10 m du drop (contrôle serveur) et
+-- n'écoute que les broadcasts de drops (createDrop/removeDrop/setPlayerInventory).
+-- ---------------------------------------------------------------------------
+local function installOxInventoryExploits()
+    local runtime = Menu.__vgd_oxRuntime
+    if type(runtime) == "table" and type(runtime.installRows) == "function" then
+        return runtime.installRows()
+    end
+
+    local OX_TAG = "vgd_ox"
+    local OX_REPLY = "__ox_cb_" .. OX_TAG
+    local OX_CALL_TIMEOUT = 8000
+    local OX_DUMPSTER_BUDGET = 200
+    local OX_DUMPSTER_GAP = 240
+    local OX_DUMPSTER_FAIL_LIMIT = 3
+    local OX_TASK_PERIOD = 120
+    local OX_DROP_RADIUS = 9.0
+    local OX_DROP_GAP = 220
+    local OX_DROP_TRIES = 3
+    local OX_DROP_FAIL_LIMIT = 3
+
+    local OX = {
+        seq = 0,
+        pending = {},
+        mode = nil,
+        netSeq = 0,
+        coordSeq = 0,
+        base = nil,
+        op = nil,
+        rows = {},
+        drops = {},
+        dropBound = false,
+        farm = {
+            active = false,
+            run = 0,
+            remaining = 0,
+            dumpsters = 0,
+            moved = 0,
+            fails = 0,
+            busy = false,
+            nextAt = 0,
+        },
+        vac = {
+            active = false,
+            run = 0,
+            busy = false,
+            drops = 0,
+            moved = 0,
+            fails = 0,
+            nextAt = 0,
+        },
+    }
+
+    local function oxSay(message)
+        if type(Menu.VgdNotify) == "function" then
+            pcall(Menu.VgdNotify, tostring(message))
+        else
+            O.log("%s", tostring(message))
+        end
+    end
+
+    local function oxAvailable()
+        if type(GetResourceState) ~= "function" then return false end
+        local ok, state = pcall(GetResourceState, "ox_inventory")
+        return ok and state == "started"
+    end
+
+    -- Transport callback ox_lib brut, même trame que cb_client/cb_server :
+    -- validateCallback puis __ox_cb_<nom>, réponse sur __ox_cb_<tag>.
+    local function oxEnsureReply()
+        if OX.replyBound then return true end
+        if type(RegisterNetEvent) ~= "function" or type(AddEventHandler) ~= "function" then
+            return false
+        end
+        RegisterNetEvent(OX_REPLY)
+        AddEventHandler(OX_REPLY, function(key, ...)
+            if type(key) ~= "string" then return end
+            local pending = OX.pending[key]
+            if not pending then return end
+            OX.pending[key] = nil
+            local ok, err = pcall(pending.fn, ...)
+            if not ok then O.log("oxinv callback: %s", tostring(err)) end
+        end)
+        OX.replyBound = true
+        return true
+    end
+
+    local function oxCall(event, fn, ...)
+        if type(event) ~= "string" or type(fn) ~= "function" then return false end
+        if not oxEnsureReply() then return false end
+        if type(TriggerServerEvent) ~= "function" then return false end
+        local key
+        repeat
+            OX.seq = OX.seq + 1
+            key = ("vgd_ox:%d:%d"):format(OX.seq, math.random(0, 999999))
+        until not OX.pending[key]
+        OX.pending[key] = { fn = fn, event = event, at = O.now() }
+        TriggerServerEvent("ox_lib:validateCallback", event, OX_TAG, key)
+        TriggerServerEvent("__ox_cb_" .. event, OX_TAG, key, ...)
+        return true
+    end
+
+    local function oxPrune(now)
+        for key, pending in pairs(OX.pending) do
+            if now - pending.at >= OX_CALL_TIMEOUT then
+                OX.pending[key] = nil
+                local ok, err = pcall(pending.fn, nil, "timeout")
+                if not ok then O.log("oxinv timeout: %s", tostring(err)) end
+            end
+        end
+    end
+
+    local function oxCloseOpen()
+        if type(TriggerServerEvent) ~= "function" then return end
+        -- Handler serveur : ne fait rien si inventory.open est déjà faux.
+        pcall(TriggerServerEvent, "ox_inventory:closeInventory")
+    end
+
+    local function oxNormalizeCoords(coords)
+        if type(coords) ~= "table" then return nil end
+        local x, y, z = tonumber(coords.x), tonumber(coords.y), tonumber(coords.z)
+        if x and y and z then return { x = x, y = y, z = z } end
+        return nil
+    end
+
+    local function oxPlayerCoords()
+        if type(GetEntityCoords) ~= "function" or type(PlayerPedId) ~= "function" then
+            return nil
+        end
+        local ok, coords = pcall(GetEntityCoords, PlayerPedId())
+        return ok and oxNormalizeCoords(coords) or nil
+    end
+
+    local function oxIsSelfSource(owner)
+        if type(owner) ~= "number" or type(PlayerId) ~= "function" then return false end
+        local ok, me = pcall(PlayerId)
+        return ok and tonumber(me) == owner
+    end
+
+    local function oxDropSeen(dropId, data, owner)
+        if type(dropId) ~= "string" or dropId == "" then return end
+        local entry = OX.drops[dropId]
+        if not entry then
+            entry = { tries = 0 }
+            OX.drops[dropId] = entry
+        end
+        if type(data) == "table" then
+            local coords = oxNormalizeCoords(data.coords)
+            if coords then
+                entry.x, entry.y, entry.z = coords.x, coords.y, coords.z
+                entry.hasCoords = true
+            end
+            if data.instance ~= nil then entry.instance = data.instance end
+            if data.model ~= nil then entry.model = data.model end
+        end
+        if oxIsSelfSource(owner) then entry.own = true end
+    end
+
+    -- Registre des drops : le serveur diffuse Inventory.Drops au chargement
+    -- (setPlayerInventory) puis chaque createDrop/removeDrop à -1. Les handlers
+    -- sont posés une seule fois, sans effet tant qu'aucune row drops n'agit.
+    local function oxEnsureDropEvents()
+        if OX.dropBound then return true end
+        if type(RegisterNetEvent) ~= "function" or type(AddEventHandler) ~= "function" then
+            return false
+        end
+        RegisterNetEvent("ox_inventory:createDrop")
+        AddEventHandler("ox_inventory:createDrop", function(dropId, data, owner)
+            local ok, err = pcall(oxDropSeen, dropId, data, owner)
+            if not ok then O.log("oxinv drop: %s", tostring(err)) end
+        end)
+        RegisterNetEvent("ox_inventory:removeDrop")
+        AddEventHandler("ox_inventory:removeDrop", function(dropId)
+            if type(dropId) == "string" then OX.drops[dropId] = nil end
+        end)
+        RegisterNetEvent("ox_inventory:setPlayerInventory")
+        AddEventHandler("ox_inventory:setPlayerInventory", function(currentDrops)
+            if type(currentDrops) ~= "table" then return end
+            OX.drops = {}
+            for dropId, data in pairs(currentDrops) do
+                oxDropSeen(dropId, data)
+            end
+        end)
+        OX.dropBound = true
+        return true
+    end
+
+    local function oxDropDistance(entry, coords)
+        if type(entry) ~= "table" or not entry.hasCoords or not coords then return nil end
+        local dx, dy, dz = entry.x - coords.x, entry.y - coords.y, entry.z - coords.z
+        return math.sqrt(dx * dx + dy * dy + dz * dz)
+    end
+
+    local function oxNearestDrop(radius)
+        local coords = oxPlayerCoords()
+        if not coords then return nil end
+        local bestId, bestDist
+        for dropId, entry in pairs(OX.drops) do
+            if type(entry) == "table" and not entry.own then
+                local dist = oxDropDistance(entry, coords)
+                if dist and dist < radius
+                    and (not bestDist or dist < bestDist or (dist == bestDist and dropId < bestId)) then
+                    bestId, bestDist = dropId, dist
+                end
+            end
+        end
+        return bestId, bestDist
+    end
+
+    local function oxItemAtSlot(inv, slot)
+        if type(inv) ~= "table" or type(inv.items) ~= "table" then return nil end
+        local direct = inv.items[slot]
+        if type(direct) == "table" and type(direct.name) == "string" then return direct end
+        for k, it in pairs(inv.items) do
+            if type(it) == "table" and type(it.name) == "string"
+                and tonumber(it.slot or k) == slot then
+                return it
+            end
+        end
+        return nil
+    end
+
+    local function oxIsWeaponItem(item)
+        if type(item) ~= "table" or type(item.name) ~= "string" then return false end
+        if item.name:sub(1, 7) == "WEAPON_" then return true end
+        local md = item.metadata
+        return type(md) == "table"
+            and (type(md.components) == "table" or md.serial ~= nil or md.ammo ~= nil)
+    end
+
+    local function oxFindHolder(inv, targetSlot, targetName)
+        if type(inv) ~= "table" or type(inv.items) ~= "table" then return nil end
+        local ordered = {}
+        for k, it in pairs(inv.items) do
+            if type(it) == "table" and type(it.name) == "string" then
+                local slot = tonumber(it.slot) or tonumber(k)
+                if slot then ordered[#ordered + 1] = { slot = slot, item = it } end
+            end
+        end
+        table.sort(ordered, function(a, b) return a.slot < b.slot end)
+        local fallback = nil
+        for i = 1, #ordered do
+            local entry = ordered[i]
+            local md = entry.item.metadata
+            if entry.slot ~= targetSlot and entry.item.name ~= targetName
+                and type(md) == "table" and type(md.components) == "table" then
+                if entry.item.name:sub(1, 7) == "WEAPON_" then return entry end
+                fallback = fallback or entry
+            end
+        end
+        return fallback
+    end
+
+    local function oxComponentIndex(item, name)
+        local md = type(item) == "table" and item.metadata or nil
+        local comps = type(md) == "table" and md.components or nil
+        if type(comps) ~= "table" then return nil end
+        for i = 1, #comps do
+            if comps[i] == name then return i end
+        end
+        return nil
+    end
+
+    -- Transfère les items de l'inventaire ouvert (right) vers le joueur, un
+    -- swapItems par item, uniquement vers un slot libre. Un refus de poids
+    -- ("cannot_carry" / "cannot_carry_other") arrête proprement en "full".
+    local function oxDrain(right, fromType, alive, done)
+        local items = {}
+        if type(right) == "table" and type(right.items) == "table" then
+            for k, it in pairs(right.items) do
+                if type(it) == "table" and type(it.name) == "string" then
+                    local slot = tonumber(it.slot) or tonumber(k)
+                    local count = tonumber(it.count) or 0
+                    if slot and count > 0 then
+                        items[#items + 1] = { slot = slot, count = count }
+                    end
+                end
+            end
+        end
+        table.sort(items, function(a, b) return a.slot < b.slot end)
+        if #items == 0 then done("done", 0) return end
+
+        local started = oxCall("ox_inventory:getInventory", function(self)
+            if type(self) ~= "table" then done("error", 0) return end
+            local slots = tonumber(self.slots) or 50
+            local occupied = {}
+            for k, it in pairs(type(self.items) == "table" and self.items or {}) do
+                local slot = type(it) == "table"
+                    and (tonumber(it.slot) or tonumber(k)) or tonumber(k)
+                if slot then occupied[slot] = true end
+            end
+            local free = {}
+            for i = 1, slots do
+                if not occupied[i] then free[#free + 1] = i end
+            end
+            local freeIdx, moved, index = 1, 0, 0
+            local function nextItem()
+                if alive and not alive() then done("stale", moved) return end
+                index = index + 1
+                local item = items[index]
+                if not item then done("done", moved) return end
+                if not free[freeIdx] then done("full", moved) return end
+                local data = {
+                    fromType = fromType,
+                    fromSlot = item.slot,
+                    toType = "player",
+                    toSlot = free[freeIdx],
+                    count = item.count,
+                }
+                local sent = oxCall("ox_inventory:swapItems", function(ok, err)
+                    if ok == true then
+                        moved = moved + item.count
+                        freeIdx = freeIdx + 1
+                        nextItem()
+                    elseif err == "cannot_carry" or err == "cannot_carry_other" then
+                        done("full", moved)
+                    else
+                        done("error", moved)
+                    end
+                end, data)
+                if not sent then done("error", moved) end
+            end
+            nextItem()
+        end)
+        if not started then done("error", 0) end
+    end
+
+    -- Ouvre un drop par son id (le serveur borne la distance via right.coords,
+    -- 10 m par défaut ; aucun contrôle d'instance sur les drops) puis draine
+    -- via swapItems fromType='drop' -> 'player'.
+    local function oxDropDrain(dropId, alive, done)
+        local function finish(reason, moved)
+            if alive and not alive() then return end
+            done(reason, moved or 0, dropId)
+        end
+        local sent = oxCall("ox_inventory:openInventory", function(left, right)
+            if alive and not alive() then return end
+            if type(left) ~= "table" or type(right) ~= "table" or right.type ~= "drop" then
+                finish("refused", 0)
+                return
+            end
+            oxDrain(right, "drop", alive, function(reason, moved)
+                finish(reason, moved)
+            end)
+        end, "drop", { id = dropId })
+        if not sent then finish("transport", 0) end
+    end
+
+    local function oxBaseCoords()
+        if type(GetEntityCoords) == "function" and type(PlayerPedId) == "function" then
+            local ok, coords = pcall(GetEntityCoords, PlayerPedId())
+            if ok and type(coords) == "table"
+                and tonumber(coords.x) and tonumber(coords.y) and tonumber(coords.z) then
+                return { x = tonumber(coords.x), y = tonumber(coords.y), z = tonumber(coords.z) }
+            end
+        end
+        return { x = 0.0, y = 0.0, z = 0.0 }
+    end
+
+    local function oxNextCoords()
+        if OX.base == nil then OX.base = oxBaseCoords() end
+        local n = OX.coordSeq
+        OX.coordSeq = n + 1
+        return vector3(OX.base.x + (n + 1) * 2.0, OX.base.y, OX.base.z)
+    end
+
+    local function oxSelfNetId()
+        if type(PlayerPedId) ~= "function" or type(NetworkGetNetworkIdFromEntity) ~= "function" then
+            return nil
+        end
+        local ped = PlayerPedId()
+        local ok, netid = pcall(NetworkGetNetworkIdFromEntity, ped)
+        if ok and tonumber(netid) and tonumber(netid) > 0 then
+            return math.floor(tonumber(netid))
+        end
+        if type(GetVehiclePedIsIn) == "function" then
+            local okv, vehicle = pcall(GetVehiclePedIsIn, ped, false)
+            if okv and type(vehicle) == "number" and vehicle ~= 0 then
+                local ok2, vid = pcall(NetworkGetNetworkIdFromEntity, vehicle)
+                if ok2 and tonumber(vid) and tonumber(vid) > 0 then
+                    return math.floor(tonumber(vid))
+                end
+            end
+        end
+        return nil
+    end
+
+    local function oxNextDumpsterId(netid)
+        local n = OX.netSeq
+        OX.netSeq = n + 1
+        -- Zéro de tête : tonumber(data:sub(9)) retombe sur le netid, l'id reste
+        -- distinct du dumpster réseau légitime "dumpster<netid>".
+        return "dumpster" .. string.rep("0", n + 1) .. tostring(netid)
+    end
+
+    local function oxFarmStop(reason)
+        local farm = OX.farm
+        local wasActive = farm.active
+        farm.active = false
+        farm.run = farm.run + 1
+        farm.busy = false
+        if OX.rows.farm then OX.rows.farm.value = false end
+        oxCloseOpen()
+        if wasActive then
+            oxSay(("OX dumpster: %d item(s), %d dumpster(s) — %s"):format(
+                farm.moved, farm.dumpsters, tostring(reason or "arrêt")))
+        end
+    end
+
+    local function oxFarmStart(single)
+        local farm = OX.farm
+        if farm.active then
+            if single then oxSay("OX dumpster: boucle déjà active") return false end
+            return true
+        end
+        if not oxAvailable() then oxSay("OX: ox_inventory introuvable") return false end
+        if OX.op then oxSay("OX: opération en cours") return false end
+        if OX.vac.active then oxSay("OX: drop vacuum actif") return false end
+        farm.active = true
+        farm.run = farm.run + 1
+        farm.remaining = single and 1 or OX_DUMPSTER_BUDGET
+        farm.dumpsters = 0
+        farm.moved = 0
+        farm.fails = 0
+        farm.busy = false
+        farm.nextAt = O.now() + O.jitter(OX_DUMPSTER_GAP, 0.2)
+        return true
+    end
+
+    local function oxFarmCycle(run)
+        local farm = OX.farm
+        local function current()
+            return farm.active and farm.run == run
+        end
+        local function finish(outcome, moved, why)
+            if not current() then return end
+            oxCloseOpen()
+            farm.busy = false
+            farm.moved = farm.moved + (tonumber(moved) or 0)
+            if outcome == "ok" then
+                farm.dumpsters = farm.dumpsters + 1
+                farm.fails = 0
+            elseif outcome == "full" then
+                farm.dumpsters = farm.dumpsters + 1
+                oxFarmStop("inventaire plein")
+                return
+            else
+                farm.fails = farm.fails + 1
+                if farm.fails >= OX_DUMPSTER_FAIL_LIMIT then
+                    OX.mode = nil
+                    oxFarmStop(why or "refus serveur")
+                    return
+                end
+                if farm.remaining <= 0 then
+                    oxFarmStop(why or "refus serveur")
+                    return
+                end
+            end
+            if farm.remaining <= 0 then
+                oxFarmStop(("limite %d dumpster(s)"):format(farm.dumpsters))
+                return
+            end
+            farm.nextAt = O.now() + O.jitter(OX_DUMPSTER_GAP, 0.25)
+        end
+
+        local function failCycle(why)
+            finish("error", 0, why)
+        end
+
+        local function drainOpened(right)
+            oxDrain(right, "dumpster", current, function(reason, moved)
+                if not current() then return end
+                if reason == "done" then finish("ok", moved)
+                elseif reason == "full" then finish("full", moved)
+                elseif reason == "stale" then return
+                else finish("error", moved, "transfert refusé") end
+            end)
+        end
+
+        local function openDumpster(data, onRefused, onOpened)
+            local sent = oxCall("ox_inventory:openInventory", function(left, right)
+                if not current() then return end
+                if type(left) == "table" and type(right) == "table" then
+                    if onOpened then onOpened() end
+                    drainOpened(right)
+                elseif onRefused then
+                    onRefused()
+                else
+                    failCycle("ouverture refusée")
+                end
+            end, "dumpster", data)
+            if not sent then failCycle("transport indisponible") end
+        end
+
+        local function openNetid()
+            local netid = oxSelfNetId()
+            if not netid then failCycle("netid indisponible") return end
+            openDumpster(oxNextDumpsterId(netid), nil)
+        end
+
+        if OX.mode == "coords" then
+            openDumpster(oxNextCoords(), nil)
+        elseif OX.mode == "netid" then
+            openNetid()
+        else
+            -- Sonde coords d'abord : en mode netid le handler pcall échoue une
+            -- fois, sans créer de dumpster ni corrompre registeredDumpsters.
+            openDumpster(oxNextCoords(), function()
+                OX.mode = "netid"
+                openNetid()
+            end, function()
+                OX.mode = "coords"
+            end)
+        end
+    end
+
+    local function oxVacStop(reason)
+        local vac = OX.vac
+        local wasActive = vac.active
+        vac.active = false
+        vac.run = vac.run + 1
+        vac.busy = false
+        if OX.rows.vac then OX.rows.vac.value = false end
+        oxCloseOpen()
+        if wasActive then
+            oxSay(("OX drops: %d item(s), %d drop(s) — %s"):format(
+                vac.moved, vac.drops, tostring(reason or "arrêt")))
+        end
+    end
+
+    local function oxVacStart()
+        local vac = OX.vac
+        if vac.active then return true end
+        if not oxAvailable() then oxSay("OX: ox_inventory introuvable") return false end
+        if OX.farm.active then oxSay("OX: attendre la fin de la boucle dumpster") return false end
+        if OX.op then oxSay("OX: opération en cours") return false end
+        if not oxEnsureDropEvents() then oxSay("OX: événements drops indisponibles") return false end
+        vac.active = true
+        vac.run = vac.run + 1
+        vac.drops = 0
+        vac.moved = 0
+        vac.fails = 0
+        vac.busy = false
+        vac.nextAt = O.now() + O.jitter(OX_DROP_GAP, 0.2)
+        return true
+    end
+
+    local function oxVacCycle(run)
+        local vac = OX.vac
+        local function current()
+            return vac.active and vac.run == run
+        end
+        local dropId = oxNearestDrop(OX_DROP_RADIUS)
+        if not dropId then return end
+        vac.busy = true
+        oxDropDrain(dropId, current, function(reason, moved)
+            if not current() then return end
+            oxCloseOpen()
+            vac.busy = false
+            vac.moved = vac.moved + (moved or 0)
+            local entry = OX.drops[dropId]
+            if reason == "done" then
+                OX.drops[dropId] = nil
+                vac.drops = vac.drops + 1
+                vac.fails = 0
+            elseif reason == "full" then
+                vac.drops = vac.drops + 1
+                if entry then entry.tries = 0 end
+                oxVacStop("inventaire plein")
+                return
+            else
+                vac.fails = vac.fails + 1
+                if entry then
+                    entry.tries = (entry.tries or 0) + 1
+                    if entry.tries >= OX_DROP_TRIES then OX.drops[dropId] = nil end
+                end
+                if vac.fails >= OX_DROP_FAIL_LIMIT then
+                    oxVacStop("refus serveur")
+                    return
+                end
+            end
+            vac.nextAt = O.now() + O.jitter(OX_DROP_GAP, 0.25)
+        end)
+    end
+
+    local function oxTick()
+        local farm = OX.farm
+        local now = O.now()
+        oxPrune(now)
+        local vac = OX.vac
+        if vac.active then
+            if not oxAvailable() then
+                oxVacStop("ox_inventory absent")
+            elseif not vac.busy and not OX.op and not farm.active and now >= vac.nextAt then
+                oxVacCycle(vac.run)
+            end
+        end
+        if not farm.active then return end
+        if not oxAvailable() then
+            oxFarmStop("ox_inventory absent")
+            return
+        end
+        if farm.busy then return end
+        if now < farm.nextAt then return end
+        if farm.remaining <= 0 then
+            oxFarmStop(("limite %d dumpster(s)"):format(farm.dumpsters))
+            return
+        end
+        farm.busy = true
+        farm.remaining = farm.remaining - 1
+        oxFarmCycle(farm.run)
+    end
+
+    local function oxInventorySummary(inv)
+        local slots, total, weapons = 0, 0, {}
+        for _, it in pairs(type(inv.items) == "table" and inv.items or {}) do
+            if type(it) == "table" and type(it.name) == "string" then
+                slots = slots + 1
+                total = total + math.max(1, tonumber(it.count) or 1)
+                if oxIsWeaponItem(it) then
+                    local md = type(it.metadata) == "table" and it.metadata or {}
+                    local serial = type(md.serial) == "string" and md.serial or "?"
+                    weapons[#weapons + 1] = ("%s#%s"):format(it.name, serial)
+                end
+            end
+        end
+        table.sort(weapons)
+        local listed = table.concat(weapons, ", ")
+        if #weapons > 6 then
+            listed = table.concat(weapons, ", ", 1, 6) .. "..."
+        end
+        local suffix = #weapons > 0 and (" | armes: " .. listed) or ""
+        return slots, total, suffix
+    end
+
+    local function oxSpyTarget()
+        if not oxAvailable() then oxSay("OX: ox_inventory introuvable") return false end
+        local id = tonumber(Menu.SelectedPlayer)
+        if not id then
+            oxSay("OX: sélectionne un joueur dans Online > Player List")
+            return false
+        end
+        local sent = oxCall("ox_inventory:getInventory", function(inv)
+            if type(inv) ~= "table" then
+                oxSay("OX: inventaire cible indisponible")
+                return
+            end
+            local slots, total, suffix = oxInventorySummary(inv)
+            oxSay(("OX joueur #%d: %d item(s), %d slot(s)%s"):format(id, total, slots, suffix))
+        end, id)
+        if not sent then oxSay("OX: transport indisponible") return false end
+        return true
+    end
+
+    local function oxRefreshVerify(name, oldSerial)
+        oxCall("ox_inventory:getInventory", function(inv)
+            if type(inv) ~= "table" then
+                oxSay(("OX: %s recréé (vérification indisponible)"):format(name))
+                return
+            end
+            local anySlot, freshSlot, freshSerial = nil, nil, nil
+            for k, it in pairs(type(inv.items) == "table" and inv.items or {}) do
+                if type(it) == "table" and it.name == name then
+                    local slot = tonumber(it.slot) or tonumber(k)
+                    local md = type(it.metadata) == "table" and it.metadata or {}
+                    anySlot = anySlot or slot
+                    if type(md.serial) == "string" and md.serial ~= oldSerial then
+                        freshSlot, freshSerial = slot, md.serial
+                    end
+                end
+            end
+            if freshSlot then
+                oxSay(("OX: %s rafraîchi (slot %d, serial %s)"):format(name, freshSlot, freshSerial))
+            elseif anySlot then
+                oxSay(("OX: %s recréé (slot %d)"):format(name, anySlot))
+            else
+                oxSay(("OX: %s retiré mais non retrouvé"):format(name))
+            end
+        end)
+    end
+
+    local function oxRefreshWeapon(slot)
+        if not oxAvailable() then oxSay("OX: ox_inventory introuvable") return false end
+        if OX.farm.active or OX.op or OX.vac.active then
+            oxSay("OX: attendre la fin de l'opération en cours")
+            return false
+        end
+        local sent = oxCall("ox_inventory:getInventory", function(inv)
+            if type(inv) ~= "table" then oxSay("OX: inventaire illisible") return end
+            local target = oxItemAtSlot(inv, slot)
+            if not target then
+                oxSay(("OX: aucun item au slot %d"):format(slot))
+                return
+            end
+            local name = target.name
+            local oldSerial = type(target.metadata) == "table" and target.metadata.serial or nil
+            local holder = oxFindHolder(inv, slot, name)
+            if not holder then
+                oxSay("OX: il faut une arme porteuse (autre nom) avec composants")
+                return
+            end
+            local index = #holder.item.metadata.components + 1
+            oxCall("ox_inventory:updateWeapon", function(ok)
+                if ok ~= true then
+                    oxSay("OX refresh: étape 1 refusée")
+                    return
+                end
+                oxCall("ox_inventory:updateWeapon", function(ok2, err2)
+                    if ok2 == true then
+                        oxRefreshVerify(name, oldSerial)
+                        return
+                    end
+                    -- Un index a échoué : relire l'arme porteuse et retenter l'index exact.
+                    oxCall("ox_inventory:getInventory", function(inv2)
+                        local retry = oxComponentIndex(oxItemAtSlot(inv2, holder.slot), name)
+                        if not retry then
+                            oxSay(("OX refresh: étape 2 refusée (%s)"):format(tostring(err2 or "refus")))
+                            return
+                        end
+                        oxCall("ox_inventory:updateWeapon", function(ok3, err3)
+                            if ok3 == true then
+                                oxRefreshVerify(name, oldSerial)
+                            else
+                                oxSay(("OX refresh: étape 2 refusée, item dans l'arme slot %d (%s)"):format(
+                                    holder.slot, tostring(err3 or err2 or "refus")))
+                            end
+                        end, "component", retry, holder.slot)
+                    end)
+                end, "component", index, holder.slot)
+            end, "component", tostring(slot), holder.slot)
+        end)
+        if not sent then oxSay("OX: transport indisponible") return false end
+        return true
+    end
+
+    local function oxRefreshPrompt()
+        if type(Menu.OpenInput) ~= "function" then oxSay("OX: saisie indisponible") return false end
+        Menu.OpenInput("OX Refresh Weapon", "Slot de l'item a rafraichir (ex: 3):", function(input)
+            local slot = tonumber(input)
+            if not slot or slot < 1 or slot % 1 ~= 0 then
+                oxSay("OX: slot invalide")
+                return
+            end
+            oxRefreshWeapon(slot)
+        end)
+        return true
+    end
+
+    local function oxStashLoot(name, owner)
+        if not oxAvailable() then oxSay("OX: ox_inventory introuvable") return false end
+        if OX.farm.active or OX.op or OX.vac.active then
+            oxSay("OX: attendre la fin de l'opération en cours")
+            return false
+        end
+        OX.op = "stash"
+        local function release()
+            OX.op = nil
+            oxCloseOpen()
+        end
+        local sent = oxCall("ox_inventory:openInventory", function(left, right)
+            if type(left) ~= "table" or type(right) ~= "table" then
+                release()
+                oxSay(("OX stash '%s' refusé (nom, owner, groupe ou distance)"):format(name))
+                return
+            end
+            oxDrain(right, "stash", nil, function(reason, moved)
+                release()
+                if reason == "done" then
+                    oxSay(("OX stash '%s': %d item(s) déplacé(s)"):format(name, moved))
+                elseif reason == "full" then
+                    oxSay(("OX stash '%s': inventaire plein (%d déplacé(s))"):format(name, moved))
+                else
+                    oxSay(("OX stash '%s': transfert interrompu (%d déplacé(s))"):format(name, moved))
+                end
+            end)
+        end, "stash", { id = name, owner = owner })
+        if not sent then
+            release()
+            oxSay("OX: transport indisponible")
+            return false
+        end
+        return true
+    end
+
+    local function oxStashPrompt()
+        if type(Menu.OpenInput) ~= "function" then oxSay("OX: saisie indisponible") return false end
+        Menu.OpenInput("OX Stash Loot", "Format: nom,owner (ex: storage,license:abc):", function(input)
+            local text = tostring(input or "")
+            local name, owner = text:match("^%s*([^,;]-)%s*[,;]%s*(.-)%s*$")
+            if not name or name == "" or not owner or owner == "" then
+                oxSay("OX: format attendu nom,owner")
+                return
+            end
+            oxStashLoot(name, owner)
+        end)
+        return true
+    end
+
+    local function oxDropGrab()
+        if not oxAvailable() then oxSay("OX: ox_inventory introuvable") return false end
+        if OX.farm.active or OX.op or OX.vac.active then
+            oxSay("OX: attendre la fin de l'opération en cours")
+            return false
+        end
+        if not oxEnsureDropEvents() then oxSay("OX: événements drops indisponibles") return false end
+        local dropId = oxNearestDrop(OX_DROP_RADIUS)
+        if not dropId then
+            oxSay(("OX: aucun drop à portée (%.1f m)"):format(OX_DROP_RADIUS))
+            return false
+        end
+        OX.op = "drop"
+        local function alive() return OX.op == "drop" end
+        oxDropDrain(dropId, alive, function(reason, moved)
+            local entry = OX.drops[dropId]
+            OX.op = nil
+            oxCloseOpen()
+            if reason == "done" then
+                OX.drops[dropId] = nil
+                oxSay(("OX drop %s: %d item(s) récupéré(s)"):format(dropId, moved))
+            elseif reason == "full" then
+                if entry then entry.tries = 0 end
+                oxSay(("OX drop %s: inventaire plein (%d déplacé(s))"):format(dropId, moved))
+            elseif reason ~= "stale" then
+                if entry then
+                    entry.tries = (entry.tries or 0) + 1
+                    if entry.tries >= OX_DROP_TRIES then OX.drops[dropId] = nil end
+                end
+                oxSay(("OX drop %s: transfert refusé (%d déplacé(s))"):format(dropId, moved))
+            end
+        end)
+        return true
+    end
+
+    local function oxDropScan()
+        if not oxEnsureDropEvents() then oxSay("OX: événements drops indisponibles") return false end
+        local coords = oxPlayerCoords()
+        local total, near = 0, {}
+        for dropId, entry in pairs(OX.drops) do
+            total = total + 1
+            if type(entry) == "table" then
+                local dist = oxDropDistance(entry, coords)
+                if dist then near[#near + 1] = { id = dropId, dist = dist } end
+            end
+        end
+        if total == 0 then
+            oxSay("OX drops: aucun drop connu")
+            return true
+        end
+        table.sort(near, function(a, b)
+            if a.dist ~= b.dist then return a.dist < b.dist end
+            return a.id < b.id
+        end)
+        local inRange = 0
+        for i = 1, #near do
+            if near[i].dist < OX_DROP_RADIUS then inRange = inRange + 1 end
+        end
+        local parts = {}
+        for i = 1, math.min(4, #near) do
+            parts[#parts + 1] = ("%s@%.1fm"):format(near[i].id, near[i].dist)
+        end
+        local tail = #parts > 0 and (" | " .. table.concat(parts, ", ")) or ""
+        oxSay(("OX drops: %d connu(s), %d à portée (%.1f m)%s"):format(
+            total, inRange, OX_DROP_RADIUS, tail))
+        return true
+    end
+
+    local function oxStashSpy(name, owner)
+        if not oxAvailable() then oxSay("OX: ox_inventory introuvable") return false end
+        local hasOwner = type(owner) == "string" and owner ~= ""
+        local target = hasOwner and { id = name, owner = owner } or name
+        local label = hasOwner and (name .. ":" .. owner) or name
+        local sent = oxCall("ox_inventory:getInventory", function(inv)
+            if type(inv) ~= "table" then
+                oxSay(("OX stash '%s' indisponible"):format(label))
+                return
+            end
+            local slots, total, suffix = oxInventorySummary(inv)
+            oxSay(("OX stash '%s': %d item(s), %d slot(s)%s"):format(label, total, slots, suffix))
+        end, target)
+        if not sent then oxSay("OX: transport indisponible") return false end
+        return true
+    end
+
+    local function oxStashSpyPrompt()
+        if type(Menu.OpenInput) ~= "function" then oxSay("OX: saisie indisponible") return false end
+        Menu.OpenInput("OX Stash Spy", "Format: nom[,owner] (ex: policelocker,license:abc):", function(input)
+            local text = tostring(input or "")
+            local name, owner = text:match("^%s*([^,;]-)%s*[,;]%s*(.-)%s*$")
+            if not name then name = text:match("^%s*(.-)%s*$") end
+            if not name or name == "" or name:find("%s") then
+                oxSay("OX: format attendu nom[,owner]")
+                return
+            end
+            if owner == "" then owner = nil end
+            if owner and owner:find("%s") then
+                oxSay("OX: format attendu nom[,owner]")
+                return
+            end
+            oxStashSpy(name, owner)
+        end)
+        return true
+    end
+
+    local function installRows()
+        local tab = collapseExploitTab()
+        if not tab then return false end
+        oxEnsureDropEvents()
+        tab.items = tab.items or {}
+
+        local category = findCategory("Exploit")
+        local tabOpen = category ~= nil
+            and type(Menu.OpenedCategory) == "number"
+            and Menu.Categories ~= nil
+            and Menu.Categories[Menu.OpenedCategory] == category
+            and category.tabs ~= nil
+            and category.tabs[Menu.CurrentTab] == tab
+        local selected = nil
+        if tabOpen and type(Menu.CurrentItem) == "number" then
+            selected = tab.items[Menu.CurrentItem]
+        end
+
+        local owned = {
+            ["OX Dumpster Loop"] = true,
+            ["OX Dumpster One"] = true,
+            ["OX Spy Target"] = true,
+            ["OX Refresh Weapon"] = true,
+            ["OX Stash Loot"] = true,
+            ["OX Drop Vacuum"] = true,
+            ["OX Drop One"] = true,
+            ["OX Drop Scan"] = true,
+            ["OX Stash Spy"] = true,
+        }
+        for i = #tab.items, 1, -1 do
+            local item = tab.items[i]
+            if type(item) == "table" and (owned[item.name]
+                or (item.isSeparator and item.separatorText == "OX Inventory")) then
+                table.remove(tab.items, i)
+            end
+        end
+
+        local farmRow
+        farmRow = {
+            name = "OX Dumpster Loop",
+            type = "toggle",
+            value = OX.farm.active,
+            risk = true,
+            onClick = function(value)
+                if value then
+                    oxFarmStart(false)
+                else
+                    oxFarmStop("arrêt manuel")
+                end
+                farmRow.value = OX.farm.active
+                return farmRow.value
+            end,
+        }
+        OX.rows.farm = farmRow
+        local oneRow = {
+            name = "OX Dumpster One",
+            type = "action",
+            risk = true,
+            onClick = function() return oxFarmStart(true) end,
+        }
+        local spyRow = {
+            name = "OX Spy Target",
+            type = "action",
+            risk = true,
+            onClick = function() return oxSpyTarget() end,
+        }
+        local refreshRow = {
+            name = "OX Refresh Weapon",
+            type = "action",
+            risk = true,
+            onClick = function() return oxRefreshPrompt() end,
+        }
+        local stashRow = {
+            name = "OX Stash Loot",
+            type = "action",
+            risk = true,
+            onClick = function() return oxStashPrompt() end,
+        }
+        local vacRow
+        vacRow = {
+            name = "OX Drop Vacuum",
+            type = "toggle",
+            value = OX.vac.active,
+            risk = true,
+            onClick = function(value)
+                if value then
+                    oxVacStart()
+                else
+                    oxVacStop("arrêt manuel")
+                end
+                vacRow.value = OX.vac.active
+                return vacRow.value
+            end,
+        }
+        OX.rows.vac = vacRow
+        local dropOneRow = {
+            name = "OX Drop One",
+            type = "action",
+            risk = true,
+            onClick = function() return oxDropGrab() end,
+        }
+        local dropScanRow = {
+            name = "OX Drop Scan",
+            type = "action",
+            risk = true,
+            onClick = function() return oxDropScan() end,
+        }
+        local stashSpyRow = {
+            name = "OX Stash Spy",
+            type = "action",
+            risk = true,
+            onClick = function() return oxStashSpyPrompt() end,
+        }
+
+        tab.items[#tab.items + 1] = {
+            name = "",
+            isSeparator = true,
+            separatorText = "OX Inventory",
+        }
+        tab.items[#tab.items + 1] = farmRow
+        tab.items[#tab.items + 1] = oneRow
+        tab.items[#tab.items + 1] = spyRow
+        tab.items[#tab.items + 1] = refreshRow
+        tab.items[#tab.items + 1] = stashRow
+        tab.items[#tab.items + 1] = vacRow
+        tab.items[#tab.items + 1] = dropOneRow
+        tab.items[#tab.items + 1] = dropScanRow
+        tab.items[#tab.items + 1] = stashSpyRow
+
+        if tabOpen then
+            if selected then
+                for i = 1, #tab.items do
+                    if tab.items[i] == selected then
+                        Menu.CurrentItem = i
+                        break
+                    end
+                end
+            end
+            if type(Menu.CurrentItem) ~= "number" or Menu.CurrentItem < 1
+                or Menu.CurrentItem > #tab.items then
+                Menu.CurrentItem = 1
+            end
+        end
+        return true
+    end
+
+    runtime = {
+        state = OX,
+        installRows = installRows,
+        tick = oxTick,
+        spyTarget = oxSpyTarget,
+        refreshWeapon = oxRefreshWeapon,
+        stashLoot = oxStashLoot,
+        farmStart = oxFarmStart,
+        farmStop = oxFarmStop,
+        dropGrab = oxDropGrab,
+        dropScan = oxDropScan,
+        vacStart = oxVacStart,
+        vacStop = oxVacStop,
+        stashSpy = oxStashSpy,
+        call = oxCall,
+    }
+    Menu.__vgd_oxRuntime = runtime
+    Menu.__vgd_oxTick = oxTick
+    O.every("oxInventory", OX_TASK_PERIOD, oxTick, 0)
+    return installRows()
+end
+Menu.__vgd_installOxInventoryExploits = installOxInventoryExploits
+
+-- ---------------------------------------------------------------------------
 -- ONLINE > TROLL > ATTACKS > FLASH
 --
 -- Flash lives with the other player-directed attacks. The installer removes
@@ -68635,7 +69914,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-20-r233"
+local MENU_REV = "2026-12-20-r237"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -69740,6 +71019,7 @@ local function build()
     installProtection()
     installCrasher()
     installServerActions()
+    installOxInventoryExploits()
     Menu.__vgdInstallBan()
     installSink()
     installFlash()
