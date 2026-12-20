@@ -42526,19 +42526,9 @@ FA.hooks = {}
 FA.hookFov = false
 FA.onChange = nil
 FA.onFovChange = nil
--- Vehicle Lock: one brief seat ownership window per car, taken the same way
--- every vehicle row takes it - the standard Kick/driver-seat handoff (a pilot
--- is ejected), skipped when the client already owns the car. The lock write
--- lands while the seat still owns the entity, the body leaves on the same
--- frame, and the state persists. See H.maintainVehicleLock.
-FA.vehLock = false
-FA.vehLockVeh = 0
-FA.vehLockHover = 0
-FA.vehLockHoverAt = 0
+-- Vehicle Lock: one-shot like Explode/Delete - H.vehLockBusy is the only
+-- transient (a handoff already in flight refuses a second click with Busy).
 FA.vehLockBusy = false
-FA.vehLockAt = 0
-FA.vehLockFailVeh = 0
-FA.vehLockFailAt = 0
 
 -- Lumia row state: the RMB edge, the three pad selections, the per-row busy
 -- flags and the launch token that cancels a catapult whose freecam closed.
@@ -44314,70 +44304,6 @@ H.pickVehicle = function()
     return 0
 end
 
--- Tow's "through" pick: the linked car hovers ~6 m ahead of the camera and
--- often sits under the crosshair, so a click aimed at the next target can
--- land on the car already on the line. This second pass runs the same
--- crosshair line with the linked car as the ignored entity and returns the
--- first vehicle behind it (sync LOS probe first, then the pool projection
--- pass), 0 when nothing else is on the line. The aim cache is untouched.
-H.pickVehicleBehind = function(ignoreVeh)
-    if type(ignoreVeh) ~= "number" or ignoreVeh == 0 then return 0 end
-    local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw })
-    local ex = FA.x + dir.x * C.AIM_RANGE
-    local ey = FA.y + dir.y * C.AIM_RANGE
-    local ez = FA.z + dir.z * C.AIM_RANGE
-    if type(StartExpensiveSynchronousShapeTestLosProbe) == "function"
-        and type(GetShapeTestResult) == "function" then
-        local ok, handle = pcall(StartExpensiveSynchronousShapeTestLosProbe,
-            FA.x, FA.y, FA.z, ex, ey, ez, -1, ignoreVeh, 7)
-        if ok and type(handle) == "number" and handle ~= 0 then
-            local status, didHit, ent = nil, nil, nil
-            for _ = 1, 4 do
-                local okRead, st, hit, _, _, e = pcall(GetShapeTestResult, handle)
-                if not okRead then break end
-                status, didHit, ent = st, hit, e
-                if status ~= 1 then break end
-            end
-            if (didHit == true or didHit == 1) and type(ent) == "number"
-                and ent ~= 0 and ent ~= ignoreVeh and DoesEntityExist(ent) then
-                local okType, kind = pcall(GetEntityType, ent)
-                if okType and kind == 2 then return ent end
-            end
-        end
-    end
-    if type(GetScreenCoordFromWorldCoord) == "function" and type(GetGamePool) == "function" then
-        local okPool, list = pcall(GetGamePool, "CVehicle")
-        if okPool and type(list) == "table" then
-            local screenBest, screenD = 0, C.PICK_RADIUS * C.PICK_RADIUS
-            local maxD2 = C.PICK_RANGE * C.PICK_RANGE
-            for i = 1, #list do
-                local veh = list[i]
-                if type(veh) == "number" and veh ~= 0 and veh ~= ignoreVeh
-                    and DoesEntityExist(veh) then
-                    local c = GetEntityCoords(veh)
-                    local dx, dy, dz = c.x - FA.x, c.y - FA.y, c.z - FA.z
-                    local d2 = dx * dx + dy * dy + dz * dz
-                    if d2 <= maxD2 then
-                        local okS, on, sx, sy = pcall(GetScreenCoordFromWorldCoord,
-                            c.x, c.y, c.z + 0.5)
-                        if okS and (on == true or on == 1)
-                            and type(sx) == "number" and type(sy) == "number" then
-                            local ax, ay = sx - 0.5, sy - 0.5
-                            local dd = ax * ax + ay * ay
-                            if dd < screenD then
-                                screenBest = veh
-                                screenD = dd
-                            end
-                        end
-                    end
-                end
-            end
-            if screenBest ~= 0 then return screenBest end
-        end
-    end
-    return 0
-end
-
 -- Shoot Vehicles never spawns the thing it fires: it walks the existing
 -- CVehicle pool and keeps the chassis closest to what the reticle is pointing
 -- at. When the probe reached a surface the metric is the distance to that hit
@@ -44742,10 +44668,11 @@ H.endDance = function(keepChassis)
     end
 end
 
--- Vehicle Lock's ownership primitive. An empty car keeps the proven driver
--- seat entry; an occupied car takes a free passenger seat instead of touching
--- the driver, accepts the ownership handoff on the first frame it lands (no
--- settle gate), and never holds the seat past the lock write.
+-- Driver-seat probe for the passenger-preserving shooter row (Shoot
+-- Vehicles): an empty car keeps the proven driver seat entry; an occupied car
+-- takes a free passenger seat instead of touching the driver, accepts the
+-- ownership handoff on the first frame it lands (no settle gate), and never
+-- holds the seat past the write.
 H.driverSeatOpen = function(veh)
     local ped = PlayerPedId()
     if type(GetPedInVehicleSeat) == "function" then
@@ -44863,11 +44790,11 @@ H.beginPassengerDance = function(veh, gen)
     return true
 end
 
--- Seat chooser for the passenger-preserving rows (Shoot Vehicles, Tow): the
--- driver seat when it is free, a passenger seat when someone is already
+-- Seat chooser for the passenger-preserving shooter row (Shoot Vehicles):
+-- the driver seat when it is free, a passenger seat when someone is already
 -- driving, so the pilot is never kicked; a full car falls back to the Kick
--- sequence.
-H.beginVehicleLockDance = function(veh, gen)
+-- sequence in the caller.
+H.beginShootDance = function(veh, gen)
     if H.driverSeatOpen(veh) then
         local ok, why = H.beginDance(veh, gen)
         if ok then return true end
@@ -45853,7 +45780,7 @@ H.shootExistingVehicle = function(veh)
             fire()
             return
         end
-        local seated, why = H.beginVehicleLockDance(veh, gen)
+        local seated, why = H.beginShootDance(veh, gen)
         -- The Kick fallback is for a full car only: it is the one refusal the
         -- Kick sequence can lift (it frees the driver seat). A handoff that
         -- timed out with no grant is not retried on a second seat window.
@@ -45879,13 +45806,13 @@ H.shootExistingVehicle = function(veh)
 end
 
 -- Tow links an existing car to the camera without keeping the body inside it.
--- Ownership is only granted through a seat, so the seat is taken for the
--- handoff and released immediately: the body is back on its anchor before the
--- link goes live, and from then on only the chassis follows the camera. No
--- key mounts, dismounts or launches through the link: it ends with the
--- session or when another car is linked. An occupied car takes a free
--- passenger seat, so nobody is kicked; a full car answers "No Free Seat"
--- and stays put.
+-- Same handoff as Explode Vehicle and Delete Vehicle: a car the client already
+-- owns links on the click frame, any other car takes the standard Kick
+-- sequence (H.beginDance, driver seat, a present pilot is ejected), the link
+-- goes live while the seat still owns the entity and the body is back on its
+-- anchor on the SAME frame. No key mounts or dismounts through the link: E
+-- throws the chassis, a second click releases it, the link ends with the
+-- session. H.clearTow can cancel a handoff still in flight (FA.towReq).
 H.startTow = function(veh)
     if not veh or veh == 0 or not DoesEntityExist(veh) then return end
     if FA.tow == veh or FA.towReq == veh then return end
@@ -45906,12 +45833,12 @@ H.startTow = function(veh)
             H.toast("Tow linked")
             return
         end
-        local seated, why = H.beginVehicleLockDance(veh, gen)
+        local seated, why = H.beginDance(veh, gen)
         if not seated then
             if FA.towReq == veh then
                 FA.towReq = 0
                 if why == "busy" then H.toast("Busy")
-                else H.toast(why == "seat" and "No Free Seat" or "Tow failed") end
+                else H.toast("Carjack failed") end
             end
             return
         end
@@ -45971,12 +45898,12 @@ H.tickTow = function(now)
     -- The follow rides on the ownership the handoff seat granted. A migration
     -- on a busy server can take that ownership away, and every write above
     -- then stays local while the car sits still on other screens. Control is
-    -- re-checked every tick: the moment it is gone, a fresh seat handoff
-    -- takes it back (same mechanic as the link itself, no key involved, the
-    -- link state never flips) and the follow resumes the tick the grant
-    -- lands. The retake is unbounded while the link lives - the old cap of
-    -- three gave up on a car the server kept migrating and let it drop for
-    -- good; only the handoff launch is paced by C.TOW_RETAKE_MS.
+    -- re-checked every tick: the moment it is gone, a fresh Kick handoff
+    -- (same H.beginDance as Explode/Delete and the link itself) takes it back
+    -- - no key involved, the link state never flips - and the follow resumes
+    -- the tick the grant lands. The retake is unbounded while the link lives:
+    -- the old cap of three gave up on a car the server kept migrating and let
+    -- it drop for good; only the handoff launch is paced by C.TOW_RETAKE_MS.
     if FA.dance ~= nil then return end
     -- H.hasControl, not the bare native: a locally spawned target has no
     -- remote owner to take the link back from.
@@ -45989,7 +45916,7 @@ H.tickTow = function(now)
     FA.towRetake = (FA.towRetake or 0) + 1
     H.job(function(gen)
         if not H.alive(gen) or FA.tow ~= veh then return end
-        local seated = H.beginVehicleLockDance(veh, gen)
+        local seated = H.beginDance(veh, gen)
         if FA.seatVeh == veh then H.endDance() end
         if seated then H.emit("tow: control retaken") end
     end)
@@ -46014,218 +45941,68 @@ end
 -- request; WaveShield V4 filters that RPC (sv_filterRequestControl=4), so the
 -- write never replicated. The accepted ownership path on this build is the
 -- seat itself (see OWNERSHIP above) - the same capacity handoff Disable P1,
--- Explode, Launch and every other vehicle row run: the standard Kick sequence
+-- Explode, Delete and every other vehicle row run: the standard Kick sequence
 -- takes the driver seat (an empty car seats straight away, an occupied car
 -- runs the passenger step and the local driver delete), the client becomes
 -- the vehicle's simulation owner, and every door write that follows is real
 -- vehicle state.
 --
--- What the option does while Freecam is live:
---   * the vehicle under the crosshair is anchored: the lock is written while
---     the seat still owns the entity, the body leaves on the SAME frame
---     (ownership survives the return, like every other vehicle row); a car
---     this client already owns (local spawn or sticky grant) is locked with
---     no seat window at all;
---   * one write locks every door for players (eCarLock 2), pushes the lock to
---     all players and slams any open door shut: the synced value is one
---     stable lock, not a flap and not a cadence;
---   * a stable lock is never rewritten; only a lock-status drop past the
---     retry window re-acquires the car through a fresh seat window, and a
---     failed handoff answers "Carjack failed" and backs off for the failure
---     cooldown;
---   * the operator's own baseline car is never targeted, and the crosshair
---     has to sit on a vehicle (strict aim, no closest-car fallback).
--- Leaving the option, the freecam, or aiming at another car releases the
--- anchor; the lock state stays on the car, which is the "perma" in the row.
+-- Same one-shot mechanic as Explode Vehicle and Delete Vehicle: one click on
+-- the row locks the car under the crosshair. A car this client already owns
+-- (local spawn or sticky grant) is locked on the click frame; any other car
+-- takes H.beginDance, the lock is written while the seat still owns the
+-- entity, the body leaves on the SAME frame (ownership survives the return)
+-- and the lock state persists on the car. No armed mode, no per-tick scan,
+-- no anchor to maintain: the lock stays on the car by itself, and a second
+-- click locks the next aimed car the same way.
 local VEH_LOCK_STATUS = 2
-local VEH_LOCK_DWELL_MS = 150
-local VEH_LOCK_FAIL_MS = 1500
-local VEH_LOCK_RETRY_MS = 2500
 
--- Vehicle state read: lock status plus every door angle (0..7: the four
--- cabin doors, hood, trunk and the two trailer slots on builds that answer
--- them). A car is "locked and closed" only when the status is eCarLock 2 and
--- no door is ajar; that pair is what the anchor and the maintain pass check
--- before writing anything.
-H.vehLockState = function(veh)
-    local state = { exists = false, status = 0, doorsOpen = false }
-    if type(veh) ~= "number" or veh == 0 or not DoesEntityExist(veh) then
-        return state
-    end
-    state.exists = true
-    local okStatus, status = pcall(GetVehicleDoorLockStatus, veh)
-    if okStatus and type(status) == "number" then state.status = status end
-    if type(GetVehicleDoorAngleRatio) == "function" then
-        for door = 0, 7 do
-            local okDoor, angle = pcall(GetVehicleDoorAngleRatio, veh, door)
-            if okDoor and type(angle) == "number" and angle > 0.01 then
-                state.doorsOpen = true
-                break
-            end
-        end
-    end
-    return state
-end
-
--- One write, shaped by the car's own state: the lock status is only written
--- when it is not already eCarLock 2 (a stable lock never flaps), the
--- all-players push is re-asserted (no getter exists for it), and only doors
--- that are actually ajar are slammed. Returns the state read back after the
--- writes so the caller can prove the car ended locked and closed.
 H.applyVehicleLock = function(veh)
-    local before = H.vehLockState(veh)
-    if before.exists and before.status ~= VEH_LOCK_STATUS then
-        pcall(SetVehicleDoorsLocked, veh, VEH_LOCK_STATUS)
-    end
+    pcall(SetVehicleDoorsLocked, veh, VEH_LOCK_STATUS)
     pcall(SetVehicleDoorsLockedForAllPlayers, veh, true)
-    if before.doorsOpen then
-        for door = 0, 7 do
-            local okDoor, angle = pcall(GetVehicleDoorAngleRatio, veh, door)
-            if okDoor and type(angle) == "number" and angle > 0.01 then
-                pcall(SetVehicleDoorShut, veh, door, true)
-            end
-        end
-    end
-    return H.vehLockState(veh)
-end
-
-H.releaseVehicleLock = function()
-    local veh = FA.vehLockVeh
-    FA.vehLockVeh = 0
-    FA.vehLockHover = 0
-    FA.vehLockHoverAt = 0
-    FA.vehLockAt = 0
-    if veh ~= 0 and FA.seatVeh == veh then
-        pcall(H.endDance)
-    end
+    pcall(SetVehicleDoorsShut, veh, true)
 end
 
 H.anchorVehicleLock = function(veh)
-    if FA.vehLockBusy then return end
+    if FA.vehLockBusy then
+        H.toast("Busy")
+        return
+    end
     FA.vehLockBusy = true
     local started = H.job(function(gen)
         local okJob, err = pcall(function()
-            if not H.alive(gen) or not FA.vehLock then return end
-            if not DoesEntityExist(veh) then return end
+            if not H.alive(gen) or not DoesEntityExist(veh) then return end
             if FA.seatVeh ~= 0 and FA.seatVeh ~= veh then return end
-            -- Read the car's own state before touching it: a car that is
-            -- already locked (eCarLock 2) with every door shut is adopted as
-            -- the anchor with no seat window and no second write. Re-entering
-            -- a locked car to "lock it again" is what reopened the second car
-            -- when the operator swept from one car to the next.
-            local before = H.vehLockState(veh)
-            if before.status == VEH_LOCK_STATUS and not before.doorsOpen then
-                FA.vehLockVeh = veh
-                FA.vehLockAt = O.now()
-                H.toast("Vehicle Locked")
-                return
-            end
             local seatHeld = false
             if not H.hasControl(veh) then
-                -- Same capacity handoff as Disable P1 and every other vehicle
-                -- row: the standard Kick sequence takes the driver seat (a
-                -- pilot is ejected, an empty car seats straight away). The
-                -- lock has no passenger-seat variant of its own.
+                -- Same capacity handoff as Explode, Delete and Disable P1:
+                -- the standard Kick sequence takes the driver seat (a pilot
+                -- is ejected, an empty car seats straight away).
                 local seated, why = H.beginDance(veh, gen)
                 if not seated then
-                    FA.vehLockFailVeh = veh
-                    FA.vehLockFailAt = O.now() + VEH_LOCK_FAIL_MS
                     if H.alive(gen) then
                         if why == "busy" then H.toast("Busy")
                         else H.toast("Carjack failed") end
                     end
                     return
                 end
-                if not H.alive(gen) or not FA.vehLock or not DoesEntityExist(veh) then
-                    if FA.seatVeh == veh then pcall(H.endDance) end
+                seatHeld = true
+                if not H.alive(gen) or not DoesEntityExist(veh) then
+                    if FA.seatVeh == veh then H.endDance() end
                     return
                 end
-                seatHeld = true
             end
             -- The seat is the permission. Write while it still owns the
             -- entity, leave on the SAME frame - the ownership survives the
-            -- return, like Disable P1 and Tow's follow - and let the state
-            -- persist.
+            -- return, like Disable P1, Explode and Delete.
             H.applyVehicleLock(veh)
             if seatHeld then H.endDance() end
-            -- Settle pass: the body return can let the engine reopen a door
-            -- the seat entry touched. Read the state back and repair once
-            -- while the ownership is still held, so the anchor never leaves
-            -- the car open behind the toast.
-            local after = H.vehLockState(veh)
-            if after.exists and (after.status ~= VEH_LOCK_STATUS or after.doorsOpen) then
-                H.applyVehicleLock(veh)
-            end
-            FA.vehLockVeh = veh
-            FA.vehLockAt = O.now()
             H.toast("Vehicle Locked")
         end)
         FA.vehLockBusy = false
         if not okJob then H.emit("vehicle lock: %s", tostring(err)) end
     end)
     if not started then FA.vehLockBusy = false end
-end
-
-H.maintainVehicleLock = function(now)
-    if not FA.vehLock then
-        if FA.vehLockVeh ~= 0 then pcall(H.releaseVehicleLock) end
-        return
-    end
-    if not FA.active or FA.pending then return end
-    -- A seated action owns the body; the lock never queues a second seat, and
-    -- a handoff still waiting for its grant counts as seated.
-    if FA.seatVeh ~= 0 or FA.dance ~= nil then return end
-    if FA.actionsDisabled then return end
-    if not FA.aimHit then
-        FA.vehLockHover = 0
-        FA.vehLockHoverAt = 0
-        return
-    end
-    -- Strict aim: the crosshair's own hit entity must be a vehicle. The old
-    -- closest-car-around-the-aim-point pass anchored anything parked near
-    -- where the camera looked (road, wall, pedestrian) and read as the mode
-    -- firing everywhere. No vehicle under the crosshair, no candidate.
-    local candidate = 0
-    local ent = FA.aimEntity
-    if type(ent) == "number" and ent ~= 0 and DoesEntityExist(ent) then
-        local okType, kind = pcall(GetEntityType, ent)
-        if okType and kind == 2 then candidate = ent end
-    end
-    if candidate == 0 then
-        FA.vehLockHover = 0
-        FA.vehLockHoverAt = 0
-        return
-    end
-    local baseline = FA.bodyVeh
-    if baseline ~= 0 and candidate == baseline then return end
-    if FA.vehLockFailVeh == candidate and now < FA.vehLockFailAt then return end
-    -- Already anchored: the car's own state decides. Locked (eCarLock 2) with
-    -- every door shut is stable and never rewritten. A status drop or a door
-    -- the engine reopened, past the retry window, is repaired on the spot
-    -- when the client still owns the car (no second seat window, no door
-    -- disturbance); a car without control falls through to the anchor, which
-    -- re-takes the ownership through the Kick handoff.
-    if candidate == FA.vehLockVeh then
-        local state = H.vehLockState(candidate)
-        if not state.exists then return end
-        if state.status == VEH_LOCK_STATUS and not state.doorsOpen then return end
-        if now - (FA.vehLockAt or 0) < VEH_LOCK_RETRY_MS then return end
-        if H.hasControl(candidate) then
-            H.applyVehicleLock(candidate)
-            local after = H.vehLockState(candidate)
-            if after.status == VEH_LOCK_STATUS and not after.doorsOpen then
-                FA.vehLockAt = now
-                return
-            end
-        end
-    end
-    if FA.vehLockHover ~= candidate then
-        FA.vehLockHover = candidate
-        FA.vehLockHoverAt = now
-        return
-    end
-    if now - FA.vehLockHoverAt < VEH_LOCK_DWELL_MS then return end
-    H.anchorVehicleLock(candidate)
 end
 
 H.teleportBody = function()
@@ -46837,38 +46614,20 @@ D.run.delete_veh = function()
     H.deleteVehicle(veh)
 end
 
--- Grab Vehicle: the click links the car under the reticle. While a link is
--- live, a click that lands on the linked car NEVER releases it - the car
--- hovers ~6 m in front of the camera and the operator's next click often
--- lands on it - it looks through it for the car behind
--- (H.pickVehicleBehind) and moves the link to that one; a click on another
--- car moves the link the same way. Release is deliberate: Grab Vehicle
--- clicked with no vehicle under the reticle.
+-- Grab Vehicle: one click links the car under the crosshair - same picker
+-- and same handoff as Delete Vehicle and Explode Vehicle (H.requireVehicle,
+-- owned fast path or H.beginDance, link set while the seat owns, body back
+-- on the same frame). A click while a link is live or a handoff is in flight
+-- releases/cancels it: the click is the whole switch, no aim needed for it.
 D.run.tow = function()
-    local veh = H.pickVehicle()
     if FA.tow ~= 0 or FA.towReq ~= 0 then
-        if veh == 0 or not DoesEntityExist(veh) then
-            local linked = FA.tow ~= 0
-            H.clearTow()
-            H.toast(linked and "Tow released" or "Tow cancelled")
-            return
-        end
-        local current = (FA.tow ~= 0) and FA.tow or FA.towReq
-        if FA.tow == 0 and veh == current then return end
-        if veh == current then
-            local behind = H.pickVehicleBehind(veh)
-            if behind ~= 0 and behind ~= current and DoesEntityExist(behind) then
-                H.startTow(behind)
-            end
-            return
-        end
-        H.startTow(veh)
+        local linked = FA.tow ~= 0
+        H.clearTow()
+        H.toast(linked and "Tow released" or "Tow cancelled")
         return
     end
-    if veh == 0 or not DoesEntityExist(veh) then
-        H.toast("Aim at a vehicle")
-        return
-    end
+    local veh = H.requireVehicle()
+    if not veh then return end
     H.startTow(veh)
 end
 
@@ -46887,28 +46646,16 @@ D.run.shoot_vehicles = function()
     H.shootExistingVehicle(veh)
 end
 
--- Vehicle Lock: armed, the reticle one-shots each aimed car through the same
--- brief seat ownership window as Disable P1 and every other vehicle row
--- (standard Kick sequence, driver seat, no seat when the car is already
--- owned; a pilot is ejected). The action toggles the mode; disarming always
--- works, arming requires the crosshair to actually sit on a vehicle (the
--- same strict resolution the other vehicle-targeted rows use) - the mode can
--- no longer be switched on while looking at the road. The lock state stays
--- on cars already written when it is disarmed.
+-- Vehicle Lock: one click locks the car under the crosshair - same one-shot
+-- mechanic as Explode Vehicle and Delete Vehicle: H.requireVehicle resolves
+-- the aimed car, H.anchorVehicleLock writes the lock through the seat
+-- ownership (owned fast path or the standard Kick handoff) and returns the
+-- body on the same frame. No armed mode: the lock stays on the car and the
+-- next click locks the next aimed car.
 D.run.vehicle_lock = function()
-    if FA.getVehicleLock() then
-        FA.setVehicleLock(false)
-        H.toast("Vehicle Lock Off")
-        return
-    end
-    H.refreshAimSync()
-    local veh = H.pickVehicle()
-    if not veh or veh == 0 then
-        H.toast("Aim at a vehicle")
-        return
-    end
-    FA.setVehicleLock(true)
-    H.toast("Vehicle Lock On")
+    local veh = H.requireVehicle()
+    if not veh then return end
+    H.anchorVehicleLock(veh)
 end
 
 D.run.heli_rain = function()
@@ -47063,13 +46810,7 @@ FA.arm = function()
     FA.dance = nil
     FA.holdSuppressUntil = 0
     FA.recallAt = 0
-    FA.vehLockVeh = 0
-    FA.vehLockHover = 0
-    FA.vehLockHoverAt = 0
     FA.vehLockBusy = false
-    FA.vehLockAt = 0
-    FA.vehLockFailVeh = 0
-    FA.vehLockFailAt = 0
     FA.tow = 0
     FA.svb, FA.bb, FA.bwb, FA.vab, FA.hjb, FA.hlb, FA.lB = false, false, false, false, false, false, false
     FA.lT = (FA.lT or 0) + 1
@@ -47150,9 +46891,6 @@ FA.stop = function(reason)
     pc(FA.lC)
     FA.lC, FA.lB, FA.lP = nil, false, 0
     pc(H.oc)
-    -- The seat anchor belongs to the lock: return the body to its baseline
-    -- before the rest of the teardown, then forget the transients below.
-    pcall(H.releaseVehicleLock)
     -- Teardown must always reach the state reset below: one native that throws
     -- (a ped or vehicle deleted mid-action, a resource restarting) would
     -- otherwise leave FA.active set and the toggle dead until a reload.
@@ -47193,16 +46931,7 @@ FA.stop = function(reason)
     FA.dance = nil
     FA.holdSuppressUntil = 0
     FA.recallAt = 0
-    -- The arming action belongs to the session: a stop disarms the mode, and
-    -- the locks already written stay on the cars (the perma).
-    FA.vehLock = false
-    FA.vehLockVeh = 0
-    FA.vehLockHover = 0
-    FA.vehLockHoverAt = 0
     FA.vehLockBusy = false
-    FA.vehLockAt = 0
-    FA.vehLockFailVeh = 0
-    FA.vehLockFailAt = 0
 
     H.setIntent(false)
 
@@ -47257,29 +46986,6 @@ H.syncSliderRow = function(name, value)
     end
 end
 
--- The toggle twin of the slider mirror: Vehicle Lock lives on both freecam
--- surfaces, and the off-key path (F6/X, Exit Freecam) writes the state once.
-H.syncToggleRow = function(name, value)
-    if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then return end
-    for i = 1, #Menu.Categories do
-        local category = Menu.Categories[i]
-        if type(category) == "table" and type(category.tabs) == "table" then
-            for j = 1, #category.tabs do
-                local tab = category.tabs[j]
-                if type(tab) == "table" and type(tab.items) == "table" then
-                    for k = 1, #tab.items do
-                        local item = tab.items[k]
-                        if type(item) == "table" and item.name == name
-                            and item.type == "toggle" then
-                            item.value = value == true
-                        end
-                    end
-                end
-            end
-        end
-    end
-end
-
 FA.setSpeed = function(value)
     if type(value) ~= "number" then return FA.speed end
     FA.speed = math.max(C.SPEED_MIN, math.min(C.SPEED_MAX, value))
@@ -47300,22 +47006,6 @@ end
 
 FA.getRange = function()
     return FA.range
-end
-
--- Vehicle Lock: arm/disarm the lock mode. Disarming clears the anchor; the
--- lock state already written stays on the car by design.
-FA.setVehicleLock = function(value)
-    if type(value) ~= "boolean" then return FA.vehLock == true end
-    if value ~= FA.vehLock then
-        FA.vehLock = value
-        if not value then pcall(H.releaseVehicleLock) end
-    end
-    H.syncToggleRow("Vehicle Lock", FA.vehLock)
-    return FA.vehLock
-end
-
-FA.getVehicleLock = function()
-    return FA.vehLock == true
 end
 
 FA.setFov = function(value)
@@ -47728,8 +47418,6 @@ H.tick = function(now, dt)
     H.uo(now)
 
     H.focus(now)
-
-    H.maintainVehicleLock(now)
 
     if now >= FA.nextListen then
         FA.nextListen = now + O.jitter(C.LISTEN_MS, 0.2)
@@ -68947,7 +68635,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-20-r232"
+local MENU_REV = "2026-12-20-r233"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
