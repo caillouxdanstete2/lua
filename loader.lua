@@ -19712,7 +19712,10 @@ end
 
 -- The burst: the old stack shape, one networked blast per step. Runs on its
 -- own thread, silent on the menu row on success; a zero-blast run reports the
--- reason once unless the caller passed { silent = true }.
+-- reason once unless the caller passed { silent = true }. A named caller may
+-- pass { blasts = n } to size its own burst (the Limbar Player single toss) and
+-- { onDone = fn } to receive (sent, failure) when the thread finishes; the
+-- callback is contained by pcall and fires whether or not the row speaks.
 function Menu.NetworkLaunchPed(ped, opts)
     if not LAUNCH.exists(ped) then return false, "Target invalid" end
     local me = PlayerPedId()
@@ -19720,10 +19723,15 @@ function Menu.NetworkLaunchPed(ped, opts)
     if Menu.LaunchBusy then return false, "Launch busy" end
 
     local blasts = math.max(1, tonumber(Menu.LaunchBlasts) or 14)
+    if type(opts) == "table" and tonumber(opts.blasts) then
+        blasts = math.max(1, math.floor(tonumber(opts.blasts)))
+    end
     local gap = math.max(0, tonumber(Menu.LaunchGapMs) or 25)
     local depth = tonumber(Menu.LaunchBlastDepthZ) or 0.5
     local settle = tonumber(Menu.LaunchPlaceSettleMs) or 400
     local silent = type(opts) == "table" and opts.silent == true
+    local onDone = type(opts) == "table" and type(opts.onDone) == "function"
+        and opts.onDone or nil
 
     Menu.LaunchBusy = true
     local okThread = LAUNCH.spawn(function()
@@ -19751,6 +19759,7 @@ function Menu.NetworkLaunchPed(ped, opts)
             print(("[Launch] %s"):format(tostring(err)))
             failure = "Internal error"
         end
+        if onDone then pcall(onDone, sent, failure) end
         if sent == 0 and not silent and type(Menu.VgdNotify) == "function" then
             pcall(Menu.VgdNotify, "Launch failed: " .. tostring(failure))
         end
@@ -42118,9 +42127,12 @@ local FA = (function(O,S,B)
 --   Shoot Boat, Shoot Tank), then world rows (Spawn Objects, Black Hole,
 --   Destroy Map, Fight Party last). Shoot, Shoot Vehicle and Heli Attacker
 --   carry one cycled inline option (weapon, speed ladder, airframe) stepped
---   by Right/RMB; Rocket is the Manual/Automatic row. Damage actions use
---   Susano.SendNetworkDamage or
---   RequestRagdoll first, so no projectile and no entity are created. Rocket
+--   by Right/RMB; Rocket is the Manual/Automatic row. Punch Player uses
+--   Susano.SendNetworkDamage first, so no projectile is created; Limbar
+--   Player runs one networked chassis blast through the shared launch engine
+--   (CreateVehicle isNetwork -> EnsureNetworked -> settle -> snap ->
+--   NetworkExplodeVehicle), so the victim's own client applies the ragdoll
+--   and the toss. Rocket
 --   and throw actions use the game's projectile path because the visible
 --   effect is the feature; the explosion rate limit on a commercial guard is
 --   a named residual. Spawn actions create local mission vehicles/props,
@@ -42194,6 +42206,13 @@ local FA = (function(O,S,B)
 --     blasts - the flags sent are audible and visible at native scale. A
 --     server that cancels type 7 routing costs the movement, never a ban. The
 --     blasts deal real damage now; the operator is not exempt.
+--   * Limbar Player sends the same single networked blast under the victim's
+--     live feet and stops there: it creates one networked chassis, deals real
+--     explosion damage (the old local 10 N shove was cosmetic) and toasts only
+--     the engine's real outcome. The blast flags are audible and visible at
+--     native scale; a server that cancels the routing costs the toss, not a
+--     ban. It never sends Susano.RequestRagdoll (cancelled and reported by
+--     WaveShield's AntiRagdollExploit) and never writes the ped locally.
 --   * An unmodelled camera reader on a guard absent from the corpus can still
 --     sample the native path.
 -- ============================================================================
@@ -42309,6 +42328,12 @@ C.CAR_SHADOW    = 0.85
 C.OUTLINE_RGB = { 255, 70, 70, 255 }
 C.OUTLINE_REFRESH_MS = 900
 C.OUTLINE_HOLD_MS = 600
+-- Limbar Player: one networked chassis blast under the victim's live feet via
+-- the shared launch engine. The completion wait is bounded well past the
+-- engine's worst-case model load (two 3 s deadlines) and settle window so a
+-- stalled engine thread can never hold the row's busy flag.
+C.TOSS_BLASTS     = 1
+C.TOSS_TIMEOUT_MS = 15000
 
 -- Wheel input is edge-gated, not timer-gated: one notch counts once and the
 -- next notch arms as soon as the axis falls back under the release edge, so
@@ -42519,6 +42544,7 @@ FA.vehLockFailAt = 0
 -- flags and the launch token that cancels a catapult whose freecam closed.
 FA.kr, FA.wp, FA.sp, FA.hi = false, 1, 2, 1
 FA.svb, FA.bb, FA.bwb, FA.vab, FA.hjb, FA.hlb, FA.lB = false, false, false, false, false, false, false
+FA.tsb = false
 FA.lT, FA.lC, FA.lP = 0, nil, 0
 FA.oE, FA.oA, FA.oH, FA.oU = 0, 0, 0, 0
 
@@ -45007,10 +45033,11 @@ H.sv=function(veh,gen)
     return true
 end
 
--- The network ragdoll request is the only synced lever this sandbox exposes on
--- another player's ped. No local fallback task is written: ClearPedTasks and
--- SetPedToRagdoll on a remote ped are local-only, revert on the next task
--- update, and are exactly the presentation the anti-pattern list rejects.
+-- Punch Player's fallback only: the network ragdoll request. No local fallback
+-- task is written: ClearPedTasks and SetPedToRagdoll on a remote ped are
+-- local-only and revert on the next task update. On a WaveShield server this
+-- request is cancelled and reported by AntiRagdollExploit, so the synced toss
+-- below never goes through it.
 H.ragdoll = function(target)
     if not target or target == 0 or not DoesEntityExist(target) then return false end
     local api = H.susano()
@@ -45021,10 +45048,54 @@ H.ragdoll = function(target)
     return pcall(api.RequestRagdoll, guid)
 end
 
+-- Limbar Player: one networked chassis blast under the target's live feet,
+-- through the shared launch engine (CreateVehicle isNetwork -> EnsureNetworked
+-- -> settle -> snap -> NETWORK_EXPLODE_VEHICLE). The victim's own client
+-- applies the impulse to its ped, so the ragdoll and the toss replicate. The
+-- previous path asked Susano.RequestRagdoll (cancelled and reported by
+-- WaveShield's AntiRagdollExploit) and nudged the remote ped with a local-only
+-- ApplyForceToEntity that reverted on the next task update. The job reports
+-- the engine's real outcome: "Player tossed" only after a blast went out, a
+-- zero-blast run names the engine's reason. The engine is owned by the base
+-- chunk and stays generic: no event, native or profile of any AC is touched.
 H.toss = function(target)
-    H.ragdoll(target)
-    pcall(ApplyForceToEntity, target, 4, 0.0, 0.0, 10.0,
-        0.0, 0.0, 0.0, 0, false, true, true, false, true)
+    local ped = target
+    if not ped or ped == 0 or not Ex(ped) then Ts("Toss unavailable") return end
+    if type(Menu) ~= "table" or type(Menu.NetworkLaunchPed) ~= "function" then
+        Ts("Toss unavailable")
+        return
+    end
+    H.bj("tsb", function(gen)
+        if not Al(gen) then return end
+        local done, sent, why = false, 0, nil
+        local ok, started, reason = pc(Menu.NetworkLaunchPed, ped, {
+            blasts = C.TOSS_BLASTS,
+            silent = true,
+            onDone = function(count, failure)
+                sent = tonumber(count) or 0
+                why, done = failure, true
+            end,
+        })
+        if not ok then
+            H.emit("toss: %s", tostring(started))
+            started, reason = false, "Internal error"
+        end
+        if started == false then
+            if not Al(gen) then return end
+            if reason == "Launch busy" then Ts("Busy")
+            else Ts("Toss failed: " .. tostring(reason or "unavailable")) end
+            return
+        end
+        local deadline = Tm() + C.TOSS_TIMEOUT_MS
+        while not done and Tm() < deadline do
+            if not Al(gen) then return end
+            Wt(20)
+        end
+        if not Al(gen) then return end
+        if not done then Ts("Toss failed: Timeout")
+        elseif sent > 0 then Ts("Player tossed")
+        else Ts("Toss failed: " .. tostring(why or "unavailable")) end
+    end)
 end
 
 H.loadModel = function(hash, timeout, gen)
@@ -46321,11 +46392,12 @@ D.run.launch_player=function()
     H.lp(ped)
 end
 
+-- Limbar Player: aimed player (ray first, cone rescue), then the single-blast
+-- toss. H.toss speaks for the engine's real outcome; nothing is toasted here.
 D.run.limbar_player = function()
     local ped = H.requirePlayer()
     if not ped then return end
     H.toss(ped)
-    H.toast("Player tossed")
 end
 
 D.run.fight_party = function()
@@ -68875,7 +68947,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-20-r231"
+local MENU_REV = "2026-12-20-r232"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
