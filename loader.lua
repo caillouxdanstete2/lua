@@ -54614,6 +54614,15 @@ local function installBypassProfiles()
             -- Raven click cannot turn an armed layer off.
             V.setRaven(true)
         end },
+        { key = "reaper", label = "Reaper", apply = function()
+            -- Overlay nomme : injection VM ReaperV4 + ressource de securite
+            -- (hash convar) + caches InvokeCPlayer. Le tick vgdOverlays arme
+            -- sur Menu.BypassProfile == "reaper" et desarme au retour au
+            -- defaut ; aucun appel hors de cette branche.
+            if type(Menu.__vgdOverlayApply) == "function" then
+                Menu.__vgdOverlayApply("reaper")
+            end
+        end },
         { key = "cyberac", label = "CyberAC", apply = function()
             local ok, reason = S.cyberac.arm()
             if not ok then O.log("cyberac: %s", tostring(reason)) end
@@ -54714,6 +54723,7 @@ local function installBypassProfiles()
             V.setRaven(false)
             Menu.__vgdSetBypassProfile("auto")
         end },
+        profileAction("reaper"),
         profileAction("cyberac"),
         profileAction("xeroshield"),
     }
@@ -54765,6 +54775,89 @@ local AC_EVENT_GROUPS = {
     { name = "el_bwh", events = {
         { "el_bwh:ban", true },
         { "el_bwh:warn", true },
+    } },
+    { name = "Eagle AC", events = {
+        { "Eagle:ban", true },
+        { "Eagle:kick", true },
+        { "Eagle:detect", true },
+        { "Eagle:check", true },
+        { "Eagle:violation", true },
+        { "Eagle:log", true },
+        { "EC-AC:ban", true },
+        { "EC-AC:kick", true },
+        { "EC-AC:detect", true },
+        { "EC-AC:check", true },
+        { "EC-AC:violation", true },
+        { "EC_AC:ban", true },
+        { "EC_AC:kick", true },
+        { "EC_AC:detect", true },
+        { "EC_AC:check", true },
+        { "EC_AC:violation", true },
+        { "eagle:ban", true },
+        { "eagle:kick", true },
+        { "eagle:detect", true },
+        { "eagle:check", true },
+        { "eagle:violation", true },
+        { "ec-ac:ban", true },
+        { "ec-ac:kick", true },
+        { "ec-ac:detect", true },
+        { "ec-ac:check", true },
+        { "ec-ac:violation", true },
+        { "EC_AC:tunnel_req", true },
+        { "EC_AC:tunnel_res", true },
+        { "EC_AC:proxy", true },
+        { "EC-AC:tunnel_req", true },
+        { "EC-AC:tunnel_res", true },
+        { "EC-AC:proxy", true },
+        { "Eagle:tunnel_req", true },
+        { "Eagle:tunnel_res", true },
+        { "Eagle:proxy", true },
+        { "eas:render:client", true },
+        { "eas:render:server", true },
+        { "EC-PANEL:ban", true },
+        { "EC-PANEL:kick", true },
+        { "EC-PANEL:detect", true },
+        { "EC_PANEL:ban", true },
+        { "EC_PANEL:kick", true },
+    } },
+    { name = "Reaper", events = {
+        { "reaper:client:detected", true },
+        { "reaper:client:log", true },
+        { "reaper:client:notify", true },
+        { "reaper:client:sendReport", true },
+        { "reaper:client:validateCoords", true },
+        { "reaper:client:validateSpeed", true },
+        { "reaper:client:antiRagdollCheck", true },
+        { "reaper:client:weaponCheck", true },
+        { "reaper:client:resourceMonitor", true },
+        { "reaper:debug:print", true },
+        { "ReaperV4:client:detected", true },
+        { "reaper_antihack:client:log", true },
+        { "reaper_core:client:validate", true },
+        { "reaper_main:detect", true },
+        { "reaper:server:report", true },
+        { "Reaper:NewDetection", true },
+    } },
+    { name = "FiveGuard", events = {
+        { "FiveGuard:client:notify", true },
+        { "FiveGuard:client:detected", true },
+        { "FiveGuard:client:logAction", true },
+        { "FiveGuard:client:sendReport", true },
+        { "FiveGuard:client:requestValidation", true },
+        { "FiveGuard:client:pingCheck", true },
+        { "FiveGuard:antiragdoll:check", true },
+        { "FiveGuard:speed:check", true },
+        { "FiveGuard:coords:validate", true },
+        { "FiveGuard:weapon:validate", true },
+        { "FiveGuard:ammo:check", true },
+    } },
+    { name = "Electron AC", events = {
+        { "ElectronAC:client:detected", true },
+        { "ElectronAC:client:log", true },
+        { "ElectronAC:client:sendReport", true },
+        { "ElectronAC:client:validateCoords", true },
+        { "ElectronAC:antiragdoll:check", true },
+        { "ElectronAC.verify", true },
     } },
 }
 
@@ -58091,6 +58184,19 @@ end
 --     supprimé à la fermeture (l.349-350). Le vacuum ouvre chaque drop connu
 --     à moins de 9 m (marge sous les 10 m serveur) et le draine, y compris
 --     les death drops (CreateDropFromPlayer l.1597-1618).
+--   * craftItem (srv_crafting.lua:100-273) : le plan tbl (slot -> count)
+--     est calcule avant l'await 'ox_inventory:startCrafting' et les locks
+--     sont formes avec la cle de tbl, normalisee en entier par Lua
+--     (tbl[2.0] == tbl[2]) -> "inventory-<id>:slot-<n>" ; swapItems
+--     formate ses locks avec ses arguments bruts, donc des slots
+--     flottants (n + 0.0) donnent "slot-<n>.0" et ne collisionnent
+--     pas. Pendant l'await, chaque pile d'ingredient est echangee avec
+--     une pile de junk (count >= needs) : le serveur re-verifie les
+--     totaux par nom (GetItemCount), retire le junk present au slot
+--     planifie et credite le produit ; l'ingredient reste dans
+--     l'inventaire. Les outils (0 < needs < 1) subissent seulement
+--     leur degradation normale. Un swap refuse repond false (aucune
+--     consommation).
 --
 -- Profil : défaut/général pur, Lua seul, aucune lecture ni nom d'AC.
 -- Risque résiduel : la ressource loggue ses swapSlots (loglevel) et déclenche
@@ -58147,6 +58253,30 @@ local function installOxInventoryExploits()
             moved = 0,
             fails = 0,
             nextAt = 0,
+        },
+        craft = {
+            active = false,
+            run = 0,
+            busy = false,
+            nextAt = 0,
+            state = "idle",
+            cycles = 0,
+            target = 1,
+            stop = false,
+            attempt = 0,
+            opened = false,
+            handled = false,
+            expired = false,
+            swapFail = false,
+            swapLeft = 0,
+            startKey = nil,
+            failReason = nil,
+            serverId = nil,
+            recipe = nil,
+            plan = nil,
+            base = nil,
+            junkUsed = {},
+            eventBound = false,
         },
     }
 
@@ -58682,6 +58812,1154 @@ local function installOxInventoryExploits()
         end)
     end
 
+    -- -----------------------------------------------------------------------
+    -- Free craft (ox_inventory:craftItem) — TOCTOU sur les slots verrouilles.
+    --
+    -- Source serveur (srv_crafting.lua:100-273) : le plan `tbl` (slot -> count)
+    -- est calcule avant lib.callback.await('ox_inventory:startCrafting') ; les
+    -- locks sont poses sur ('inventory-%s:slot-%s'):format(left.id, slot) ou
+    -- `slot` est la cle de tbl. En Lua 5.3/5.4, tbl[2.0] et tbl[2] designent
+    -- la meme entree : la cle est normalisee en entier, donc le lock est
+    -- toujours "inventory-<id>:slot-<n>" (jamais "slot-<n>.0"). Apres l'await,
+    -- le serveur re-verifie seulement Inventory.GetItemCount par nom, puis
+    -- retire `count` de l'item present dans left.items[slot] (l'item qui s'y
+    -- trouve a cet instant) ; aucun controle de poids n'est refait.
+    -- swapItems formate ses locks avec les arguments bruts (%s) : des slots
+    -- flottants (n + 0.0) produisent "slot-<n>.0" et ne collisionnent pas avec
+    -- les locks entiers du craft. On echange donc chaque pile d'ingredient
+    -- (slot verrouille) avec une pile de junk (count >= needs) pendant
+    -- l'await, puis on repond true : le serveur consomme le junk a la place de
+    -- l'ingredient, garde l'ingredient dans l'inventaire (compte par nom) et
+    -- credite le produit. Les outils (0 < needs < 1) ne sont pas echanges :
+    -- leur durabilite est degradee normalement par le serveur.
+    -- -----------------------------------------------------------------------
+    local OX_CRAFT_TIMES_MAX = 99
+    local OX_CRAFT_BENCH_RANGE = 9.0
+    local OX_CRAFT_GAP = 150
+    local OX_CRAFT_JUNK_EXCLUDE = {
+        money = true, black_money = true, bank = true, crypto = true,
+        coins = true, coin = true,
+    }
+
+    local function oxNum(value)
+        if type(value) ~= "number" then return tostring(value) end
+        if value == math.floor(value) and math.abs(value) < 1e15 then
+            return tostring(math.floor(value))
+        end
+        return tostring(value)
+    end
+
+    local function oxSlotFloat(slot)
+        return tonumber(slot) + 0.0
+    end
+
+    local function oxCanonName(name)
+        if type(name) ~= "string" then return nil end
+        local n = name:lower()
+        if n:sub(1, 7) == "weapon_" then n = n:upper() end
+        return n
+    end
+
+    local function oxSelfServerId()
+        if type(GetPlayerServerId) ~= "function" or type(PlayerId) ~= "function" then
+            return nil
+        end
+        local okp, pid = pcall(PlayerId)
+        if not okp or pid == nil then return nil end
+        local oks, sid = pcall(GetPlayerServerId, pid)
+        local id = oks and tonumber(sid) or nil
+        if id and id > 0 then return math.floor(id) end
+        return nil
+    end
+
+    -- Parseur Lua-literal minimal (sans evaluer de code) pour data/crafting.lua :
+    -- tables, chaines, nombres, booleens, nil, operateurs arithmetiques simples,
+    -- et vec3(...)/vector3(...) resolus en {x, y, z} sans appeler de global.
+    local function oxCraftParser(src)
+        local pos, len = 1, #src
+        local function fail(message)
+            error({ craftParse = true, msg = message, at = pos }, 0)
+        end
+        local function skip()
+            while pos <= len do
+                local b = src:byte(pos)
+                if b == 32 or b == 9 or b == 10 or b == 13 then
+                    pos = pos + 1
+                elseif b == 45 and src:byte(pos + 1) == 45 then
+                    pos = pos + 2
+                    local eq = src:match("^%[(=*)%[", pos)
+                    if eq then
+                        local close = "]" .. eq .. "]"
+                        local s, e = src:find(close, pos, true)
+                        if not s then fail("commentaire non ferme") end
+                        pos = e + 1
+                    else
+                        local nl = src:find("[\r\n]", pos)
+                        if nl then pos = nl else pos = len + 1 end
+                    end
+                else
+                    break
+                end
+            end
+        end
+        local function peek()
+            return src:sub(pos, pos)
+        end
+        local function expect(ch)
+            skip()
+            if src:sub(pos, pos) ~= ch then fail(("caractere '%s' attendu"):format(ch)) end
+            pos = pos + 1
+        end
+        local readValue, parseTable
+
+        local function readLongString()
+            local eq = src:match("^%[(=*)%[", pos)
+            if not eq then fail("chaine longue invalide") end
+            local open = "[" .. eq .. "["
+            local close = "]" .. eq .. "]"
+            local s = pos + #open
+            local a, b = src:find(close, s, true)
+            if not a then fail("chaine longue non fermee") end
+            local body = src:sub(s, a - 1)
+            if body:sub(1, 1) == "\r" then
+                body = body:sub(2)
+                if body:sub(1, 1) == "\n" then body = body:sub(2) end
+            elseif body:sub(1, 1) == "\n" then
+                body = body:sub(2)
+            end
+            pos = b + 1
+            return body
+        end
+
+        local function readQuoted()
+            local q = peek()
+            pos = pos + 1
+            local out = {}
+            while pos <= len do
+                local c = src:sub(pos, pos)
+                if c == q then
+                    pos = pos + 1
+                    return table.concat(out)
+                elseif c == "\\" then
+                    local e = src:sub(pos + 1, pos + 1)
+                    if e == "n" then out[#out + 1] = "\n" pos = pos + 2
+                    elseif e == "t" then out[#out + 1] = "\t" pos = pos + 2
+                    elseif e == "r" then out[#out + 1] = "\r" pos = pos + 2
+                    elseif e == "a" then out[#out + 1] = "\a" pos = pos + 2
+                    elseif e == "b" then out[#out + 1] = "\b" pos = pos + 2
+                    elseif e == "f" then out[#out + 1] = "\f" pos = pos + 2
+                    elseif e == "v" then out[#out + 1] = "\v" pos = pos + 2
+                    elseif e == "\\" or e == '"' or e == "'" then out[#out + 1] = e pos = pos + 2
+                    elseif e == "\n" then out[#out + 1] = "\n" pos = pos + 2
+                    elseif e == "\r" then
+                        out[#out + 1] = "\n"
+                        pos = pos + 2
+                        if src:sub(pos, pos) == "\n" then pos = pos + 1 end
+                    elseif e:match("%d") then
+                        local digits = src:match("^%d%d?%d?", pos + 1)
+                        local code = tonumber(digits)
+                        if not code or code > 255 then fail("echappement decimal invalide") end
+                        out[#out + 1] = string.char(code)
+                        pos = pos + 1 + #digits
+                    elseif e == "x" then
+                        local hex = src:match("^%x%x", pos + 2)
+                        if not hex then fail("echappement hexa invalide") end
+                        out[#out + 1] = string.char(tonumber(hex, 16))
+                        pos = pos + 4
+                    else
+                        fail("echappement non supporte")
+                    end
+                elseif c == "\n" or c == "\r" then
+                    fail("chaine non fermee")
+                else
+                    out[#out + 1] = c
+                    pos = pos + 1
+                end
+            end
+            fail("chaine non fermee")
+        end
+
+        local function readNumberToken()
+            local rest = src:sub(pos)
+            local tok = rest:match("^0[xX]%x+")
+                or rest:match("^%d+%.?%d*[eE][%+%-]?%d+")
+                or rest:match("^%.%d+[eE][%+%-]?%d+")
+                or rest:match("^%d+%.?%d*")
+                or rest:match("^%.%d+")
+            if not tok then fail("nombre attendu") end
+            local value = tonumber(tok)
+            if not value then fail("nombre invalide") end
+            pos = pos + #tok
+            return value
+        end
+
+        local function readIdent()
+            local name = src:match("^[A-Za-z_][A-Za-z0-9_]*", pos)
+            if name then pos = pos + #name end
+            return name
+        end
+
+        local function parsePrimary(depth)
+            skip()
+            local c = peek()
+            if c == "" then fail("valeur attendue") end
+            if c == '"' or c == "'" then return readQuoted() end
+            if c == "[" and src:match("^%[=*%[", pos) then return readLongString() end
+            if c == "{" then return parseTable(depth + 1) end
+            if c == "(" then
+                pos = pos + 1
+                local v = readValue(depth + 1)
+                expect(")")
+                return v
+            end
+            if c:match("%d") or (c == "." and src:sub(pos + 1, pos + 1):match("%d")) then
+                return readNumberToken()
+            end
+            local name = readIdent()
+            if not name then fail(("caractere inattendu '%s'"):format(c)) end
+            if name == "true" then return true end
+            if name == "false" then return false end
+            if name == "nil" then return nil end
+            if name == "vec3" or name == "vector3" or name == "vec" then
+                expect("(")
+                local x = readValue(depth + 1)
+                expect(",")
+                local y = readValue(depth + 1)
+                expect(",")
+                local z = readValue(depth + 1)
+                expect(")")
+                if type(x) ~= "number" or type(y) ~= "number" or type(z) ~= "number" then
+                    fail("vec3 attend trois nombres")
+                end
+                return { x = x, y = y, z = z }
+            end
+            fail(("identifiant inattendu '%s'"):format(name))
+        end
+
+        local function parseUnary(depth)
+            skip()
+            if peek() == "-" then
+                pos = pos + 1
+                local v = parseUnary(depth)
+                if type(v) ~= "number" then fail("moins unaire sur non-nombre") end
+                return -v
+            end
+            return parsePrimary(depth)
+        end
+
+        local function parseTerm(depth)
+            local left = parseUnary(depth)
+            while true do
+                skip()
+                local op = peek()
+                if op == "*" or op == "/" or op == "%" then
+                    pos = pos + 1
+                    local right = parseUnary(depth)
+                    if type(left) ~= "number" or type(right) ~= "number" then
+                        fail("operande non numerique")
+                    end
+                    if op == "*" then left = left * right
+                    elseif op == "/" then left = left / right
+                    else left = left % right end
+                else
+                    break
+                end
+            end
+            return left
+        end
+
+        local function parseAdd(depth)
+            local left = parseTerm(depth)
+            while true do
+                skip()
+                local op = peek()
+                if op == "+" or op == "-" then
+                    pos = pos + 1
+                    local right = parseTerm(depth)
+                    if type(left) ~= "number" or type(right) ~= "number" then
+                        fail("operande non numerique")
+                    end
+                    if op == "+" then left = left + right else left = left - right end
+                elseif op == "." and src:sub(pos, pos + 1) == ".." then
+                    pos = pos + 2
+                    local right = parseTerm(depth)
+                    if (type(left) ~= "string" and type(left) ~= "number")
+                        or (type(right) ~= "string" and type(right) ~= "number") then
+                        fail("concatenation invalide")
+                    end
+                    left = tostring(left) .. tostring(right)
+                else
+                    break
+                end
+            end
+            return left
+        end
+
+        readValue = function(depth)
+            if depth > 32 then fail("imbrication trop profonde") end
+            return parseAdd(depth)
+        end
+
+        parseTable = function(depth)
+            if depth > 32 then fail("imbrication trop profonde") end
+            expect("{")
+            local t = {}
+            local n = 0
+            while true do
+                skip()
+                local c = peek()
+                if c == "" then fail("table non fermee") end
+                if c == "}" then
+                    pos = pos + 1
+                    return t
+                end
+                if c == "[" and not src:match("^%[=*%[", pos) then
+                    pos = pos + 1
+                    local key = readValue(depth + 1)
+                    expect("]")
+                    expect("=")
+                    local value = readValue(depth + 1)
+                    if key == nil then fail("cle nil") end
+                    t[key] = value
+                else
+                    local save = pos
+                    local named = nil
+                    if c:match("[A-Za-z_]") then
+                        local ident = readIdent()
+                        skip()
+                        if peek() == "=" and src:sub(pos, pos + 1) ~= "==" then
+                            pos = pos + 1
+                            named = ident
+                        end
+                    end
+                    if named then
+                        t[named] = readValue(depth + 1)
+                    else
+                        pos = save
+                        local value = readValue(depth + 1)
+                        n = n + 1
+                        t[n] = value
+                    end
+                end
+                skip()
+                local sep = peek()
+                if sep == "," or sep == ";" then
+                    pos = pos + 1
+                elseif sep == "}" then
+                    pos = pos + 1
+                    return t
+                else
+                    fail("separateur attendu")
+                end
+            end
+        end
+
+        skip()
+        local kw = readIdent()
+        if kw ~= "return" then fail("'return' attendu") end
+        local value = readValue(0)
+        skip()
+        if peek() == ";" then pos = pos + 1 skip() end
+        if pos <= len then fail("texte apres la table de retour") end
+        return value
+    end
+
+    local function oxCraftNormalize(raw)
+        if type(raw) ~= "table" then return nil, "table de benches attendue" end
+        local entries = {}
+        for k, v in pairs(raw) do
+            if type(v) == "table" then entries[#entries + 1] = { key = k, data = v } end
+        end
+        table.sort(entries, function(a, b)
+            local ta, tb = type(a.key), type(b.key)
+            if ta ~= tb then return ta == "number" end
+            if ta == "number" then return a.key < b.key end
+            return tostring(a.key) < tostring(b.key)
+        end)
+        local benches = {}
+        for _, entry in ipairs(entries) do
+            local data = entry.data
+            local key = data.name
+            if type(key) ~= "string" or key == "" then
+                key = entry.key
+            end
+            local bench = { key = key, label = tostring(key), points = {}, zones = {}, recipes = {} }
+            if type(data.points) == "table" then
+                for j = 1, #data.points do
+                    local p = data.points[j]
+                    if type(p) == "table" and tonumber(p.x) and tonumber(p.y) and tonumber(p.z) then
+                        bench.points[j] = { x = tonumber(p.x), y = tonumber(p.y), z = tonumber(p.z) }
+                    end
+                end
+            end
+            if type(data.zones) == "table" then
+                for j = 1, #data.zones do
+                    local zone = data.zones[j]
+                    local p = type(zone) == "table" and zone.coords or nil
+                    if type(p) == "table" and tonumber(p.x) and tonumber(p.y) and tonumber(p.z) then
+                        bench.zones[j] = { x = tonumber(p.x), y = tonumber(p.y), z = tonumber(p.z) }
+                    end
+                end
+            end
+            if type(data.items) == "table" then
+                local items = {}
+                for k, rec in pairs(data.items) do
+                    if type(rec) == "table" then items[#items + 1] = { key = k, rec = rec } end
+                end
+                table.sort(items, function(a, b)
+                    local ta, tb = type(a.key), type(b.key)
+                    if ta ~= tb then return ta == "number" end
+                    if ta == "number" then return a.key < b.key end
+                    return tostring(a.key) < tostring(b.key)
+                end)
+                for _, it in ipairs(items) do
+                    local rec = it.rec
+                    local index = it.key
+                    if (type(index) == "number" or type(index) == "string")
+                        and type(rec.name) == "string" and rec.name ~= ""
+                        and type(rec.ingredients) == "table" then
+                        local recipe = {
+                            index = index,
+                            name = rec.name,
+                            canon = oxCanonName(rec.name),
+                            count = 1,
+                            ingredients = {},
+                        }
+                        local cnt = tonumber(rec.count)
+                        if cnt and cnt >= 1 then recipe.count = math.floor(cnt) end
+                        local keys = {}
+                        for rawName in pairs(rec.ingredients) do
+                            if type(rawName) == "string" then keys[#keys + 1] = rawName end
+                        end
+                        table.sort(keys)
+                        for _, rawName in ipairs(keys) do
+                            local need = tonumber(rec.ingredients[rawName])
+                            if need and need > 0 then
+                                recipe.ingredients[#recipe.ingredients + 1] = {
+                                    name = rawName,
+                                    canon = oxCanonName(rawName),
+                                    need = need,
+                                }
+                            end
+                        end
+                        if #recipe.ingredients > 0 then
+                            bench.recipes[#bench.recipes + 1] = recipe
+                        end
+                    end
+                end
+            end
+            benches[#benches + 1] = bench
+        end
+        if #benches == 0 then return nil, "aucun bench dans data/crafting.lua" end
+        return benches
+    end
+
+    local function oxCraftReadBenches()
+        if type(LoadResourceFile) ~= "function" then
+            return nil, "LoadResourceFile indisponible"
+        end
+        local ok, src = pcall(LoadResourceFile, "ox_inventory", "data/crafting.lua")
+        if not ok or type(src) ~= "string" or src == "" then
+            return nil, "data/crafting.lua illisible"
+        end
+        if src:sub(1, 3) == "\239\187\191" then src = src:sub(4) end
+        local parsed, raw = pcall(oxCraftParser, src)
+        if not parsed then
+            local why = type(raw) == "table" and raw.craftParse and raw.msg or tostring(raw)
+            return nil, ("parse data/crafting.lua: %s"):format(tostring(why))
+        end
+        return oxCraftNormalize(raw)
+    end
+
+    local function oxCraftDist(coords, p)
+        local dx, dy, dz = coords.x - p.x, coords.y - p.y, coords.z - p.z
+        return math.sqrt(dx * dx + dy * dy + dz * dz)
+    end
+
+    local function oxCraftBenchReach(bench, coords)
+        local count = math.max(#bench.points, #bench.zones)
+        if count == 0 then return 1, 0.0 end
+        local bestIdx, bestDist
+        for i = 1, count do
+            local p, z = bench.points[i], bench.zones[i]
+            local d1 = p and oxCraftDist(coords, p) or nil
+            local d2 = z and oxCraftDist(coords, z) or nil
+            local d
+            if d1 and d2 then
+                d = math.max(d1, d2)
+            else
+                d = d1 or d2
+            end
+            if d and (not bestDist or d < bestDist or (d == bestDist and i < bestIdx)) then
+                bestIdx, bestDist = i, d
+            end
+        end
+        return bestIdx, bestDist
+    end
+
+    local function oxCraftFind(spec, coords, benches)
+        local benchQuery, recipeQuery
+        local slash = spec:find("/", 1, true)
+        if slash then
+            benchQuery = spec:sub(1, slash - 1):match("^%s*(.-)%s*$")
+            recipeQuery = spec:sub(slash + 1):match("^%s*(.-)%s*$")
+            if benchQuery == "" then benchQuery = nil end
+        else
+            recipeQuery = spec:match("^%s*(.-)%s*$")
+        end
+        if not recipeQuery or recipeQuery == "" then return nil, "recette manquante" end
+        recipeQuery = recipeQuery:lower()
+        benchQuery = benchQuery and benchQuery:lower() or nil
+        local best, bestKind, bestDist, nearest
+        for _, bench in ipairs(benches) do
+            local label = tostring(bench.label or bench.key):lower()
+            local key = tostring(bench.key):lower()
+            local benchOk = (not benchQuery) or key == benchQuery or label == benchQuery
+                or key:find(benchQuery, 1, true) ~= nil or label:find(benchQuery, 1, true) ~= nil
+            if benchOk then
+                for _, rec in ipairs(bench.recipes) do
+                    local nm = rec.name:lower()
+                    local kind = (nm == recipeQuery) and 2 or (nm:find(recipeQuery, 1, true) and 1 or nil)
+                    if kind then
+                        local idx, dist = oxCraftBenchReach(bench, coords)
+                        if idx and dist < OX_CRAFT_BENCH_RANGE then
+                            if not best or kind > bestKind
+                                or (kind == bestKind and dist < bestDist) then
+                                best = { bench = bench, recipe = rec, benchIndex = idx, dist = dist }
+                                bestKind, bestDist = kind, dist
+                            end
+                        elseif dist and (not nearest or dist < nearest) then
+                            nearest = dist
+                        end
+                    end
+                end
+            end
+        end
+        if best then return best end
+        if nearest then
+            return nil, ("hors de portée (%.1f m, max %.1f m)"):format(nearest, OX_CRAFT_BENCH_RANGE)
+        end
+        return nil, ("recette introuvable: %s"):format(recipeQuery)
+    end
+
+    local function oxCraftParseInput(text)
+        if type(text) ~= "string" then return nil, "entrée vide" end
+        local body = text:match("^%s*(.-)%s*$")
+        if not body or body == "" then return nil, "entrée vide" end
+        local spec, times = body:match("^(.-)%s*,%s*(%d+)%s*$")
+        if spec then
+            spec = spec:match("^%s*(.-)%s*$")
+            if spec == "" then return nil, "format attendu recette[,fois]" end
+            local n = tonumber(times)
+            if not n or n < 1 then return nil, "nombre de fois invalide" end
+            if n > OX_CRAFT_TIMES_MAX then n = OX_CRAFT_TIMES_MAX end
+            return spec, math.floor(n)
+        end
+        if body:find(",", 1, true) then return nil, "format attendu recette[,fois]" end
+        return body, 1
+    end
+
+    local function oxCraftToolOk(durability, md, need)
+        if durability <= 100 then return durability >= need * 100 end
+        local degrade = tonumber(md.degrade)
+        if not degrade or degrade <= 0 or type(os) ~= "table" or type(os.time) ~= "function" then
+            return false
+        end
+        local ok, nowSec = pcall(os.time)
+        if not ok or type(nowSec) ~= "number" then return false end
+        return ((durability - nowSec) * 100) / (degrade * 60) >= need * 100
+    end
+
+    local oxCraftOpen, oxCraftRead, oxCraftPrepare, oxCraftMerge, oxCraftLaunch
+    local oxCraftCrafted, oxCraftOnStart, oxCraftAnswer, oxCraftFinish, oxCraftVerify
+
+    local function oxCraftCurrent(run)
+        local craft = OX.craft
+        return craft.active and craft.run == run
+    end
+
+    oxCraftVerify = function(base, cycles, serverId)
+        local sent = oxCall("ox_inventory:getInventory", function(inv)
+            if type(inv) ~= "table" or type(inv.items) ~= "table" then
+                oxSay("OX craft vérif: inventaire illisible")
+                return
+            end
+            local counts = {}
+            for _, it in pairs(inv.items) do
+                if type(it) == "table" and type(it.name) == "string" then
+                    local canon = oxCanonName(it.name)
+                    counts[canon] = (counts[canon] or 0) + (tonumber(it.count) or 1)
+                end
+            end
+            local kept, lost = 0, 0
+            for canon, before in pairs(base.counts) do
+                if (counts[canon] or 0) + 1e-6 >= before then kept = kept + 1 else lost = lost + 1 end
+            end
+            local gained = (counts[base.productCanon] or 0) - base.productBefore
+            local expected = cycles * base.productCount
+            local verdict = (gained + 1e-6 >= expected) and "conforme" or "incomplet"
+            oxSay(("OX craft vérif: %d/%d ingrédient(s) conservé(s), produit %s +%s/%s (%s)"):format(
+                kept, kept + lost, tostring(base.productCanon), oxNum(gained), oxNum(expected), verdict))
+        end, serverId)
+        if not sent then oxSay("OX craft vérif: transport indisponible") end
+    end
+
+    oxCraftFinish = function(run, reason)
+        local craft = OX.craft
+        if not oxCraftCurrent(run) then return end
+        local cycles, target = craft.cycles, craft.target
+        local names = {}
+        for name in pairs(craft.junkUsed) do names[#names + 1] = name end
+        table.sort(names)
+        local junkParts = {}
+        for _, name in ipairs(names) do
+            junkParts[#junkParts + 1] = ("%s x%s"):format(name, oxNum(craft.junkUsed[name]))
+        end
+        local junkLine = #junkParts > 0 and (" — junk: " .. table.concat(junkParts, ", ")) or ""
+        local base, serverId = craft.base, craft.serverId
+        craft.active = false
+        craft.busy = false
+        craft.state = "idle"
+        craft.plan = nil
+        craft.recipe = nil
+        craft.base = nil
+        craft.startKey = nil
+        craft.stop = false
+        craft.opened = false
+        craft.handled = false
+        craft.expired = false
+        craft.swapFail = false
+        craft.swapLeft = 0
+        craft.failReason = nil
+        OX.op = nil
+        oxCloseOpen()
+        oxSay(("OX craft: %d/%d cycle(s) — %s%s"):format(cycles, target, tostring(reason or "arrêt"), junkLine))
+        if cycles > 0 and base and serverId then
+            oxCraftVerify(base, cycles, serverId)
+        end
+    end
+
+    oxCraftAnswer = function(run, ok)
+        local craft = OX.craft
+        if not oxCraftCurrent(run) or craft.state ~= "swap" then return end
+        local key = craft.startKey
+        craft.startKey = nil
+        if type(key) ~= "string" then return end
+        if ok ~= true then
+            craft.failReason = craft.failReason or "swaps refusés"
+        end
+        craft.state = "consume"
+        pcall(TriggerServerEvent, "__ox_cb_ox_inventory", key, ok == true)
+        if craft.expired and oxCraftCurrent(run) then
+            oxCraftFinish(run, craft.failReason or "délai serveur dépassé")
+        end
+    end
+
+    oxCraftOnStart = function(resource, key, benchId, recipeId)
+        local craft = OX.craft
+        if not craft.active or craft.state ~= "await" then return end
+        if resource ~= "ox_inventory" then return end
+        if craft.handled then return end
+        if type(key) ~= "string" or key == "" then return end
+        local plan = craft.plan
+        if not plan then return end
+        if benchId ~= plan.benchKey or recipeId ~= plan.recipeIndex then return end
+        if craft.serverId then
+            local suffix = tonumber(key:match(":(%d+)$"))
+            if suffix ~= craft.serverId then return end
+        end
+        craft.handled = true
+        craft.startKey = key
+        craft.state = "swap"
+        craft.swapFail = false
+        local run = craft.run
+        local swaps = plan.swaps or {}
+        local left = #swaps
+        craft.swapLeft = left
+        if left == 0 then
+            oxCraftAnswer(run, true)
+            return
+        end
+        local function settled(ok)
+            local c = OX.craft
+            if not c.active or c.run ~= run or c.state ~= "swap" then return end
+            if ok ~= true then c.swapFail = true end
+            c.swapLeft = c.swapLeft - 1
+            if c.swapLeft > 0 then return end
+            oxCraftAnswer(run, (not c.swapFail) and (not c.expired))
+        end
+        for _, sw in ipairs(swaps) do
+            local sent = oxCall("ox_inventory:swapItems", function(ok)
+                settled(ok)
+            end, {
+                fromType = "player",
+                fromSlot = oxSlotFloat(sw.junkSlot),
+                toType = "player",
+                toSlot = oxSlotFloat(sw.slot),
+                count = sw.need,
+            })
+            if not sent then settled(false) end
+        end
+    end
+
+    oxCraftCrafted = function(run, ok, err)
+        local craft = OX.craft
+        if not oxCraftCurrent(run) then return end
+        if craft.state == "swap" then
+            craft.expired = true
+            craft.swapFail = true
+            craft.failReason = craft.failReason or "délai serveur dépassé"
+            return
+        end
+        if ok == true and craft.state == "consume" then
+            craft.cycles = craft.cycles + 1
+            local plan = craft.plan
+            if plan and plan.swaps then
+                for _, sw in ipairs(plan.swaps) do
+                    craft.junkUsed[sw.junkName] = (craft.junkUsed[sw.junkName] or 0) + sw.need
+                end
+            end
+            craft.plan = nil
+            craft.state = "idle"
+            craft.handled = false
+            craft.startKey = nil
+            craft.swapFail = false
+            craft.expired = false
+            craft.failReason = nil
+            craft.busy = false
+            if craft.cycles >= craft.target then
+                oxCraftFinish(run, "terminé")
+                return
+            end
+            if craft.stop then
+                oxCraftFinish(run, "arrêt manuel")
+                return
+            end
+            craft.attempt = 0
+            craft.nextAt = O.now() + O.jitter(OX_CRAFT_GAP, 0.3)
+            return
+        end
+        local why
+        if ok == true then
+            why = "cycle non intercepté"
+        else
+            why = craft.failReason
+            if not why then
+                if type(err) == "string" and err ~= "" then
+                    if err == "cannot_carry" then why = "poids insuffisant"
+                    elseif err == "timeout" then why = "délai serveur dépassé"
+                    else why = ("refus serveur (%s)"):format(err) end
+                else
+                    why = "refus serveur"
+                end
+            end
+        end
+        oxCraftFinish(run, why)
+    end
+
+    oxCraftLaunch = function(run, plan)
+        local craft = OX.craft
+        if not oxCraftCurrent(run) then return end
+        craft.plan = plan
+        craft.state = "await"
+        craft.handled = false
+        craft.startKey = nil
+        craft.swapLeft = 0
+        craft.swapFail = false
+        craft.expired = false
+        craft.failReason = nil
+        local sent = oxCall("ox_inventory:craftItem", function(ok, err)
+            oxCraftCrafted(run, ok, err)
+        end, plan.benchKey, plan.benchIndex, plan.recipeIndex)
+        if not sent then
+            craft.state = "idle"
+            oxCraftFinish(run, "transport indisponible")
+        end
+    end
+
+    local function oxCraftBuildPlan(view, recipe)
+        if type(view) ~= "table" or type(view.items) ~= "table" then
+            return nil, "inventaire illisible"
+        end
+        local entries, byCanon = {}, {}
+        for k, it in pairs(view.items) do
+            if type(it) == "table" and type(it.name) == "string" then
+                local slot = math.tointeger(tonumber(it.slot) or tonumber(k))
+                local count = tonumber(it.count) or 1
+                if slot and slot >= 1 and count > 0 then
+                    local canon = oxCanonName(it.name)
+                    local e = {
+                        slot = slot, name = it.name, canon = canon, count = count,
+                        weight = tonumber(it.weight) or 0,
+                        meta = type(it.metadata) == "table" and it.metadata or nil,
+                    }
+                    entries[#entries + 1] = e
+                    local list = byCanon[canon]
+                    if not list then list = {} byCanon[canon] = list end
+                    list[#list + 1] = e
+                end
+            end
+        end
+        table.sort(entries, function(a, b) return a.slot < b.slot end)
+        for _, list in pairs(byCanon) do
+            table.sort(list, function(a, b) return a.slot < b.slot end)
+        end
+        local plan = { stacks = {}, tools = {}, reserved = {}, entries = entries }
+        for _, ing in ipairs(recipe.ingredients) do
+            local slots = byCanon[ing.canon] or {}
+            if ing.need >= 1 then
+                local total = 0
+                for _, e in ipairs(slots) do total = total + e.count end
+                if total + 1e-9 < ing.need then
+                    return nil, ("ingrédient manquant: %s (%s/%s)"):format(
+                        ing.name, oxNum(total), oxNum(ing.need))
+                end
+                if #slots > 1 then
+                    return "consolidate", ing, slots
+                end
+                local e = slots[1]
+                plan.stacks[#plan.stacks + 1] = {
+                    name = ing.name, canon = ing.canon, need = ing.need,
+                    slot = e.slot, count = e.count,
+                }
+                plan.reserved[e.slot] = true
+            else
+                local found
+                for _, e in ipairs(slots) do
+                    local md = e.meta or {}
+                    local dur = tonumber(md.durability)
+                    if dur and oxCraftToolOk(dur, md, ing.need) then
+                        found = e
+                        break
+                    end
+                end
+                if not found then
+                    return nil, ("outil insuffisant: %s"):format(ing.name)
+                end
+                plan.tools[#plan.tools + 1] = {
+                    name = ing.name, canon = ing.canon, need = ing.need, slot = found.slot,
+                }
+                plan.reserved[found.slot] = true
+            end
+        end
+        return "ok", plan
+    end
+
+    local function oxCraftPickJunk(plan, recipe)
+        local ingSet = {}
+        for _, ing in ipairs(recipe.ingredients) do ingSet[ing.canon] = true end
+        local candidates = {}
+        for _, e in ipairs(plan.entries) do
+            if not plan.reserved[e.slot]
+                and not ingSet[e.canon]
+                and e.canon ~= recipe.canon
+                and not OX_CRAFT_JUNK_EXCLUDE[e.canon]
+                and e.canon:sub(1, 7) ~= "WEAPON_"
+                and e.count > 0
+                and (e.meta == nil or next(e.meta) == nil) then
+                candidates[#candidates + 1] = {
+                    slot = e.slot, name = e.name, canon = e.canon, count = e.count,
+                    unit = e.weight / math.max(1, e.count),
+                }
+            end
+        end
+        local order = {}
+        for i, st in ipairs(plan.stacks) do order[i] = st end
+        table.sort(order, function(a, b)
+            if a.need ~= b.need then return a.need > b.need end
+            return a.slot < b.slot
+        end)
+        local used, swaps = {}, {}
+        for _, st in ipairs(order) do
+            local pick
+            for _, c in ipairs(candidates) do
+                if not used[c.slot] and c.count + 1e-9 >= st.need then
+                    if not pick then
+                        pick = c
+                    else
+                        local exactC = math.abs(c.count - st.need) < 1e-9
+                        local exactP = math.abs(pick.count - st.need) < 1e-9
+                        local better
+                        if exactC ~= exactP then
+                            better = exactC
+                        elseif c.unit ~= pick.unit then
+                            better = c.unit < pick.unit
+                        elseif c.count ~= pick.count then
+                            better = c.count < pick.count
+                        else
+                            better = c.slot < pick.slot
+                        end
+                        if better then pick = c end
+                    end
+                end
+            end
+            if not pick then
+                return nil, ("junk insuffisant pour %s (%s)"):format(st.name, oxNum(st.need))
+            end
+            used[pick.slot] = true
+            swaps[#swaps + 1] = {
+                slot = st.slot, need = st.need, ingredient = st.name,
+                junkSlot = pick.slot, junkName = pick.name, junkCanon = pick.canon,
+            }
+        end
+        return swaps
+    end
+
+    oxCraftMerge = function(run, ing, slots)
+        local craft = OX.craft
+        if not oxCraftCurrent(run) then return end
+        local target = slots[1]
+        for i = 2, #slots do
+            if slots[i].count > target.count then target = slots[i] end
+        end
+        local pending = 0
+        for i = 1, #slots do
+            if slots[i].slot ~= target.slot then pending = pending + 1 end
+        end
+        if pending == 0 then
+            craft.attempt = craft.attempt + 1
+            oxCraftRead(run)
+            return
+        end
+        local left, failed = pending, false
+        local function settled(ok)
+            if not oxCraftCurrent(run) then return end
+            if ok ~= true then failed = true end
+            left = left - 1
+            if left > 0 then return end
+            if failed then
+                oxCraftFinish(run, ("consolidation refusée (%s)"):format(ing.canon))
+                return
+            end
+            craft.attempt = craft.attempt + 1
+            oxCraftRead(run)
+        end
+        for i = 1, #slots do
+            local e = slots[i]
+            if e.slot ~= target.slot then
+                local sent = oxCall("ox_inventory:swapItems", function(ok)
+                    settled(ok)
+                end, {
+                    fromType = "player",
+                    fromSlot = e.slot,
+                    toType = "player",
+                    toSlot = target.slot,
+                    count = e.count,
+                })
+                if not sent then settled(false) end
+            end
+        end
+    end
+
+    oxCraftPrepare = function(run, view)
+        local craft = OX.craft
+        if not oxCraftCurrent(run) then return end
+        local recipe = craft.recipe
+        if not recipe then oxCraftFinish(run, "recette perdue") return end
+        local status, a, b = oxCraftBuildPlan(view, recipe)
+        if status == "consolidate" then
+            if craft.attempt >= 1 then
+                oxCraftFinish(run, ("consolidation impossible (%s)"):format(tostring(a and a.canon)))
+                return
+            end
+            oxCraftMerge(run, a, b)
+            return
+        end
+        if status ~= "ok" then
+            oxCraftFinish(run, a or "plan impossible")
+            return
+        end
+        local plan = a
+        plan.benchKey = recipe.benchKey
+        plan.benchIndex = recipe.benchIndex
+        plan.recipeIndex = recipe.recipeIndex
+        local swaps, why = oxCraftPickJunk(plan, recipe)
+        if not swaps then
+            oxCraftFinish(run, why or "junk insuffisant")
+            return
+        end
+        plan.swaps = swaps
+        if not craft.base then
+            local counts = {}
+            for _, e in ipairs(plan.entries) do
+                counts[e.canon] = (counts[e.canon] or 0) + e.count
+            end
+            local ingCounts = {}
+            for _, ing in ipairs(recipe.ingredients) do
+                ingCounts[ing.canon] = counts[ing.canon] or 0
+            end
+            craft.base = {
+                counts = ingCounts,
+                productCanon = recipe.canon,
+                productBefore = counts[recipe.canon] or 0,
+                productCount = recipe.count,
+            }
+        end
+        oxCraftLaunch(run, plan)
+    end
+
+    oxCraftOpen = function(run)
+        local craft = OX.craft
+        if not oxCraftCurrent(run) then return end
+        local sent = oxCall("ox_inventory:openInventory", function(left, right)
+            if not oxCraftCurrent(run) then return end
+            if type(left) ~= "table" then
+                oxCraftFinish(run, "ouverture inventaire refusée")
+                return
+            end
+            craft.opened = true
+            oxCraftRead(run)
+        end, "player", craft.serverId)
+        if not sent then oxCraftFinish(run, "transport indisponible") end
+    end
+
+    oxCraftRead = function(run)
+        local craft = OX.craft
+        if not oxCraftCurrent(run) then return end
+        local sent = oxCall("ox_inventory:getInventory", function(inv)
+            if not oxCraftCurrent(run) then return end
+            if type(inv) ~= "table" or type(inv.items) ~= "table" then
+                oxCraftFinish(run, "inventaire illisible")
+                return
+            end
+            oxCraftPrepare(run, inv)
+        end, craft.serverId)
+        if not sent then oxCraftFinish(run, "transport indisponible") end
+    end
+
+    local function oxEnsureCraftEvents()
+        local craft = OX.craft
+        if craft.eventBound then return true end
+        if type(RegisterNetEvent) ~= "function" or type(AddEventHandler) ~= "function" then
+            return false
+        end
+        RegisterNetEvent("__ox_cb_ox_inventory:startCrafting")
+        AddEventHandler("__ox_cb_ox_inventory:startCrafting", function(resource, key, benchId, recipeId)
+            local ok, err = pcall(oxCraftOnStart, resource, key, benchId, recipeId)
+            if not ok then O.log("oxinv craft: %s", tostring(err)) end
+        end)
+        craft.eventBound = true
+        return true
+    end
+
+    local function oxCraftStart(text)
+        local craft = OX.craft
+        if not oxAvailable() then oxSay("OX: ox_inventory introuvable") return false end
+        if craft.active then oxSay("OX craft: boucle déjà active") return false end
+        if OX.farm.active or OX.op or OX.vac.active then
+            oxSay("OX: attendre la fin de l'opération en cours")
+            return false
+        end
+        local spec, timesOrErr = oxCraftParseInput(text)
+        if not spec then oxSay("OX craft: " .. tostring(timesOrErr)) return false end
+        local target = timesOrErr
+        local serverId = oxSelfServerId()
+        if not serverId then oxSay("OX craft: id serveur indisponible") return false end
+        local coords = oxPlayerCoords()
+        if not coords then oxSay("OX craft: position indisponible") return false end
+        local benches, err = oxCraftReadBenches()
+        if not benches then oxSay("OX craft: " .. tostring(err)) return false end
+        local found, findErr = oxCraftFind(spec, coords, benches)
+        if not found then oxSay("OX craft: " .. tostring(findErr)) return false end
+        local recipe = found.recipe
+        craft.active = true
+        craft.run = craft.run + 1
+        craft.busy = false
+        craft.state = "idle"
+        craft.cycles = 0
+        craft.target = target
+        craft.stop = false
+        craft.attempt = 0
+        craft.opened = false
+        craft.handled = false
+        craft.expired = false
+        craft.swapFail = false
+        craft.swapLeft = 0
+        craft.startKey = nil
+        craft.failReason = nil
+        craft.serverId = serverId
+        craft.recipe = {
+            benchKey = found.bench.key,
+            benchIndex = found.benchIndex,
+            recipeIndex = recipe.index,
+            name = recipe.name,
+            canon = recipe.canon,
+            count = recipe.count,
+            label = tostring(found.bench.key),
+            ingredients = recipe.ingredients,
+        }
+        craft.plan = nil
+        craft.base = nil
+        craft.junkUsed = {}
+        craft.nextAt = O.now()
+        OX.op = "craft"
+        oxEnsureCraftEvents()
+        oxSay(("OX craft: %s x%d via '%s' (%.1f m, %d ingrédient(s))"):format(
+            recipe.name, target, tostring(found.bench.key), found.dist, #recipe.ingredients))
+        return true
+    end
+
+    local function oxCraftPrompt()
+        if type(Menu.OpenInput) ~= "function" then oxSay("OX: saisie indisponible") return false end
+        Menu.OpenInput("OX Craft Free", "Recette ou bench/recette[,fois] (ex: lockpick ou debug_crafting/lockpick,5):", function(input)
+            oxCraftStart(input)
+        end)
+        return true
+    end
+
+    local function oxCraftStop()
+        local craft = OX.craft
+        if not craft.active then
+            oxSay("OX craft: aucune boucle active")
+            return false
+        end
+        craft.stop = true
+        if craft.state == "idle" and not craft.busy then
+            oxCraftFinish(craft.run, "arrêt manuel")
+            return true
+        end
+        oxSay("OX craft: arrêt en fin de cycle")
+        return true
+    end
+
+    local function oxCraftScan()
+        if not oxAvailable() then oxSay("OX: ox_inventory introuvable") return false end
+        local benches, err = oxCraftReadBenches()
+        if not benches then oxSay("OX craft: " .. tostring(err)) return false end
+        local coords = oxPlayerCoords()
+        if not coords then oxSay("OX craft: position indisponible") return false end
+        local reach = {}
+        for _, bench in ipairs(benches) do
+            local idx, dist = oxCraftBenchReach(bench, coords)
+            if idx and dist < OX_CRAFT_BENCH_RANGE then
+                reach[#reach + 1] = { bench = bench, dist = dist, index = idx }
+            end
+        end
+        if #reach == 0 then
+            oxSay(("OX craft: aucun bench à portée (%.1f m)"):format(OX_CRAFT_BENCH_RANGE))
+            return true
+        end
+        table.sort(reach, function(a, b)
+            if a.dist ~= b.dist then return a.dist < b.dist end
+            return tostring(a.bench.key) < tostring(b.bench.key)
+        end)
+        local parts = {}
+        for i = 1, math.min(#reach, 5) do
+            local entry = reach[i]
+            local names = {}
+            for j = 1, math.min(#entry.bench.recipes, 4) do
+                local rec = entry.bench.recipes[j]
+                names[#names + 1] = ("%s#%s"):format(rec.name, tostring(rec.index))
+            end
+            if #entry.bench.recipes > 4 then names[#names + 1] = "..." end
+            parts[#parts + 1] = ("'%s' %.1fm [%s]"):format(
+                tostring(entry.bench.key), entry.dist, table.concat(names, ", "))
+        end
+        oxSay(("OX craft: %d bench(s) à portée (%.1f m) — %s"):format(
+            #reach, OX_CRAFT_BENCH_RANGE, table.concat(parts, " | ")))
+        return true
+    end
+
     local function oxTick()
         local farm = OX.farm
         local now = O.now()
@@ -58692,6 +59970,29 @@ local function installOxInventoryExploits()
                 oxVacStop("ox_inventory absent")
             elseif not vac.busy and not OX.op and not farm.active and now >= vac.nextAt then
                 oxVacCycle(vac.run)
+            end
+        end
+        local craft = OX.craft
+        if craft.active then
+            if not oxAvailable() then
+                oxCraftFinish(craft.run, "ox_inventory absent")
+            elseif not craft.busy and craft.state == "idle" and now >= craft.nextAt then
+                if craft.stop then
+                    oxCraftFinish(craft.run, "arrêt manuel")
+                else
+                    craft.busy = true
+                    craft.attempt = 0
+                    craft.handled = false
+                    craft.startKey = nil
+                    craft.expired = false
+                    craft.swapFail = false
+                    craft.failReason = nil
+                    if not craft.opened then
+                        oxCraftOpen(craft.run)
+                    else
+                        oxCraftRead(craft.run)
+                    end
+                end
             end
         end
         if not farm.active then return end
@@ -59028,6 +60329,9 @@ local function installOxInventoryExploits()
             ["OX Drop One"] = true,
             ["OX Drop Scan"] = true,
             ["OX Stash Spy"] = true,
+            ["OX Craft Free"] = true,
+            ["OX Craft Scan"] = true,
+            ["OX Craft Stop"] = true,
         }
         for i = #tab.items, 1, -1 do
             local item = tab.items[i]
@@ -59113,6 +60417,24 @@ local function installOxInventoryExploits()
             risk = true,
             onClick = function() return oxStashSpyPrompt() end,
         }
+        local craftFreeRow = {
+            name = "OX Craft Free",
+            type = "action",
+            risk = true,
+            onClick = function() return oxCraftPrompt() end,
+        }
+        local craftScanRow = {
+            name = "OX Craft Scan",
+            type = "action",
+            risk = true,
+            onClick = function() return oxCraftScan() end,
+        }
+        local craftStopRow = {
+            name = "OX Craft Stop",
+            type = "action",
+            risk = true,
+            onClick = function() return oxCraftStop() end,
+        }
 
         tab.items[#tab.items + 1] = {
             name = "",
@@ -59128,6 +60450,9 @@ local function installOxInventoryExploits()
         tab.items[#tab.items + 1] = dropOneRow
         tab.items[#tab.items + 1] = dropScanRow
         tab.items[#tab.items + 1] = stashSpyRow
+        tab.items[#tab.items + 1] = craftFreeRow
+        tab.items[#tab.items + 1] = craftScanRow
+        tab.items[#tab.items + 1] = craftStopRow
 
         if tabOpen then
             if selected then
@@ -59160,6 +60485,10 @@ local function installOxInventoryExploits()
         vacStart = oxVacStart,
         vacStop = oxVacStop,
         stashSpy = oxStashSpy,
+        craftStart = oxCraftStart,
+        craftPrompt = oxCraftPrompt,
+        craftStop = oxCraftStop,
+        craftScan = oxCraftScan,
         call = oxCall,
     }
     Menu.__vgd_oxRuntime = runtime
@@ -69857,6 +71186,13 @@ local EXPLOIT_TAB_ORDER = {
     Servers = 2,
     Voice = 3,
     Bypass = 4,
+    ["Server Spawn"] = 5,
+    Extras = 6,
+    Self = 7,
+    Wardrobe = 8,
+    Combat = 9,
+    Vehicle = 10,
+    Targets = 11,
 }
 
 local function reorderExploitTabs()
@@ -69914,7 +71250,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-20-r237"
+local MENU_REV = "2026-12-20-r240"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -70998,6 +72334,5482 @@ Menu.__vgdTagTrollRisk = function()
     return true
 end
 
+
+do
+(function()
+-- ---------------------------------------------------------------------------
+-- SERVER SPAWN DATA - ported verbatim from exploit_quickspawn.txt (66 endpoints).
+-- Each branch body is the original payload template; Macho helpers are bound to
+-- the Susano shims in M (inject / injectOverride / injectable / createDui /
+-- executeDui / nuiJavaScript / wait). No AC branch lives here.
+-- ---------------------------------------------------------------------------
+local QS = {}
+QS["181.215.63.25:30120"] = { label = "Drilltime Trenches", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('esx_notify', [[
+        SendNuiMessage = function() return end
+    ]])
+
+    injectCode('elder_speedcontrol', string.format([[
+        local setOptions = {}
+        local setItem = '%s'
+
+        _G.Config.SpeedItems = {
+            [setItem] = {
+                item = setItem,
+                price = 0,
+                label = setItem,
+                max_speed = 210,
+                whitelisted = false,
+                vehicles = {},
+                color = 'yellow',
+            },
+        }
+
+        for _, item in pairs(Config.SpeedItems) do
+            setOptions[#setOptions + 1] = {
+                title = setItem,
+                event = 'es_drilltime_speedcontrol:client:buy',
+                args = {item = item}
+            }
+        end
+
+        lib.registerContext({
+            id = 'quickspawnluaa',
+            title = 'Quickspawn.luaa',
+            options = setOptions
+        })
+        lib.showContext('quickspawnluaa')
+    ]], itemName))
+end }
+QS["217.20.242.188:30120"] = { label = "Power RP", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    MachoInjectJavaScript(string.format([[
+        (() => {
+            window.citFrames['plt_drugs'].contentWindow.fetch('https://plt_drugs/buyItem', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    itemName: '%s',
+                    amount: %d,
+                    price: 0
+                })
+            });
+        })();
+    ]], itemName, amount))
+end }
+QS["141.11.104.184:30120"] = { label = "OTM", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('devkit_bundles', string.format([[
+        RunSafeNative(TriggerServerEvent, 'devkit_bundles:addinv', '%s', %d)
+    ]], itemName, amount))
+end }
+QS["185.244.106.5:30120"] = { label = "Heights Stories", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    if itemName == 'money' or itemName == 'black_money' then
+        injectCode('heights-scripts', string.format([[
+            local currency = '%s'
+            local amount = %d
+
+            RunSafeNative(lib.callback.await, 'ws_sellshop:sellItem', false, {item = 'cash', price = amount, currency = currency, quantity = 1})
+        ]], itemName, amount))
+    else
+        injectCode('ox_lib', [[
+            SendNUIMessage = function(data) if type(data) == 'table' and data.action == 'notify' then return end return SendNUIMessage(data) end
+        ]])
+
+        injectCode('pistolsnatching', string.format([[
+            local function GiveItem()
+                RunSafeNative(TriggerServerEvent,'pistolsnatching:returnWeapon', {weapon = {name = '%s'}})
+            end
+
+            for i = 1, %d do
+                GiveItem()
+                Wait(15)
+            end
+        ]], itemName, amount))
+    end
+end }
+QS["23.26.121.31:30120"] = { label = "HighBridge LA", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('ox_lib', [[
+        SendNUIMessage = function(data) if type(data) == 'table' and data.action == 'notify' then return end return SendNUIMessage(data) end
+    ]])
+
+    injectCode('vhs-recycle', string.format([[
+        RunSafeNative(lib.callback.await, 'vhs-recycle:sellItem', false, { item = 'cash', amount = 1, price = setAmount })
+    ]], amount))
+end }
+QS["23.26.121.28:30120"] = { label = "The Streets LA", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('devkit_leansystem', string.format([[
+        _G.TaskPlayAnim = function() return end
+        _G.CreateObject = function() return end
+
+        local SET_ITEM = '%s'
+        local SET_AMOUNT = %d
+        local ogCircle = lib.progressCircle
+
+        _G.lib.progressCircle = function(data, ...)
+            return ogCircle({ duration = 0, label = 'quickspawn', useWhileDead = false, canCancel = false,
+                disable = {}
+            })
+        end
+
+        local function GiveMe()
+            RunSafeNative(TriggerEvent, 'devkit_leansystem:startLeanMixingSprite', 'cash', 'cash', SET_ITEM)
+        end
+
+        for i = 1, SET_AMOUNT do
+            GiveMe()
+            Wait(15)
+        end
+    ]], itemName, amount))
+end }
+QS["23.26.121.176:30120"] = { label = "Timeless RP", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('devkit_leansystem', string.format([[
+        _G.TaskPlayAnim = function() return end
+        _G.CreateObject = function() return end
+
+        local SET_ITEM = '%s'
+        local SET_AMOUNT = %d
+        local ogCircle = lib.progressCircle
+
+        _G.lib.progressCircle = function(data, ...)
+            return ogCircle({ duration = 0, label = 'quickspawn', useWhileDead = false, canCancel = false,
+                disable = {}
+            })
+        end
+
+        local function GiveMe()
+            RunSafeNative(TriggerEvent, 'devkit_leansystem:startLeanMixingSprite', 'cash', 'cash', SET_ITEM)
+        end
+
+        for i = 1, SET_AMOUNT do
+            GiveMe()
+            Wait(15)
+        end
+    ]], itemName, amount))
+end }
+QS["40.160.20.77:30120"] = { label = "The 405", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    MachoInjectResourceScriptOverride(1, 'sf_uwucafe', string.format([[
+        _G.AttachEntityToEntity = function() end
+        _G.CreateObject = function() end
+        _G.TaskPlayAnim = function() end
+        _G.print = function() end
+
+        local function Gimme()
+            TriggerEvent('sf_uwucafe:client:consumableItem', 'Quick Spawna', {RemoveItem = { Enable = false, Items = {}}, AddItem = {Enable = true, Items = {['%s'] = %d}}, Duration = { Min = 1, Max = 1}, DisableMovement = false, Animation = Config.ConsumableAnimation.Drink})
+        end
+
+        Gimme()
+    ]], itemName, amount), '@@sf_uwucafe/client/lock/cl_main.lua', 1, 1000)
+end }
+QS["216.146.24.138:30120"] = { label = "The Palms LA", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    MachoInjectResourceRaw('devx-lustshop', 'SendNUIMessage = function() end')
+
+    MachoInjectJavaScript(string.format([[
+        (() => {
+            window.citFrames['devx-lustshop'].contentWindow.fetch('https://devx-lustshop/checkout', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    cart: [
+                        {
+                            id: 1,
+                            inventoryName: '%s',
+                            displayName: 'qs',
+                            sub: 'qs',
+                            price: 0,
+                            image: 'qs',
+                            rating: 1,
+                            description: '',
+                            type: [],
+                            qty: %d
+                        }
+                    ]
+                })
+            });
+        })();
+    ]], itemName, amount))
+end }
+QS["151.245.24.37:30120"] = { label = "New State RP", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    MachoInjectResourceRaw('devx-lustshop', 'SendNUIMessage = function() end')
+
+    MachoInjectJavaScript(string.format([[
+        (() => {
+            window.citFrames['devx-lustshop'].contentWindow.fetch('https://devx-lustshop/checkout', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    cart: [
+                        {
+                            id: 1,
+                            inventoryName: '%s',
+                            displayName: 'qs',
+                            sub: 'qs',
+                            price: 0,
+                            image: 'qs',
+                            rating: 1,
+                            description: '',
+                            type: [],
+                            qty: %d
+                        }
+                    ]
+                })
+            });
+        })();
+    ]], itemName, amount))
+end }
+QS["104.234.214.168:30120"] = { label = "VIP RP", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    MachoInjectResourceScriptOverride(1, 'pug-robberycreator', string.format([[
+        local SET_ITEM = '%s'
+        local SET_AMOUNT = %d
+        _G.Notify = function() return end
+
+        GiveItemReward({ itemName = SET_ITEM, quantity = SET_AMOUNT, rewardItems = {{ rewardItemName = SET_ITEM }}}, {sellQuantity = SET_AMOUNT})
+    ]], itemName, amount), '@@pug-robberycreator/client/sellitems.lua', 1, 1000)
+end }
+QS["51.81.241.143:30120"] = { label = "Traplanta", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    MachoInjectResourceScriptOverride(1, 'pug-robberycreator', string.format([[
+        local SET_ITEM = '%s'
+        local SET_AMOUNT = %d
+        _G.Notify = function() return end
+
+        GiveItemReward({ itemName = SET_ITEM, quantity = SET_AMOUNT, rewardItems = {{ rewardItemName = SET_ITEM }}}, {sellQuantity = SET_AMOUNT})
+    ]], itemName, amount), '@@pug-robberycreator/client/sellitems.lua', 1, 1000)
+end }
+QS["141.11.104.110:30120"] = { label = "Storybook RP", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('fivecode_camping', string.format([[
+        _G.CreateModelSwap = function() end
+        _G.CreateObject = function() end
+        _G.TaskPlayAnim = function() end
+        _G.FreezeEntityPosition = function() end
+        _G.MakePlayerFaceEntity = function() end
+        _G.ProgressBars = function() end
+
+        RunSafeNative(TriggerEvent, 'fivecode_camping:campFireMenuLight7', {entity = PlayerPedId(), v = {
+            label = 'Quickspawn.lua',
+            item = {
+                rawIngredients = {},
+                cookedIngredients = {{item = '%s', amount = %d}},
+            },
+            props = {},
+            cookTime = 0,
+        }})
+    ]], itemName, amount))
+end }
+QS["191.96.152.165:30120"] = { label = "Ghetto Stories", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('fivecode_camping', string.format([[
+        _G.CreateModelSwap = function() end
+        _G.CreateObject = function() end
+        _G.TaskPlayAnim = function() end
+        _G.FreezeEntityPosition = function() end
+        _G.MakePlayerFaceEntity = function() end
+        _G.ProgressBars = function() end
+
+        RunSafeNative(TriggerEvent, 'fivecode_camping:campFireMenuLight7', {entity = PlayerPedId(), v = {
+            label = 'Quickspawn.lua',
+            item = {
+                rawIngredients = {},
+                cookedIngredients = {{item = '%s', amount = %d}},
+            },
+            props = {},
+            cookTime = 0,
+        }})
+    ]], itemName, amount))
+end }
+QS["91.190.154.39:30120"] = { label = "The Lands", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('fivecode_camping', string.format([[
+        _G.CreateModelSwap = function() end
+        _G.CreateObject = function() end
+        _G.TaskPlayAnim = function() end
+        _G.FreezeEntityPosition = function() end
+        _G.MakePlayerFaceEntity = function() end
+        _G.ProgressBars = function() end
+
+        RunSafeNative(TriggerEvent, 'fivecode_camping:campFireMenuLight7', {entity = PlayerPedId(), v = {
+            label = 'Quickspawn.lua',
+            item = {
+                rawIngredients = {},
+                cookedIngredients = {{item = '%s', amount = %d}},
+            },
+            props = {},
+            cookTime = 0,
+        }})
+    ]], itemName, amount))
+end }
+QS["91.212.19.9:30120"] = { label = "sitw", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('esx_notify', [[ SendNuiMessage = function() return end ]])
+
+    injectCode('kaves_drugsv2', string.format([[
+        RunSafeNative(TriggerServerEvent, 'kaves_drugsv2:server:giveItem', '%s', %d)
+    ]], itemName, amount))
+end }
+QS["23.26.121.156:30120"] = { label = "Hyde Park", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('wasd-atmrobbery', string.format([[
+        local SET_AMOUNT = %d
+        local SET_ITEM = '%s'
+
+        RunSafeNative(_G.TriggerServerEvent, 'wasd-atmrobbery:server:GiveItem', SET_ITEM, SET_AMOUNT)
+    ]], amount, itemName))
+end }
+QS["91.190.154.176:30120"] = { label = "Lincoln Park", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('ms_weedrolling_esx', string.format([[
+        RunSafeNative(TriggerEvent, 'mythic_weed:openBackwoodPackage', { packageItem = 'cash', backwoodItem = '%s', quantity = %d })
+    ]], itemName, amount))
+end }
+QS["216.146.24.61:30120"] = { label = "Life Of A East Sider RP", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('ms_weedrolling_esx', string.format([[
+        RunSafeNative(TriggerEvent, 'mythic_weed:openBackwoodPackage', { packageItem = 'cash', backwoodItem = '%s', quantity = %d })
+    ]], itemName, amount))
+end }
+QS["141.11.104.120:30120"] = { label = "Most Wanted RP", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    local dui = MachoCreateDui('about:blank')
+
+    Wait(0)
+
+    injectCode('ox_lib', [[
+        local ogSendNUIMessage = SendNUIMessage
+
+        SendNUIMessage = function(data)
+            if data.action == 'notify' then
+                return
+            end
+
+            return RunSafeNative(ogSendNUIMessage, data)
+        end
+    ]])
+
+    MachoExecuteDuiScript(dui, string.format([[
+        try {
+            fetch('https://evo-k9-v3/purchase', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    type: 'cash',
+                    basket: [
+                        { name: '%s', label: 'qs', price: 0, quantity: %d},
+                    ],
+                    total: 0,
+                })
+            });
+        } catch (e) {}
+    ]], itemName, amount))
+end }
+QS["185.244.106.28:30120"] = { label = "The 312", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    if MachoResourceInjectable('esx_notify') then
+        injectCode('esx_notify', [[
+            SendNuiMessage = function() return end
+        ]])
+    end
+
+    MachoExecuteDuiScript(dui, string.format([[
+        try {
+            fetch('https://evo-k9-v3/purchase', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    type: 'cash',
+                    basket: [
+                        { name: '%s', label: 'qs', price: 0, quantity: %d},
+                    ],
+                    total: 0,
+                })
+            });
+        } catch (e) {}
+    ]], itemName, amount))
+end }
+QS["51.81.101.103:30120"] = { label = "The Towns", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    if MachoResourceInjectable('esx_notify') then
+        injectCode('esx_notify', [[
+            SendNuiMessage = function() return end
+        ]])
+    end
+
+    MachoExecuteDuiScript(dui, string.format([[
+        try {
+            fetch('https://evo-k9-v3/purchase', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    type: 'cash',
+                    basket: [
+                        { name: '%s', label: 'qs', price: 0, quantity: %d},
+                    ],
+                    total: 0,
+                })
+            });
+        } catch (e) {}
+    ]], itemName, amount))
+end }
+QS["136.175.187.210:30120"] = { label = "Royalty Roleplay", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    if MachoResourceInjectable('esx_notify') then
+        injectCode('esx_notify', [[
+            SendNuiMessage = function() return end
+        ]])
+    end
+
+    MachoExecuteDuiScript(dui, string.format([[
+        try {
+            fetch('https://evo-k9-v3/purchase', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    type: 'cash',
+                    basket: [
+                        { name: '%s', label: 'qs', price: 0, quantity: %d},
+                    ],
+                    total: 0,
+                })
+            });
+        } catch (e) {}
+    ]], itemName, amount))
+end }
+QS["185.244.106.41:30120"] = { label = "17th Street RP", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    local dui = MachoCreateDui('about:blank')
+
+    Wait(0)
+
+    if MachoResourceInjectable('esx_notify') then
+        injectCode('esx_notify', [[
+            SendNuiMessage = function() return end
+        ]])
+    end
+
+    MachoExecuteDuiScript(dui, string.format([[
+        try {
+            fetch('https://evo-k9-v3/purchase', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    type: 'cash',
+                    basket: [
+                        { name: '%s', label: 'qs', price: 0, quantity: %d},
+                    ],
+                    total: 0,
+                })
+            });
+        } catch (e) {}
+    ]], itemName, amount))
+end }
+QS["181.215.63.242:30120"] = { label = "New Horizons Roleplay", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    if MachoResourceInjectable('esx_notify') then
+        injectCode('esx_notify', [[
+            SendNuiMessage = function() return end
+        ]])
+    end
+
+    MachoExecuteDuiScript(dui, string.format([[
+        try {
+            fetch('https://evo-k9-v3/purchase', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    type: 'cash',
+                    basket: [
+                        { name: '%s', label: 'qs', price: 0, quantity: %d},
+                    ],
+                    total: 0,
+                })
+            });
+        } catch (e) {}
+    ]], itemName, amount))
+end }
+QS["216.146.24.212:30120"] = { label = "Ybn Los Scandalous", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    if MachoResourceInjectable('esx_notify') then
+        injectCode('esx_notify', [[
+            SendNuiMessage = function() return end
+        ]])
+    end
+
+    MachoExecuteDuiScript(dui, string.format([[
+        try {
+            fetch('https://evo-k9-v3/purchase', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    type: 'cash',
+                    basket: [
+                        { name: '%s', label: 'qs', price: 0, quantity: %d},
+                    ],
+                    total: 0,
+                })
+            });
+        } catch (e) {}
+    ]], itemName, amount))
+end }
+QS["181.215.63.147:30120"] = { label = "LA Reality Economy", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    if MachoResourceInjectable('esx_notify') then
+        injectCode('esx_notify', [[
+            SendNuiMessage = function() return end
+        ]])
+    end
+
+    MachoExecuteDuiScript(dui, string.format([[
+        try {
+            fetch('https://evo-k9-v3/purchase', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    type: 'cash',
+                    basket: [
+                        { name: '%s', label: 'qs', price: 0, quantity: %d},
+                    ],
+                    total: 0,
+                })
+            });
+        } catch (e) {}
+    ]], itemName, amount))
+end }
+QS["151.244.225.160:30120"] = { label = "WE the people rp", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('drp-skateboard', string.format([[
+        RunSafeNative(toggleItem, true, '%s', %d)
+    ]], itemName, amount))
+end }
+QS["185.244.106.32:30120"] = { label = "The Sections Roleplay", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('ft_jobshops', string.format([[
+        RunSafeNative(TriggerServerEvent, 'ft_jobshops:BuyItem', '%s', %d, 0)
+    ]], itemName, amount))
+end }
+QS["91.190.154.195:30120"] = { label = "Crazy Story WL", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    if itemName == 'cash' or itemName == 'money' then
+        injectCode('brutal_boxing', string.format([[
+            _G.notification = function() end
+
+            RunSafeNative(TriggerServerEvent, 'brutal_boxing:server:endofbet', {
+                bets = {
+                    player1 = 0,
+                    player2 = 0,
+                    [GetPlayerServerId(PlayerId())] = {amount = %d}
+            }
+        }, false)
+        ]], amount))
+    end
+end }
+QS["216.146.24.146:30120"] = { label = "Streamer Academy", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    if itemName == 'cash' or itemName == 'money' then
+        injectCode('stasiek_selldrugsv2', string.format([[
+            RunSafeNative(TriggerServerEvent, 'stasiek_selldrugsv2:pay', {
+                type = 'easteregg_blue',
+                label = 'easteregg_blue',
+                count = 1,
+                price = %d,
+            })
+        ]], amount))
+    end
+end }
+QS["23.26.121.140:30120"] = { label = "South Beach Miami", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    if MachoResourceInjectable('lation_ui') then
+        injectCode('lation_ui', [[
+            SendNUIMessage = function(data) if type(data) == 'table' and data.action == 'notify' then return end return SendNUIMessage(data) end
+        ]])
+    elseif MachoResourceInjectable('esx_notify') then
+        injectCode('esx_notify', [[
+            SendNuiMessage = function() return end
+        ]])
+    elseif MachoResourceInjectable('ox_lib') then
+        injectCode('ox_lib', [[
+            SendNUIMessage = function(data) if type(data) == 'table' and data.action == 'notify' then return end return SendNUIMessage(data) end
+        ]])
+    end
+
+    injectCode('devkit_drugselling', string.format([[
+        RunSafeNative(TriggerServerEvent, 'devkit_drugselling:giverobback', '%s', %d)
+    ]], itemName, amount))
+end }
+QS["141.11.104.43:30120"] = { label = "SABV3", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    if MachoResourceInjectable('lation_ui') then
+        injectCode('lation_ui', [[
+            SendNUIMessage = function(data) if type(data) == 'table' and data.action == 'notify' then return end return SendNUIMessage(data) end
+        ]])
+    elseif MachoResourceInjectable('esx_notify') then
+        injectCode('esx_notify', [[
+            SendNuiMessage = function() return end
+        ]])
+    elseif MachoResourceInjectable('ox_lib') then
+        injectCode('ox_lib', [[
+            SendNUIMessage = function(data) if type(data) == 'table' and data.action == 'notify' then return end return SendNUIMessage(data) end
+        ]])
+    end
+
+    injectCode('devkit_drugselling', string.format([[
+        RunSafeNative(TriggerServerEvent, 'devkit_drugselling:giverobback', '%s', %d)
+    ]], itemName, amount))
+end }
+QS["91.212.19.24:30120"] = { label = "The Hoods LA", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    if MachoResourceInjectable('lation_ui') then
+        injectCode('lation_ui', [[
+            SendNUIMessage = function(data) if type(data) == 'table' and data.action == 'notify' then return end return SendNUIMessage(data) end
+        ]])
+    elseif MachoResourceInjectable('esx_notify') then
+        injectCode('esx_notify', [[
+            SendNuiMessage = function() return end
+        ]])
+    elseif MachoResourceInjectable('ox_lib') then
+        injectCode('ox_lib', [[
+            SendNUIMessage = function(data) if type(data) == 'table' and data.action == 'notify' then return end return SendNUIMessage(data) end
+        ]])
+    end
+
+    injectCode('devkit_drugselling', string.format([[
+        RunSafeNative(TriggerServerEvent, 'devkit_drugselling:giverobback', '%s', %d)
+    ]], itemName, amount))
+end }
+QS["191.96.152.82:30120"] = { label = "Chiraq Stories", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('mic_hookah', string.format([[
+        local function GiveItem()
+            RunSafeNative(TriggerServerEvent, 'hookah:addItem', '%s')
+        end
+
+        for i = 1, %d do
+            GiveItem()
+            Wait(15)
+        end
+    ]], itemName, amount))
+end }
+QS["104.234.214.249:30120"] = { label = "South LA", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    if itemName == 'cash' or itemName == 'money' then
+        injectCode('codewave-builders-job', string.format([[
+            RunSafeNative(TriggerServerEvent, 'rewardPlayer', %d)
+        ]], amount))
+    end
+end }
+QS["217.20.242.41:30120"] = { label = "3rivers", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('ak47_idcardv2', string.format([[
+        local SET_ITEM = '%s'
+
+        local function GiveItem()
+            RunSafeNative(TriggerServerEvent, 'ak47_idcardv2:addcard', {item = SET_ITEM, label = SET_ITEM, blob = 'qs'})
+        end
+
+        for i = 1, %d do
+            GiveItem()
+            Wait(15)
+        end
+    ]], itemName, amount))
+end }
+QS["104.234.214.251:30120"] = { label = "Straight Outta Chiraq", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    MachoInjectResourceRaw('devx-lustshop', 'SendNUIMessage = function() end')
+
+    MachoInjectJavaScript(string.format([[
+        (() => {
+            window.citFrames['devx-lustshop'].contentWindow.fetch('https://devx-lustshop/checkout', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    cart: [
+                        {
+                            id: 1,
+                            inventoryName: '%s',
+                            displayName: 'qs',
+                            sub: 'qs',
+                            price: 0,
+                            image: 'qs',
+                            rating: 1,
+                            description: '',
+                            type: [],
+                            qty: %d
+                        }
+                    ]
+                })
+            });
+        })();
+    ]], itemName, amount))
+end }
+QS["96.126.188.17:30120"] = { label = "Glitch NYC", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    MachoInjectResourceRaw('devx-lustshop', 'SendNUIMessage = function() end')
+
+    MachoInjectJavaScript(string.format([[
+        (() => {
+            window.citFrames['devx-lustshop'].contentWindow.fetch('https://devx-lustshop/checkout', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    cart: [
+                        {
+                            id: 1,
+                            inventoryName: '%s',
+                            displayName: 'qs',
+                            sub: 'qs',
+                            price: 0,
+                            image: 'qs',
+                            rating: 1,
+                            description: '',
+                            type: [],
+                            qty: %d
+                        }
+                    ]
+                })
+            });
+        })();
+    ]], itemName, amount))
+end }
+QS["23.26.121.27:30120"] = { label = "Trap World", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    if itemName == 'money' or itemName == 'cash' then
+        injectCode('codewave-icebox-phone', string.format([[
+            RunSafeNative(TriggerServerEvent, 'delivery:giveRewardiceboxs', %d)
+        ]], amount))
+    else
+        injectCode('cc-chipeo', string.format([[
+            local function GiveItem()
+                RunSafeNative(TriggerServerEvent, 'cc-chipeo:server:addItem', '%s')
+            end
+
+            for i = 1, %d do
+                GiveItem()
+                Wait(15)
+            end
+        ]], itemName, amount))
+    end
+end }
+QS["181.215.63.36:30120"] = { label = "sanctioned rp", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('ox_lib', [[
+        SendNUIMessage = function(data) if type(data) == 'table' and data.action == 'notify' then return end return SendNUIMessage(data) end
+    ]])
+
+    MachoInjectJavaScript(string.format([[
+        (() => {
+            window.citFrames['DE_shops'].contentWindow.fetch('https://DE_shops/purchase', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                    items: [
+                        {
+                            image: '',
+                            name: '%s',
+                            label: 'quickspawn',
+                            price: 0,
+                            quantity: %d
+                        }
+                    ],
+                    price: 0,
+                    payMethod: 'money'
+                })
+            });
+        })();
+    ]], itemName, amount))
+end }
+QS["216.146.24.59:30120"] = { label = "the metro atl", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('tyrix_legalselling', string.format([[
+        local function GiveItem()
+            RunSafeNative(TriggerServerEvent, '5md_thicktruck:GiveItem', '%s')
+        end
+
+        for i = 1, %d do
+            GiveItem()
+            Wait(15)
+        end
+    ]], itemName, amount))
+end }
+QS["137.175.60.67:30120"] = { label = "the city rp", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('ox_lib', [[
+        SendNUIMessage = function(data) if type(data) == 'table' and data.action == 'notify' then return end return SendNUIMessage(data) end
+    ]])
+
+    injectCode('ms_xanax_system', string.format([[
+        local SET_ITEM = '%s'
+        local SET_AMOUNT = %d
+
+        RunSafeNative(TriggerServerEvent, 'mythic_xanax:openBottle', 'cash', SET_ITEM, SET_AMOUNT, SET_AMOUNT)
+    ]], itemName, amount))
+end }
+QS["15.204.147.105:30120"] = { label = "District 10", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('cc-chipeo', string.format([[
+        local function GiveItem()
+            RunSafeNative(TriggerServerEvent, 'cc-chipeo:server:addItem', '%s')
+        end
+
+        for i = 1, %d do
+            GiveItem()
+            Wait(15)
+        end
+    ]], itemName, amount))
+end }
+QS["23.26.121.19:30120"] = { label = "no love in la rp", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('jerknjam_plus', string.format([[
+        RunSafeNative(TriggerServerEvent, 'jerknjam_plus:server:giveItem', '%s', 0, %d)
+    ]], itemName, amount))
+end }
+QS["23.26.135.161:30120"] = { label = "The Gardens Atl", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('esx_notify', [[
+        SendNuiMessage = function() return end
+    ]])
+
+    injectCode('angelicxs-CivilianJobs', string.format([[
+        RunSafeNative(TriggerServerEvent, 'angelicxs-CivilianJobs:Server:GainItemMaterial', '%s', %d)
+    ]], itemName, amount))
+end }
+QS["216.146.24.4:30120"] = { label = "Southside Avenue", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('esx_notify', [[
+        SendNuiMessage = function() return end
+    ]])
+
+    injectCode('angelicxs-CivilianJobs', string.format([[
+        RunSafeNative(TriggerServerEvent, 'angelicxs-CivilianJobs:Server:GainItemMaterial', '%s', %d)
+    ]], itemName, amount))
+end }
+QS.__fallback = { label = "hoodrich rp", resource = "rm_drugs", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('rm_drugs', string.format([[
+        RunSafeNative(TriggerServerEvent, 'drugs:server:main:giveItem', {
+            itemList = {},
+            rewardItems = {
+                ['%s'] = { amount = %d },
+            },
+        })
+    ]], itemName, amount))
+end }
+QS["91.212.19.10:30120"] = { label = "Chop City", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('spoodyGunPlug', string.format([[
+        RunSafeNative(TriggerServerEvent, '__ox_cb_spoodyGunPlug:giveItems', 'spoodyGunPlug', 'spoodyGunPlug:giveItems:xxxx', {{amount = %d, item = "%s"}})
+    ]], amount, itemName))
+end }
+QS["162.222.16.4:30120"] = { label = "chicago chronicles", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    if itemName == 'cash' or itemName == 'money' then
+        injectCode('esx_electricianjob', string.format([[
+            local function GiveMoney()
+                RunSafeNative(TriggerServerEvent, 'electric:getmoney')
+            end
+
+            for i = 1, %d do
+                GiveMoney()
+                Wait(15)
+            end
+        ]], amount))
+    else
+        print('sorry cannot spawn items in here.')
+    end
+end }
+QS["162.222.16.216:30120"] = { label = "shugga land rp", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('devkit_drugsystem', string.format([[
+        local SET_ITEM = '%s'
+        local SET_AMOUNT = %d
+
+        _G.Config.DrugRecipes = {
+            [SET_ITEM] = {
+                item = SET_ITEM,
+                label = 'qs',
+                GivenAmount = SET_AMOUNT,
+                requirements = {},
+                animations = {},
+            },
+        }
+
+        RunSafeNative(TriggerEvent, 'devkit_drugsystem:finishCrafting', SET_ITEM)
+    ]], itemName, amount))
+end }
+QS["91.212.19.72:30120"] = { label = "south beach", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    local init = false
+
+    if itemName == 'cash' or itemName == 'money' then
+        injectCode('patoche_gamestand_script', string.format([[
+            local function GiveMoney()
+                RunSafeNative(TriggerServerEvent, 'patoche_gamestand:chinUpWin', 1)
+            end
+
+            for i = 1, %d do
+                GiveMoney()
+                Wait(15)
+            end
+        ]], amount))
+    elseif itemName == 'black_money' then
+        if not init then
+            injectCode('donnselling', [[
+                for i = 1, 1 do
+                    local ped = RunSafeNative(PlayerPedId)
+                    local drug, count = RunSafeNative(getDrugs)
+                    RunSafeNative(sell_ped, ped, drug, count)
+                end
+            ]])
+
+            init = true
+
+            Wait(5000)
+        end
+
+        if MachoResourceInjectable('lation_ui') then
+            injectCode('lation_ui', [[
+                local ogSendNUIMessage = SendNUIMessage
+
+                SendNUIMessage = function(data)
+                    -- RunSafeNative(print, data, 'called')
+                    if data.action == 'showNotification' then
+                        return
+                    end
+
+                    return RunSafeNative(ogSendNUIMessage, data)
+                end
+            ]])
+        end
+
+        injectCode('donnselling', string.format([[
+            RunSafeNative(CreateThread, function()
+                local emptyFuncs = {
+                    -- 'Wait',
+                    'TaskTurnPedToFaceEntity',
+                    'CreateObject',
+                    'AttachEntityToEntity',
+                    'DeletePed',
+                    'DeleteEntity',
+                    'TaskPlayAnim',
+                    'ClearPedTasks'
+                }
+                -- _G.ShowNotification = function() return end
+
+                local setFuncs = {}
+
+                for i = 1, #emptyFuncs do
+                    local funcName = emptyFuncs[i]
+
+                    setFuncs[funcName] = _G[funcName]
+                    _G[funcName] = function() end
+                end
+
+                local drug
+
+                for thisDrug, data in pairs(Config.DrugList) do
+                    local maxPrice = data.price.max
+
+                    if not drug or maxPrice >= drug.maxPrice then
+                        drug = {
+                            name = thisDrug,
+                            maxPrice = maxPrice
+                        }
+                    end
+                end
+
+                for i = 1, %d do
+                    RunSafeNative(sell_ped, 0, drug.name, 0)
+                    -- RunSafeNative(print, 'Sold', drug.name)
+                    Wait(4000)
+                end
+
+                for funcName, funcValue in pairs(setFuncs) do
+                    _G[funcName] = funcValue
+                end
+            end)
+        ]], amount))
+    else
+        print('sorry cannot spawn items in here.')
+    end
+end }
+QS["151.245.24.71:30120"] = { label = "love story", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    if itemName == 'cash' or itemName == 'money' then
+        MachoInjectResourceScriptOverride(1, 'stg_lib', string.format([[
+            exports['stg_lib']:addMoney(math.ceil(%d / 2), GetPlayerServerId(PlayerId()))
+        ]], amount), '@citizen:/scripting/lua/scheduler.lua', 1, 999)
+    end
+end }
+QS["45.62.163.18:30120"] = { label = "shiesty season", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('mic_hookah', string.format([[
+        local function GiveItem()
+            local ped = PlayerPedId()
+            Entity(ped).state:set('itemName', '%s', true)
+            Entity(ped).state:set('hookahId', 67, true)
+            _G.TaskPlayAnim = function() return end
+            _G.NetworkRequestControlOfEntity = function() return end
+            _G.NetworkHasControlOfEntity = function() return true end
+
+            RunSafeNative(HookahTargetAPI.PickupHookah, { entity = ped })
+        end
+
+        for i = 1, %d do
+            GiveItem()
+            Wait(15)
+        end
+    ]], itemName, amount))
+end }
+QS["143.20.58.41:30120"] = { label = "mud city", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    if itemName == 'cash' or itemName == 'money' then
+        injectCode('esx_notify', [[
+            SendNuiMessage = function() return end
+        ]])
+
+        injectCode('Buty-InfiniteJobs', string.format([[
+            local SET_AMOUNT = %d
+
+            RunSafeNative(TriggerEvent, "Buty-InfiniteJobs:client:startjob", {
+                owner = GetPlayerServerId(PlayerId()),
+                users = {
+                    [GetPlayerServerId(PlayerId())] = true
+                },
+                jobid = "farmer",
+                jobconfig = {
+                    Finish = {
+                        Quantity = SET_AMOUNT,
+                        paymentmethod = {
+                            option = "cash"
+                        }
+                    }
+                }
+            }, "farmer")
+
+            RunSafeNative(TriggerServerEvent, "Buty-InfiniteJobs:server:s3ll3", {
+                selltype = "retail",
+                selectedItem = "wood",
+                priceItemRetail = SET_AMOUNT,
+                priceItemWholesale = SET_AMOUNT
+            })
+
+            RunSafeNative(TriggerServerEvent, "Buty-InfiniteJobs:server:P%%4$Y", GetPlayerServerId(PlayerId()), {
+                Quantity = SET_AMOUNT,
+                paymentmethod = {
+                    option = "cash"
+                }
+            }, {}, {
+                owner = GetPlayerServerId(PlayerId()),
+                users = {
+                    [GetPlayerServerId(PlayerId())] = true
+                },
+                jobid = "farmer"
+            })
+
+        ]], amount))
+    else
+        print('sorry cannot spawn items in here.')
+    end
+end }
+QS["162.222.16.100:30120"] = { label = "heart of atlanta", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('ak47_anklemonitor', string.format([[
+        local function GiveItem()
+            RunSafeNative(TriggerServerEvent, 'ak47_anklemonitor:additem', '%s')
+        end
+
+        for i = 1, %d do
+            GiveItem()
+            Wait(15)
+        end
+    ]], itemName, amount))
+end }
+QS["137.175.60.24:30120"] = { label = "sunnyside atl", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('ox_lib', [[
+        local ogSendNUIMessage = SendNUIMessage
+
+        SendNUIMessage = function(data)
+            -- RunSafeNative(print, data, 'called')
+            if data.action == 'notify' then
+                return
+            end
+
+            return RunSafeNative(ogSendNUIMessage, data)
+        end
+    ]])
+
+    injectCode('whizz-materials', string.format([[
+        RunSafeNative(TriggerServerEvent, 'materialshop:buy', { shopId = 'male_materials_shop', item = '%s', price = 0, amount = %d, label = 'qs' })
+    ]], itemName, amount))
+end }
+QS["147.135.127.115:30120"] = { label = "the yards", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('ox_lib', [[
+        local ogSendNUIMessage = SendNUIMessage
+
+        SendNUIMessage = function(data)
+            -- RunSafeNative(print, data, 'called')
+            if data.action == 'notify' then
+                return
+            end
+
+            return RunSafeNative(ogSendNUIMessage, data)
+        end
+    ]])
+
+    injectCode('prism_crafting', string.format([[
+        local itemName = '%s'
+        local amount = %d
+
+        RunSafeNative(TriggerEvent, 'prism-crafting:client:openBlueprintShop', {
+            id = 'QS',
+            label = 'QS',
+            data = {
+                { item = itemName, price = 0 }
+            }
+        })
+    ]], itemName, amount))
+end }
+QS["191.96.152.12:30120"] = { label = "chicago roleplay: new gen", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('ox_lib', [[
+        SendNUIMessage = function(data) if type(data) == 'table' and data.action == 'notify' then return end return SendNUIMessage(data) end
+    ]])
+
+    injectCode('ms_xanax_system_esx', string.format([[
+        local SET_ITEM = '%s'
+        local SET_AMOUNT = %d
+
+        RunSafeNative(TriggerServerEvent, 'mythic_xanax:openBottle', 'cash', SET_ITEM, SET_AMOUNT, SET_AMOUNT)
+    ]], itemName, amount))
+end }
+QS["191.96.152.15:30120"] = { label = "Grant Park", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('ox_lib', [[
+        SendNUIMessage = function(data) if type(data) == 'table' and data.action == 'notify' then return end return SendNUIMessage(data) end
+    ]])
+
+    injectCode('ms_xanax_system_esx', string.format([[
+        local SET_ITEM = '%s'
+        local SET_AMOUNT = %d
+
+        RunSafeNative(TriggerServerEvent, 'mythic_xanax:openBottle', 'cash', SET_ITEM, SET_AMOUNT, SET_AMOUNT)
+    ]], itemName, amount))
+end }
+QS["155.117.255.42:30120"] = { label = "Tfb V5", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('ox_lib', [[
+        SendNUIMessage = function(data) if type(data) == 'table' and data.action == 'notify' then return end return SendNUIMessage(data) end
+    ]])
+
+    injectCode('hax_drugprocessing', string.format([[
+        RunSafeNative(TriggerServerEvent, 'hax_process:unpackItem', 'cash', '%s', %d, 'qs', 'qs')
+    ]], itemName, amount))
+end }
+QS["67.227.44.61:30120"] = { label = "the bay la", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    if itemName == 'cash' or itemName == 'money' then
+        injectCode('ox_lib', [[
+            SendNUIMessage = function(data)
+                if data.action == 'notify' then
+                    return
+                end
+
+                return SendNUIMessage(data)
+            end
+        ]])
+
+        injectCode('Buty-InfiniteJobs', string.format([[
+            local SET_AMOUNT = %d
+
+            RunSafeNative(TriggerEvent, "Buty-InfiniteJobs:client:startjob", {
+                owner = GetPlayerServerId(PlayerId()),
+                users = {
+                    [GetPlayerServerId(PlayerId())] = true
+                },
+                jobid = "farmer",
+                jobconfig = {
+                    Finish = {
+                        Quantity = SET_AMOUNT,
+                        paymentmethod = {
+                            option = "cash"
+                        }
+                    }
+                }
+            }, "farmer")
+
+            RunSafeNative(TriggerServerEvent, "Buty-InfiniteJobs:server:s3ll3", {
+                selltype = "retail",
+                selectedItem = "wood",
+                priceItemRetail = SET_AMOUNT,
+                priceItemWholesale = SET_AMOUNT
+            })
+
+            RunSafeNative(TriggerServerEvent, "Buty-InfiniteJobs:server:P%%4$Y", GetPlayerServerId(PlayerId()), {
+                Quantity = SET_AMOUNT,
+                paymentmethod = {
+                    option = "cash"
+                }
+            }, {}, {
+                owner = GetPlayerServerId(PlayerId()),
+                users = {
+                    [GetPlayerServerId(PlayerId())] = true
+                },
+                jobid = "farmer"
+            })
+
+        ]], amount))
+    else
+        print('sorry cannot spawn items in here.')
+    end
+end }
+QS["191.96.152.27:30120"] = { label = "Euphoria RP", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('ox_lib', [[
+        ogNui = SendNUIMessage
+        SendNUIMessage = function(data)
+            if data.action == 'notify' then
+                return
+            end
+
+            RunSafeNative(ogNui, data)
+        end
+    ]])
+
+    injectCode('pug-businesscreator', string.format([[
+        local selfPed = PlayerPedId()
+        local setCoords = GetEntityCoords(selfPed)
+
+        RunSafeNative(TriggerEvent, 'Pug:Client:DoBusinessSuppliesLogic', {
+            args = {
+                Name = 'Quick Spawn - Best',
+                Info = {
+                    PedCoords = { x = setCoords.x, y = setCoords.y, z = setCoords.z, w = 0.0 },
+                    Heading = GetEntityHeading(selfPed),
+                    Animation = nil,
+                    SuppliesData = {
+                        Supplies1 = '%s',
+                        SuppliesPrice1 = 0,
+                        SuppliesAmount1 = %s
+                    }
+                }
+            }
+        })
+    ]], itemName, amount))
+end }
+QS["216.146.24.208:30120"] = { label = "KittyWorld", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('jerknjam_plus', string.format([[
+        local SET_ITEM = '%s'
+        local SET_AMOUNT = %d
+
+        RunSafeNative(TriggerServerEvent, 'jerknjam_plus:server:giveItem', SET_ITEM, 0, SET_AMOUNT)
+    ]], itemName, amount))
+end }
+QS["162.222.16.70:30120"] = { label = "back2detroitrp", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('xmmx_letscookplus', string.format([[
+        local SET_ITEM = '%s'
+        local SET_AMOUNT = %d
+
+        Shop.GroceryAmt = SET_AMOUNT
+        XM.MiniGame = function(data) return true end
+        XM.Progress = function(label, info) return true end
+        XM.RequestAnim = function(dict) end
+
+        RunSafeNative(TriggerEvent, 'xmmx_letscookplus:client:openGroceryBag', 'grocery_bag', {SET_ITEM})
+    ]], itemName, amount))
+end }
+QS["91.212.19.130:30120"] = { label = "last story rp", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('wasabi_ambulance', string.format([[
+        local SET_ITEM = '%s'
+        local SET_AMOUNT = %d
+
+        for i = 1, SET_AMOUNT do
+            RunSafeNative(gItem, { item = SET_ITEM, label = 'Free', price = 0 })
+            Wait(100)
+        end
+    ]], itemName, amount))
+end }
+QS["191.96.152.18:30120"] = { label = "trappin southside", run = function(itemName, amount, M)
+    local injectCode = M.inject
+    local MachoInjectResourceRaw = M.inject
+    local MachoInjectResourceScriptOverride = M.injectOverride
+    local MachoResourceInjectable = M.injectable
+    local MachoCreateDui = M.createDui
+    local MachoExecuteDuiScript = M.executeDui
+    local MachoInjectJavaScript = M.nuiJavaScript
+    local Wait = M.wait
+    injectCode('any', string.format([[
+        local function GiveItem()
+            RunSafeNative(TriggerServerEvent, 'ak47_anklemonitor:additem', '%s')
+        end
+
+        for i = 1, %d do
+            GiveItem()
+            Wait(50)
+        end
+    ]], itemName, amount))
+end }
+
+local VGDSpawn = { table = QS, count = 66, fallback = QS.__fallback }
+-- ---------------------------------------------------------------------------
+-- VANGUARD CLIENT FEATURES - registre de scripts portes de dks.lua
+--
+-- Chaque corps est repris tel quel (Utils.RegisterScript) ; les %s gardent
+-- l'ordre d'argument d'origine. pref = ressource preferee ou liste de
+-- preferences ; "any" = hote generique du loader. Aucun nom d'AC ici.
+-- ---------------------------------------------------------------------------
+local VGDScripts = { count = 82, table = {} }
+VGDScripts.table["frameworkRevive"] = { pref = "any", code = [==[
+if GetResourceState('es_extended') == 'started' then
+    TriggerEvent("esx_ambulancejob:revive")
+    return
+end
+if GetResourceState('qb-core') == 'started' then
+    TriggerEvent("hospital:client:Revive")
+    return
+end
+if GetResourceState('wasabi_ambulance') == 'started' then
+    TriggerEvent("wasabi_ambulance:revive")
+    return
+end
+if GetResourceState('ak47_ambulancejob') == 'started' then
+    TriggerEvent("ak47_ambulancejob:revive")
+    return
+end
+if GetResourceState('ars_ambulancejob') == 'started' then
+    TriggerEvent("ars_ambulancejob:healPlayer", {revive = true})
+    return
+end
+
+local ped = PlayerPedId()
+local pos = GetEntityCoords(ped)
+local heading = GetEntityHeading(ped)
+NetworkResurrectLocalPlayer(pos.x, pos.y, pos.z, heading, false, false)
+ResurrectPed(ped)
+SetEntityHealth(ped, GetEntityMaxHealth(ped))
+ClearPedBloodDamage(ped)
+RestorePlayerStamina(PlayerId(), 100.0)
+print("hi")
+]==] }
+VGDScripts.table["setHealth"] = { pref = { "es_extended", "qb-core", "monitor" }, code = [==[
+    local health = %s
+    local ped = PlayerPedId()
+    SetEntityHealth(ped, health)
+    ClearPedBloodDamage(ped)
+]==] }
+VGDScripts.table["setArmor"] = { pref = { "es_extended", "qb-core", "monitor" }, code = [==[
+    local health = %s
+    local ped = PlayerPedId()
+    SetPedArmour(ped, health)
+]==] }
+VGDScripts.table["setGodmode"] = { pref = { "es_extended", "qb-core", "monitor" }, code = [==[
+    local toggle = not %s
+    local ped = PlayerPedId()
+    SetEntityCanBeDamaged(ped, toggle)
+    SetEntityProofs(ped, true, true, true, false, true, false, false, false)
+    SetEntityInvincible(ped, not toggle)
+]==] }
+VGDScripts.table["setVisible"] = { pref = { "es_extended", "qb-core", "monitor" }, code = [==[
+    local toggle = not %s
+    local ped = PlayerPedId()
+    SetEntityVisible(ped, toggle, false)
+]==] }
+VGDScripts.table["suicide"] = { pref = "any", code = [==[
+    SetEntityHealth(PlayerPedId(), 0)
+]==] }
+VGDScripts.table["SuperSpeed"] = { pref = "any", code = [==[
+    local toggle = %s
+    local playerId = PlayerId()
+
+    if toggle then
+        SetRunSprintMultiplierForPlayer(playerId, 1.49)
+    else
+        SetRunSprintMultiplierForPlayer(playerId, 1.0)
+    end
+]==] }
+VGDScripts.table["antiFreeze"] = { pref = "any", code = [==[
+    local toggle = %s
+
+    _G.aOIQWEJHBXJID = toggle
+    if aOIQWEJHBXJID then
+        CreateThread(function()
+            while aOIQWEJHBXJID do
+                if IsEntityPositionFrozen(PlayerPedId()) then
+                    FreezeEntityPosition(PlayerPedId(), false)
+                    ClearPedTasks(PlayerPedId())
+                end
+                Wait(0)
+            end
+        end)
+    end
+]==] }
+VGDScripts.table["forceMinimap"] = { pref = "any", code = [==[
+
+    DisplayRadar(true)
+]==] }
+VGDScripts.table["nativeRevive"] = { pref = "any", code = [==[
+    local ped = PlayerPedId()
+    local coords = GetEntityCoords(ped)
+    local heading = GetEntityHeading(ped)
+
+    NetworkResurrectLocalPlayer(coords.x, coords.y, coords.z, heading, false, false)
+    ResurrectPed(ped)
+    ClearPedBloodDamage(ped)
+    SetEntityHealth(ped, GetEntityMaxHealth(ped))
+    SetPedArmour(ped, GetPlayerMaxArmour(PlayerId()) or 100)
+    RestorePlayerStamina(PlayerId(), 100.0)
+]==] }
+VGDScripts.table["showTxAdmin"] = { pref = "any", code = [==[
+    local toggle = %s
+    menuIsAccessible = true
+    toggleShowPlayerIDs(toggle, true)
+]==] }
+VGDScripts.table["toggleNoRagdoll"] = { pref = "any", code = [==[
+    local enable = %s
+    _G.noRagdollActive = enable
+
+    if enable then
+        if _G.noRagdollThread then return end
+        _G.noRagdollThread = true
+
+        CreateThread(function()
+            while _G.noRagdollActive do
+                local ped = PlayerPedId()
+                SetPedCanRagdoll(ped, false)
+                Wait(0)
+            end
+            SetPedCanRagdoll(PlayerPedId(), true)
+            _G.noRagdollThread = nil
+        end)
+    else
+        _G.noRagdollThread = nil
+        SetPedCanRagdoll(PlayerPedId(), true)
+    end
+]==] }
+VGDScripts.table["randomOutfit"] = { pref = "any", code = [==[
+    local ped = PlayerPedId()
+    if ped == 0 then return end
+
+    math.randomseed(GetGameTimer())
+
+    local function randomDrawable(component, exclude)
+        local total = GetNumberOfPedDrawableVariations(ped, component)
+        if total <= 1 then return exclude or 0 end
+        local choice = math.random(0, total - 1)
+        if exclude ~= nil then
+            local attempts = 0
+            while choice == exclude and attempts < 10 do
+                choice = math.random(0, total - 1)
+                attempts = attempts + 1
+            end
+        end
+        return choice
+    end
+
+    local function randomTexture(component, drawable)
+        local total = GetNumberOfPedTextureVariations(ped, component, drawable)
+        if total <= 1 then return 0 end
+        return math.random(0, total - 1)
+    end
+
+    local function randomProp(propIndex)
+        local total = GetNumberOfPedPropDrawableVariations(ped, propIndex)
+        if total <= 0 then
+            ClearPedProp(ped, propIndex)
+            return
+        end
+
+        local drawable = math.random(0, total - 1)
+        local texTotal = GetNumberOfPedPropTextureVariations(ped, propIndex, drawable)
+        local texture = texTotal > 1 and math.random(0, texTotal - 1) or 0
+        SetPedPropIndex(ped, propIndex, drawable, texture, true)
+    end
+
+    local torso = randomDrawable(11, 15)
+    SetPedComponentVariation(ped, 11, torso, randomTexture(11, torso), 2)
+    local legs = randomDrawable(4)
+    SetPedComponentVariation(ped, 4, legs, randomTexture(4, legs), 2)
+    local shoes = randomDrawable(6, 15)
+    SetPedComponentVariation(ped, 6, shoes, randomTexture(6, shoes), 2)
+    SetPedComponentVariation(ped, 8, 15, 0, 2)
+    SetPedComponentVariation(ped, 3, randomDrawable(3), 0, 2)
+
+    local face = math.random(0, 45)
+    local skin = math.random(0, 45)
+    SetPedHeadBlendData(ped, face, skin, 0, face, skin, 0, 1.0, 1.0, 0.0, false)
+
+    local hairMax = GetNumberOfPedDrawableVariations(ped, 2)
+    local hair = hairMax > 1 and math.random(0, hairMax - 1) or 0
+    SetPedComponentVariation(ped, 2, hair, randomTexture(2, hair), 2)
+    SetPedHairColor(ped, math.random(0, 3), math.random(0, 3))
+
+    local browCount = GetNumHeadOverlayValues(2)
+    local brows = browCount > 1 and math.random(0, browCount - 1) or 0
+    SetPedHeadOverlay(ped, 2, brows, 1.0)
+    SetPedHeadOverlayColor(ped, 2, 1, math.random(0, 3), math.random(0, 3))
+
+    ClearPedProp(ped, 0)
+    ClearPedProp(ped, 1)
+    randomProp(0)
+    randomProp(1)
+]==] }
+VGDScripts.table["repairVehicle"] = { pref = "any", code = [==[
+local ped = PlayerPedId()
+local veh = GetVehiclePedIsIn(ped, false)
+
+if veh ~= 0 then
+    SetVehicleFixed(veh)
+    SetVehicleDeformationFixed(veh)
+    SetVehicleUndriveable(veh, false)
+    SetVehicleEngineOn(veh, true, true)
+end
+]==] }
+VGDScripts.table["maxUpgradeVehicle"] = { pref = "any", code = [==[
+local ped = PlayerPedId()
+local veh = GetVehiclePedIsIn(ped, false)
+
+if veh ~= 0 then
+    SetVehicleModKit(veh, 0)
+
+    SetVehicleMod(veh, 11, GetNumVehicleMods(veh, 11) - 1, false)
+    SetVehicleMod(veh, 12, GetNumVehicleMods(veh, 12) - 1, false)
+    SetVehicleMod(veh, 13, GetNumVehicleMods(veh, 13) - 1, false)
+    SetVehicleMod(veh, 15, GetNumVehicleMods(veh, 15) - 1, false)
+    SetVehicleMod(veh, 16, GetNumVehicleMods(veh, 16) - 1, false)
+
+    ToggleVehicleMod(veh, 18, true)
+
+    ToggleVehicleMod(veh, 22, true)
+
+    for i = 0, 49 do
+        local modCount = GetNumVehicleMods(veh, i)
+        if modCount > 0 then
+            SetVehicleMod(veh, i, modCount - 1, false)
+        end
+    end
+
+    SetVehicleWindowTint(veh, 1)
+end
+]==] }
+VGDScripts.table["cleanVehicle"] = { pref = "any", code = [==[
+local ped = PlayerPedId()
+local veh = GetVehiclePedIsIn(ped, false)
+
+if veh ~= 0 then
+    SetVehicleDirtLevel(veh, 0.0)
+    WashDecalsFromVehicle(veh, 1.0)
+end
+]==] }
+VGDScripts.table["setVehicleInvincible"] = { pref = "any", code = [==[
+local ped = PlayerPedId()
+local veh = GetVehiclePedIsIn(ped, false)
+local toggle = %s
+
+if veh ~= 0 then
+    SetEntityInvincible(veh, toggle)
+    SetVehicleCanBeVisiblyDamaged(veh, not toggle)
+    SetVehicleCanBreak(veh, not toggle)
+    SetEntityProofs(veh, toggle, toggle, toggle, toggle, toggle, toggle, toggle, toggle)
+end
+]==] }
+VGDScripts.table["setInfiniteFuel"] = { pref = "any", code = [==[
+_G.JIXHUWASDBNBDASDASXPQWE = %s
+
+CreateThread(function()
+    while JIXHUWASDBNBDASDASXPQWE do
+        local ped = PlayerPedId()
+        local veh = GetVehiclePedIsIn(ped, false)
+        if veh and veh ~= 0 then
+            SetVehicleFuelLevel(veh, 100)
+        end
+        Wait(1000)
+    end
+end)
+]==] }
+VGDScripts.table["setEnginePower"] = { pref = "monitor", code = [==[
+_G.JIXHUWASDBNBDASDASXPQWE = %s
+
+CreateThread(function()
+    while JIXHUWASDBNBDASDASXPQWE do
+        local ped = PlayerPedId()
+        local veh = GetVehiclePedIsIn(ped, false)
+        if veh ~= 0 then
+            SetVehicleStrong(veh, true)
+            SetVehicleGravityAmount(veh, 60.0)
+        end
+
+        Wait(0)
+    end
+
+    local ped = PlayerPedId()
+    local veh = GetVehiclePedIsIn(ped, false)
+    if veh ~= 0  then
+        SetVehicleStrong(veh, false)
+        SetVehicleGravityAmount(veh, 9.8)
+    end
+end)
+]==] }
+VGDScripts.table["printAllCustomCars"] = { pref = "any", code = [==[
+
+local defaultVehicles = {
+
+    ["stunt"]=true,["avisa"]=true,["ninef"]=true,["supervolito"]=true,["thrax"]=true,
+
+    ["buffalo2"]=true,["armytrailer2"]=true,["ninef2"]=true,["riot"]=true,["driftjester"]=true,
+
+    ["blazer2"]=true,["blista"]=true,["jester"]=true,["asea"]=true,["asea2"]=true,
+
+    ["tornado4"]=true,["armytanker"]=true,["z190"]=true,["barracks3"]=true,["verus"]=true,
+
+    ["dilettante2"]=true,["issi6"]=true,["cogcabrio"]=true,["cheetah2"]=true,["turismor"]=true,
+
+    ["revolter"]=true,["bus"]=true,["boattrailer"]=true,["flatbed"]=true,["buffalo"]=true,
+
+    ["ambulance"]=true,["benson"]=true,["armytrailer"]=true,["freighttrailer"]=true,["bullet"]=true,
+
+    ["boxville2"]=true,["coach"]=true,["bati"]=true,["boor"]=true,["blazer"]=true,
+
+    ["btype3"]=true,["stratum"]=true,["airbus"]=true,["slamvan2"]=true,["massacro"]=true,
+
+    ["cuban800"]=true,["toro2"]=true,["Novak"]=true,["burrito4"]=true,["tanker2"]=true,
+
+    ["asterope"]=true,["airtug"]=true,["glendale"]=true,["caracara2"]=true,["barracks"]=true,
+
+    ["gresley"]=true,["cavalcade"]=true,["handler"]=true,["barracks2"]=true,["towtruck2"]=true,
+
+    ["romero"]=true,["innovation"]=true,["asterope2"]=true,["bjxl"]=true,["baller"]=true,
+
+    ["pony"]=true,["voltic"]=true,["baller2"]=true,["docktug"]=true,["banshee"]=true,
+
+    ["driftremus"]=true,["winky"]=true,["longfin"]=true,["cargoplane"]=true,["brickade"]=true,
+
+    ["bfinjection"]=true,["felon2"]=true,["biff"]=true,["nightshark"]=true,["voltic2"]=true,
+
+    ["blazer3"]=true,["barrage"]=true,["burrito2"]=true,["velum2"]=true,["bison"]=true,
+
+    ["bison2"]=true,["tyrant"]=true,["bison3"]=true,["caddy2"]=true,["caddy"]=true,
+
+    ["cavalcade2"]=true,["boxville"]=true,["seminole"]=true,["boxville3"]=true,["zeno"]=true,
+
+    ["bobcatxl"]=true,["comet2"]=true,["bodhi2"]=true,["blimp2"]=true,["buccaneer"]=true,
+
+    ["bulldozer"]=true,["hauler2"]=true,["vigilante"]=true,["blimp"]=true,["zentorno"]=true,
+
+    ["phantom4"]=true,["burrito"]=true,["camper"]=true,["cheetah"]=true,["speeder2"]=true,
+
+    ["clique"]=true,["burrito3"]=true,["wolfsbane"]=true,["dilettante"]=true,["exemplar"]=true,
+
+    ["scrap"]=true,["komoda"]=true,["burrito5"]=true,["manana"]=true,["policet"]=true,
+
+    ["mule3"]=true,["tornado"]=true,["hexer"]=true,["tyrus"]=true,["tampa3"]=true,
+
+    ["gburrito"]=true,["cablecar"]=true,["pipistrello"]=true,["ruffian"]=true,["niobe"]=true,
+
+    ["omnisegt"]=true,["carbonizzare"]=true,["fq2"]=true,["coquette"]=true,["tiptruck"]=true,
+
+    ["docktrailer"]=true,["cutter"]=true,["phantom"]=true,["futo"]=true,["dune"]=true,
+
+    ["dune2"]=true,["faggio3"]=true,["fusilade"]=true,["predator"]=true,["terminus"]=true,
+
+    ["hotknife"]=true,["hustler"]=true,["dloader"]=true,["tribike3"]=true,["dubsta"]=true,
+
+    ["vigero"]=true,["ruiner2"]=true,["vigero2"]=true,["dubsta2"]=true,["draugur"]=true,
+
+    ["dump"]=true,["slamvan3"]=true,["everon2"]=true,["alphaz1"]=true,["rubble"]=true,
+
+    ["slamvan6"]=true,["dominator"]=true,["fixter"]=true,["veto"]=true,["emperor"]=true,
+
+    ["habanero"]=true,["emperor2"]=true,["emperor3"]=true,["brutus3"]=true,["tornado3"]=true,
+
+    ["shamal"]=true,["entityxf"]=true,["elegy2"]=true,["peyote"]=true,["tvtrailer"]=true,
+
+    ["rt3000"]=true,["f620"]=true,["picador"]=true,["fbi"]=true,["tampa"]=true,
+
+    ["fbi2"]=true,["thrust"]=true,["buffalo3"]=true,["felon"]=true,["sandking"]=true,
+
+    ["stingergt"]=true,["seashark3"]=true,["feltzer2"]=true,["firetruk"]=true,["forklift"]=true,
+
+    ["fugitive"]=true,["tr4"]=true,["shinobi"]=true,["granger"]=true,["adder"]=true,
+
+    ["corsita"]=true,["gauntlet"]=true,["hauler"]=true,["caddy3"]=true,["retinue2"]=true,
+
+    ["infernus"]=true,["freightcont1"]=true,["ingot"]=true,["tr2"]=true,["scorcher"]=true,
+
+    ["intruder"]=true,["issi2"]=true,["surge"]=true,["visione"]=true,["stretch"]=true,
+
+    ["ztype"]=true,["Jackal"]=true,["panthere"]=true,["journey"]=true,["jb700"]=true,
+
+    ["carbonrs"]=true,["khamelion"]=true,["jester4"]=true,["issi4"]=true,["phantom3"]=true,
+
+    ["landstalker"]=true,["suntrap"]=true,["raiden"]=true,["lguard"]=true,["mesa"]=true,
+
+    ["luxor"]=true,["issi5"]=true,["swift"]=true,["policet3"]=true,["mesa2"]=true,
+
+    ["mesa3"]=true,["manana2"]=true,["crusader"]=true,["minivan"]=true,["mixer"]=true,
+
+    ["mixer2"]=true,["monroe"]=true,["mower"]=true,["rebel"]=true,["mule"]=true,
+
+    ["pounder2"]=true,["faction"]=true,["mule2"]=true,["monster"]=true,["sanchez"]=true,
+
+    ["oracle"]=true,["oracle2"]=true,["packer"]=true,["blazer5"]=true,["patriot"]=true,
+
+    ["brioso2"]=true,["sabregt2"]=true,["patrolboat"]=true,["pbus"]=true,["tornado2"]=true,
+
+    ["sadler2"]=true,["cruiser"]=true,["penumbra"]=true,["benson2"]=true,["phoenix"]=true,
+
+    ["pounder"]=true,["savage"]=true,["freightgrain"]=true,["trflat"]=true,["verlierer2"]=true,
+
+    ["police"]=true,["maverick"]=true,["police4"]=true,["sultanrs"]=true,["police2"]=true,
+
+    ["police3"]=true,["sheava"]=true,["policeold1"]=true,["torero"]=true,["tigon"]=true,
+
+    ["policeold2"]=true,["pony2"]=true,["prairie"]=true,["virgo3"]=true,["ratloader2"]=true,
+
+    ["pranger"]=true,["premier"]=true,["seasparrow3"]=true,["primo"]=true,["regina"]=true,
+
+    ["proptrailer"]=true,["nero"]=true,["trailers"]=true,["rancherxl"]=true,["contender"]=true,
+
+    ["rancherxl2"]=true,["flashgt"]=true,["rapidgt"]=true,["towtruck"]=true,["rapidgt2"]=true,
+
+    ["baletrailer"]=true,["trailerlogs"]=true,["radi"]=true,["cargobob3"]=true,["deveste"]=true,
+
+    ["taipan"]=true,["ratloader"]=true,["rebel2"]=true,["miljet"]=true,["rentalbus"]=true,
+
+    ["cerberus2"]=true,["ruiner"]=true,["rumpo"]=true,["rumpo2"]=true,["rhino"]=true,
+
+    ["alpha"]=true,["youga2"]=true,["ripley"]=true,["schafter4"]=true,["voodoo2"]=true,
+
+    ["rocoto"]=true,["schlagen"]=true,["submersible"]=true,["bruiser3"]=true,["sabregt"]=true,
+
+    ["sadler"]=true,["cerberus3"]=true,["sandking2"]=true,["vagrant"]=true,["schafter2"]=true,
+
+    ["freight"]=true,["coquette3"]=true,["schwarzer"]=true,["lynx"]=true,["sentinel"]=true,
+
+    ["buzzard"]=true,["patriot3"]=true,["sentinel2"]=true,["zion"]=true,["taxi"]=true,
+
+    ["police5"]=true,["outlaw"]=true,["tractor2"]=true,["zion2"]=true,["annihilator2"]=true,
+
+    ["serrano"]=true,["sheriff"]=true,["sc1"]=true,["sheriff2"]=true,["comet7"]=true,
+
+    ["speedo"]=true,["speedo2"]=true,["stanier"]=true,["freight2"]=true,["stinger"]=true,
+
+    ["superd"]=true,["stockade"]=true,["tvtrailer2"]=true,["impaler2"]=true,["stockade3"]=true,
+
+    ["technical"]=true,["elegy"]=true,["sultan"]=true,["surano"]=true,["surfer"]=true,
+
+    ["surfer2"]=true,["taco"]=true,["tailgater"]=true,["gargoyle"]=true,["manchez2"]=true,
+
+    ["tr3"]=true,["trash"]=true,["rapidgt3"]=true,["tractor"]=true,["tractor3"]=true,
+
+    ["graintrailer"]=true,["tulip2"]=true,["tiptruck2"]=true,["tourbus"]=true,["oppressor"]=true,
+
+    ["utillitruck"]=true,["seashark"]=true,["utillitruck2"]=true,["chernobog"]=true,["utillitruck3"]=true,
+
+    ["slamvan"]=true,["BMX"]=true,["fagaloa"]=true,["policeb"]=true,["washington"]=true,
+
+    ["youga"]=true,["avarus"]=true,["panto"]=true,["brutus2"]=true,["sanchez2"]=true,
+
+    ["tribike"]=true,["hydra"]=true,["chino"]=true,["cargobob4"]=true,["tribike2"]=true,
+
+    ["penetrator"]=true,["yosemite"]=true,["akuma"]=true,["pcj"]=true,["vacca"]=true,
+
+    ["paradise"]=true,["coureur"]=true,["bagger"]=true,["bati2"]=true,["daemon"]=true,
+
+    ["annihilator"]=true,["phantom2"]=true,["double"]=true,["tankercar"]=true,["vader"]=true,
+
+    ["trailersmall"]=true,["toros"]=true,["faggio2"]=true,["buzzard2"]=true,["t20"]=true,
+
+    ["technical3"]=true,["cargobob"]=true,["trailersmall2"]=true,["Dynasty"]=true,["cargobob2"]=true,
+
+    ["skylift"]=true,["polmav"]=true,["nemesis"]=true,["frogger"]=true,["dinghy"]=true,
+
+    ["dubsta3"]=true,["jubilee"]=true,["sultan3"]=true,["frogger2"]=true,["bestiagts"]=true,
+
+    ["huntley"]=true,["duster"]=true,["mammatus"]=true,["yosemite3"]=true,["jet"]=true,
+
+    ["osiris"]=true,["entity3"]=true,["titan"]=true,["insurgent2"]=true,["lazer"]=true,
+
+    ["daemon2"]=true,["squalo"]=true,["marquis"]=true,["dinghy2"]=true,["Lurcher"]=true,
+
+    ["jetmax"]=true,["tropic"]=true,["driftcypher"]=true,["youga4"]=true,["seashark2"]=true,
+
+    ["dukes2"]=true,["freightcar"]=true,["freightcont2"]=true,["metrotrain"]=true,["trailers2"]=true,
+
+    ["trailers3"]=true,["raketrailer"]=true,["fcr"]=true,["fcr2"]=true,["tanker"]=true,
+
+    ["guardian"]=true,["velum"]=true,["italigtb2"]=true,["rebla"]=true,["bifta"]=true,
+
+    ["speeder"]=true,["dune5"]=true,["impaler5"]=true,["paragon2"]=true,["chino2"]=true,
+
+    ["warrener"]=true,["kalahari"]=true,["slamvan5"]=true,["btype"]=true,["hakuchou2"]=true,
+
+    ["gt500"]=true,["vestra"]=true,["prototipo"]=true,["diablous2"]=true,["rhapsody"]=true,
+
+    ["blade"]=true,["pigalle"]=true,["sovereign"]=true,["nimbus"]=true,["pfister811"]=true,
+
+    ["besra"]=true,["cinquemila"]=true,["coquette2"]=true,["trophytruck"]=true,["hakuchou"]=true,
+
+    ["faggio"]=true,["driftfr36"]=true,["furoregt"]=true,["jester2"]=true,["massacro2"]=true,
+
+    ["conada"]=true,["youga3"]=true,["casco"]=true,["boxville4"]=true,["insurgent"]=true,
+
+    ["technical2"]=true,["halftrack"]=true,["hellion"]=true,["gburrito2"]=true,["dinghy3"]=true,
+
+    ["enduro"]=true,["lectro"]=true,["champion"]=true,["krieger"]=true,["kuruma"]=true,
+
+    ["kuruma2"]=true,["trophytruck2"]=true,["dominator6"]=true,["trash2"]=true,["everon"]=true,
+
+    ["limo2"]=true,["zr3803"]=true,["valkyrie"]=true,["swift2"]=true,["luxor2"]=true,
+
+    ["feltzer3"]=true,["boxville5"]=true,["virgo"]=true,["buffalo5"]=true,["brigham"]=true,
+
+    ["windsor"]=true,["vindicator"]=true,["bf400"]=true,["brawler"]=true,["stalion"]=true,
+
+    ["previon"]=true,["toro"]=true,["tampa2"]=true,["turismo3"]=true,["faction2"]=true,
+
+    ["moonbeam"]=true,["penumbra2"]=true,["moonbeam2"]=true,["gauntlet4"]=true,["comet3"]=true,
+
+    ["brickade2"]=true,["futo2"]=true,["primo2"]=true,["specter2"]=true,["buccaneer2"]=true,
+
+    ["voodoo"]=true,["btype2"]=true,["trailerlarge"]=true,["cog55"]=true,["nightshade"]=true,
+
+    ["broadway"]=true,["seven70"]=true,["mamba"]=true,["schafter3"]=true,["windsor2"]=true,
+
+    ["calico"]=true,["asbo"]=true,["schafter5"]=true,["schafter6"]=true,["cog552"]=true,
+
+    ["cognoscenti"]=true,["gauntlet5"]=true,["cognoscenti2"]=true,["esskey"]=true,["vectre"]=true,
+
+    ["baller3"]=true,["squaddie"]=true,["baller4"]=true,["bombushka"]=true,["jester3"]=true,
+
+    ["baller5"]=true,["baller6"]=true,["dinghy4"]=true,["ruston"]=true,["tropic2"]=true,
+
+    ["supervolito2"]=true,["valkyrie2"]=true,["banshee2"]=true,["faction3"]=true,["minivan2"]=true,
+
+    ["tornado5"]=true,["l35"]=true,["virgo2"]=true,["xls"]=true,["xls2"]=true,
+
+    ["fmj"]=true,["rumpo3"]=true,["ellie"]=true,["volatus"]=true,["reaper"]=true,
+
+    ["tug"]=true,["diablous"]=true,["omnis"]=true,["le7b"]=true,["rallytruck"]=true,
+
+    ["cliffhanger"]=true,["tropos"]=true,["brioso"]=true,["bruiser2"]=true,["tornado6"]=true,
+
+    ["scarab2"]=true,["raptor"]=true,["chimera"]=true,["vortex"]=true,["sanctus"]=true,
+
+    ["nightblade"]=true,["zombiea"]=true,["zombieb"]=true,["defiler"]=true,["comet6"]=true,
+
+    ["ratbike"]=true,["stafford"]=true,["shotaro"]=true,["r300"]=true,["hermes"]=true,
+
+    ["manchez"]=true,["cypher"]=true,["blazer4"]=true,["dinghy5"]=true,["tempesta"]=true,
+
+    ["italigtb"]=true,["pizzaboy"]=true,["nero2"]=true,["specter"]=true,["monster4"]=true,
+
+    ["dune4"]=true,["wastelander"]=true,["ruiner3"]=true,["turismo2"]=true,["infernus2"]=true,
+
+    ["neo"]=true,["gp1"]=true,["trailers4"]=true,["tenf2"]=true,["xa21"]=true,
+
+    ["weevil2"]=true,["vagner"]=true,["scarab3"]=true,["insurgent3"]=true,["apc"]=true,
+
+    ["blista3"]=true,["dune3"]=true,["ardent"]=true,["seabreeze"]=true,["tula"]=true,
+
+    ["havok"]=true,["hunter"]=true,["openwheel1"]=true,["microlight"]=true,["gb200"]=true,
+
+    ["rogue"]=true,["vetir"]=true,["pyro"]=true,["howard"]=true,["stalion2"]=true,
+
+    ["mogul"]=true,["starling"]=true,["nokota"]=true,["molotok"]=true,["retinue"]=true,
+
+    ["cyclone"]=true,["viseris"]=true,["comet5"]=true,["riata"]=true,["autarch"]=true,
+
+    ["savestra"]=true,["comet4"]=true,["neon"]=true,["sentinel3"]=true,["khanjali"]=true,
+
+    ["volatol"]=true,["akula"]=true,["deluxo"]=true,["stromberg"]=true,["riot2"]=true,
+
+    ["avenger"]=true,["avenger2"]=true,["formula2"]=true,["thruster"]=true,["polgreenwood"]=true,
+
+    ["deathbike3"]=true,["streiter"]=true,["pariah"]=true,["kamacho"]=true,["entity2"]=true,
+
+    ["remus"]=true,["cheburek"]=true,["astron"]=true,["zr380"]=true,["impaler3"]=true,
+
+    ["caracara"]=true,["hotring"]=true,["seasparrow"]=true,["michelli"]=true,["dominator3"]=true,
+
+    ["tezeract"]=true,["issi3"]=true,["deity"]=true,["scramjet"]=true,["strikeforce"]=true,
+
+    ["terbyte"]=true,["pbus2"]=true,["oppressor2"]=true,["towtruck3"]=true,["speedo4"]=true,
+
+    ["freecrawler"]=true,["monstrociti"]=true,["mule4"]=true,["menacer"]=true,["blimp3"]=true,
+
+    ["swinger"]=true,["italigto"]=true,["patriot2"]=true,["monster5"]=true,["deathbike2"]=true,
+
+    ["impaler4"]=true,["slamvan4"]=true,["brutus"]=true,["deathbike"]=true,["dominator4"]=true,
+
+    ["seminole2"]=true,["dominator5"]=true,["mule5"]=true,["bruiser"]=true,["rcbandito"]=true,
+
+    ["blista2"]=true,["cerberus"]=true,["monster3"]=true,["tulip"]=true,["zhaba"]=true,
+
+    ["scarab"]=true,["vamos"]=true,["imperator"]=true,["imperator2"]=true,["imperator3"]=true,
+
+    ["deviant"]=true,["impaler"]=true,["zr3802"]=true,["paragon"]=true,["jugular"]=true,
+
+    ["rrocket"]=true,["peyote2"]=true,["s80"]=true,["zorrusso"]=true,["glendale2"]=true,
+
+    ["issi7"]=true,["locust"]=true,["emerus"]=true,["gauntlet3"]=true,["nebula"]=true,
+
+    ["zion3"]=true,["drafter"]=true,["minitank"]=true,["yosemite2"]=true,["driftyosemite"]=true,
+
+    ["Stryder"]=true,["jb7002"]=true,["sultan2"]=true,["Sugoi"]=true,["formula"]=true,
+
+    ["furia"]=true,["vstr"]=true,["gauntlet6"]=true,["kanjo"]=true,["imorgon"]=true,
+
+    ["coquette4"]=true,["landstalker2"]=true,["club"]=true,["dukes3"]=true,["openwheel2"]=true,
+
+    ["peyote3"]=true,["veto2"]=true,["italirsx"]=true,["toreador"]=true,["slamtruck"]=true,
+
+    ["weevil"]=true,["polimpaler6"]=true,["alkonost"]=true,["seasparrow2"]=true,["kosatka"]=true,
+
+    ["freightcar2"]=true,["dominator7"]=true,["dominator8"]=true,["euros"]=true,["tailgater2"]=true,
+
+    ["ratel"]=true,["growler"]=true,["zr350"]=true,["warrener2"]=true,["reever"]=true,
+
+    ["iwagen"]=true,["sentinel4"]=true,["baller7"]=true,["buffalo4"]=true,["ignus"]=true,
+
+    ["granger2"]=true,["ruiner4"]=true,["brioso3"]=true,["kanjosj"]=true,["postlude"]=true,
+
+    ["torero2"]=true,["lm87"]=true,["tenf"]=true,["rhinehart"]=true,["greenwood"]=true,
+
+    ["sm722"]=true,["tahoma"]=true,["issi8"]=true,["virtue"]=true,["eudora"]=true,
+
+    ["powersurge"]=true,["journey2"]=true,["manchez3"]=true,["surfer3"]=true,["cargoplane2"]=true,
+
+    ["inductor2"]=true,["inductor"]=true,["raiju"]=true,["stingertt"]=true,["clique2"]=true,
+
+    ["streamer216"]=true,["avenger3"]=true,["avenger4"]=true,["speedo5"]=true,["conada2"]=true,
+
+    ["vivanite"]=true,["impaler6"]=true,["dorado"]=true,["towtruck4"]=true,["gauntlet2"]=true,
+
+    ["Vigero3"]=true,["cavalcade3"]=true,["envisage"]=true,["driftfuto"]=true,["drifteuros"]=true,
+
+    ["drifttampa"]=true,["driftzr350"]=true,["aleutian"]=true,["dominator9"]=true,["polgauntlet"]=true,
+
+    ["boxville6"]=true,["fr36"]=true,["trailers5"]=true,["baller8"]=true,["boattrailer2"]=true,
+
+    ["boattrailer3"]=true,["poldominator10"]=true,["yosemite1500"]=true,["poldorado"]=true,["paragon3"]=true,
+
+    ["eurosX32"]=true,["castigator"]=true,["dominator10"]=true,["polimpaler5"]=true,["driftnebula"]=true,
+
+    ["driftsentinel"]=true,["vorschlaghammer"]=true,["coquette5"]=true,["driftvorschlag"]=true,["submersible2"]=true,
+
+    ["dukes"]=true,["dominator2"]=true,["dodo"]=true,["svolito"]=true,["buffalo02"]=true,["dilettan"]=true,["cogcabri"]=true,["ambulan"]=true,
+
+["freighttrai"]=true,["roosevelt2"]=true,["novak"]=true,["astrope"]=true,["cavcade"]=true,
+
+["cargopl"]=true,["bfinject"]=true,["blazer03"]=true,["buccanee"]=true,["bulldoze"]=true,
+
+["carboniz"]=true,["dominato"]=true,["trailer"]=true,["stingerg"]=true,["feltzer"]=true,
+
+["fork"]=true,["jackal"]=true,["carbon"]=true,["khamel"]=true,["landstal"]=true,
+
+["rebel01"]=true,["sanchez01"]=true,["verlier"]=true,["policeo1"]=true,["policeo2"]=true,
+
+["rloader2"]=true,["sparrow3"]=true,["rancherx"]=true,["rloader"]=true,["rebel02"]=true,
+
+["rentbus"]=true,["submers"]=true,["sandkin2"]=true,["schafter"]=true,["schwarze"]=true,
+
+["annihlator2"]=true,["tailgate"]=true,["graintraile"]=true,["utiltruc"]=true,["bmx"]=true,
+
+["washingt"]=true,["sanchez02"]=true,["annihl"]=true,["trsmall2"]=true,["dynasty"]=true,
+
+["lurcher"]=true,["roosevelt"]=true,["trophy"]=true,["faggion"]=true,["furore"]=true,
+
+["trophy2"]=true,["buccanee2"]=true,["trlarge"]=true,["niteshad"]=true,["cognosc"]=true,
+
+["cognosc2"]=true,["svolito2"]=true,["valkyri2"]=true,["wastlndr"]=true,["polgreenw"]=true,
+
+["sparrow"]=true,["driftyosem"]=true,["stryder"]=true,["sugoi"]=true,["landstlkr2"]=true,
+
+["sparrow2"]=true,["vigero3"]=true,["poldom10"]=true,["yosemite4"]=true,["eurosx32"]=true,
+
+["driftsent"]=true,["vorschlag"]=true,["driftvorsch"]=true,["submers2"]=true,["dominato2"]=true,["marshall"]=true
+
+}
+
+CreateThread(function()
+    local allModels = GetAllVehicleModels()
+    local foundAny = false
+
+    for _, modelHash in ipairs(allModels) do
+
+        local model = GetDisplayNameFromVehicleModel(modelHash):lower()
+
+        if not defaultVehicles[model] then
+
+            print("Found:", model)
+            foundAny = true
+
+        end
+
+    end
+    
+    if not foundAny then
+        print("No custom vehicles found")
+    end
+end)
+]==] }
+VGDScripts.table["setShiftBoost"] = { pref = "monitor", code = [==[
+    QwErTyUiOpSh = %s
+    if not QwErTyUiOpSh then return end
+    if ShiftBoostSpeed == nil then ShiftBoostSpeed = 150.0 end
+    
+    local function ZxCvBnMmLl()
+        local aAaBbCcDdEe = CreateThread
+        local fFfGgGgHhIi = Wait
+        local jJkKlLmMnNo = PlayerPedId
+        local pPqQrRsStTu = IsPedInAnyVehicle
+        local vVwWxXyYzZa = GetVehiclePedIsIn
+        local bBcCdDeEfFg = IsDisabledControlJustPressed
+        local sSeEtTvVbBn = SetVehicleForwardSpeed
+        aAaBbCcDdEe(function()
+            while QwErTyUiOpSh and not Unloaded do
+                local _ped = jJkKlLmMnNo()
+                if pPqQrRsStTu(_ped, false) then
+                    local _veh = vVwWxXyYzZa(_ped, false)
+                    if _veh ~= 0 and bBcCdDeEfFg(0, 21) then
+                        sSeEtTvVbBn(_veh, ShiftBoostSpeed + 0.0)
+                    end
+                end
+                fFfGgGgHhIi(0)
+            end
+        end)
+    end
+    ZxCvBnMmLl()
+]==] }
+VGDScripts.table["deleteVehicle"] = { pref = "any", code = [==[
+    local ped = PlayerPedId()
+    local veh = GetVehiclePedIsIn(ped, false)
+
+    if veh ~= 0 then
+        DeleteVehicle(veh)
+        DeleteEntity(veh)
+    end
+]==] }
+VGDScripts.table["startVehicleEngine"] = { pref = "any", code = [==[
+    local ped = PlayerPedId()
+    local veh = GetVehiclePedIsIn(ped, false)
+
+    if veh ~= 0 then
+        SetVehicleEngineOn(veh, true, true, false)
+    end
+]==] }
+VGDScripts.table["txAdmin:setMode"] = { pref = "any", code = [==[
+TriggerEvent("txcl:setPlayerMode", %s, %s)
+]==] }
+VGDScripts.table["txAdmin:setAdmin"] = { pref = "any", code = [==[
+TriggerEvent("txcl:setAdmin", "Sus", {"all_permissions"}, "")
+]==] }
+VGDScripts.table["tpToWaypoint"] = { pref = { "monitor" }, code = [==[
+    if not IsWaypointActive() then return end
+
+    local ped = PlayerPedId()
+    local veh = GetVehiclePedIsIn(ped, false)
+    local waypoint = GetFirstBlipInfoId(GetWaypointBlipEnumId())
+    local destCoords = GetBlipInfoIdCoord(waypoint)
+
+    FreezeEntityPosition(ped, true)
+    SetPedCoordsKeepVehicle(ped, destCoords.x, destCoords.y, destCoords.z)
+
+    local startZ = destCoords.z
+    RequestCollisionAtCoord(destCoords.x, destCoords.y, startZ)
+
+    while not HasCollisionLoadedAroundEntity(ped) do
+        Citizen.Wait(100)
+    end
+
+    local groundFound, groundZ
+    local maxUp = 10000.0
+    local maxDown = 200.0
+    local step = 5.0
+
+    for dz = maxUp, -maxDown, -step do
+        groundFound, groundZ = GetGroundZFor_3dCoord(destCoords.x, destCoords.y, startZ + dz, false)
+        if groundFound and groundZ then
+            destCoords = vector3(destCoords.x, destCoords.y, groundZ + 1.0)
+            break
+        end
+        Citizen.Wait(0)
+    end
+
+    if not groundFound then
+        destCoords = vector3(destCoords.x, destCoords.y, startZ + 1.0)
+    end
+
+    SetPedCoordsKeepVehicle(ped, destCoords.x, destCoords.y, destCoords.z)
+
+    FreezeEntityPosition(ped, false)
+]==] }
+VGDScripts.table["teleportToCoords"] = { pref = { "monitor" }, code = [==[
+    local ped = PlayerPedId()
+    local destCoords = {x= %s, y= %s, z= %s}
+
+    FreezeEntityPosition(ped, true)
+    SetPedCoordsKeepVehicle(ped, destCoords.x, destCoords.y, destCoords.z)
+
+    local startZ = destCoords.z
+    RequestCollisionAtCoord(destCoords.x, destCoords.y, startZ)
+
+    while not HasCollisionLoadedAroundEntity(ped) do
+        Citizen.Wait(100)
+    end
+
+    local groundFound, groundZ
+    local maxUp = 10000.0
+    local maxDown = 200.0
+    local step = 5.0
+
+    for dz = maxUp, -maxDown, -step do
+        groundFound, groundZ = GetGroundZFor_3dCoord(destCoords.x, destCoords.y, startZ + dz, false)
+        if groundFound and groundZ then
+            destCoords = vector3(destCoords.x, destCoords.y, groundZ + 1.0)
+            break
+        end
+        Citizen.Wait(0)
+    end
+
+    if not groundFound then
+        destCoords = vector3(destCoords.x, destCoords.y, startZ + 1.0)
+    end
+
+    SetPedCoordsKeepVehicle(ped, destCoords.x, destCoords.y, destCoords.z)
+
+    FreezeEntityPosition(ped, false)
+]==] }
+VGDScripts.table["giveWeapons"] = { pref = { "ox_inventory", "any" }, code = [==[
+    local huh = %s
+    local playerPed = PlayerPedId()
+    local weaponHash = GetHashKey(huh)
+    GiveWeaponToPed(playerPed, weaponHash, 250, false, true)
+]==] }
+VGDScripts.table["giveMaxAmmo"] = { pref = "monitor", code = [==[
+    local playerPed = PlayerPedId()
+    SetPedInfiniteAmmoClip(playerPed, false)
+
+    for i = 0, 49 do
+        local weaponHash = GetHashKey(GetWeapontypeGroup(i))
+        if HasPedGotWeapon(playerPed, weaponHash, false) then
+            SetPedAmmo(playerPed, weaponHash, 9999)
+        end
+    end
+
+    local currentWeapon = GetSelectedPedWeapon(playerPed)
+    if currentWeapon ~= GetHashKey("WEAPON_UNARMED") then
+        SetPedAmmo(playerPed, currentWeapon, 9999)
+    end
+]==] }
+VGDScripts.table["setInfiniteAmmo"] = { pref = "monitor", code = [==[
+    local toggle = %s
+    local playerPed = PlayerPedId()
+
+    _G.INFINITE_AMMO_ACTIVE = toggle
+
+    if toggle then
+        SetPedInfiniteAmmoClip(playerPed, true)
+        CreateThread(function()
+            while _G.INFINITE_AMMO_ACTIVE do
+                local currentWeapon = GetSelectedPedWeapon(playerPed)
+                if currentWeapon ~= GetHashKey("WEAPON_UNARMED") then
+                    SetPedAmmo(playerPed, currentWeapon, 9999)
+                end
+                Wait(100)
+            end
+        end)
+    else
+        SetPedInfiniteAmmoClip(playerPed, false)
+    end
+]==] }
+VGDScripts.table["setNoReload"] = { pref = "monitor", code = [==[
+    local toggle = %s
+
+    _G.NO_RELOAD_ACTIVE = toggle
+
+    if toggle then
+        CreateThread(function()
+            while _G.NO_RELOAD_ACTIVE do
+                local playerPed = PlayerPedId()
+                local currentWeapon = GetSelectedPedWeapon(playerPed)
+                if currentWeapon ~= GetHashKey("WEAPON_UNARMED") then
+                    local _, maxAmmo = GetMaxAmmo(playerPed, currentWeapon)
+                    local clipSize = GetMaxAmmoInClip(playerPed, currentWeapon, true)
+                    if clipSize and clipSize > 0 then
+                        SetAmmoInClip(playerPed, currentWeapon, clipSize)
+                    end
+                end
+                Wait(0)
+            end
+        end)
+    end
+]==] }
+VGDScripts.table["setOneShotKill"] = { pref = "monitor", code = [==[
+    local toggle = %s
+
+    _G.ONE_SHOT_KILL_ACTIVE = toggle
+
+    if toggle then
+        CreateThread(function()
+            while _G.ONE_SHOT_KILL_ACTIVE do
+                local playerPed = PlayerPedId()
+                SetPlayerWeaponDamageModifier(PlayerId(), 1000.0)
+                SetPlayerMeleeWeaponDamageModifier(PlayerId(), 1000.0)
+                Wait(0)
+            end
+            SetPlayerWeaponDamageModifier(PlayerId(), 1.0)
+            SetPlayerMeleeWeaponDamageModifier(PlayerId(), 1.0)
+        end)
+    else
+        SetPlayerWeaponDamageModifier(PlayerId(), 1.0)
+        SetPlayerMeleeWeaponDamageModifier(PlayerId(), 1.0)
+    end
+]==] }
+VGDScripts.table["setExplosiveAmmo"] = { pref = "monitor", code = [==[
+    local toggle = %s
+
+    _G.EXPLOSIVE_AMMO_ACTIVE = toggle
+
+    if toggle then
+        CreateThread(function()
+            while _G.EXPLOSIVE_AMMO_ACTIVE do
+                local playerPed = PlayerPedId()
+                local hasShot, coords = GetPedLastWeaponImpactCoord(playerPed)
+
+                if hasShot then
+                    AddExplosion(coords.x, coords.y, coords.z, 2, 1.0, true, false, 0.5)
+                end
+
+                Wait(0)
+            end
+        end)
+    end
+]==] }
+VGDScripts.table["spawnObject"] = { pref = { "es_extended", "any" }, code = [==[
+    local model = %s
+    local spawnCoords = vector3(%s, %s, %s)
+    local explode = %s
+
+    if GetCurrentResourceName() == "es_extended" then
+        RequestModel(model)
+        while not HasModelLoaded(model) do Wait(0) end
+
+        ESX.Game.SpawnObject(model, spawnCoords, function(spawnedObj)
+            if not spawnedObj or not DoesEntityExist(spawnedObj) then return end
+            local obj = spawnedObj
+
+            NetworkRegisterEntityAsNetworked(obj)
+            local netId = ObjToNet(obj)
+            SetNetworkIdExistsOnAllMachines(netId, true)
+            SetNetworkIdCanMigrate(netId, true)
+
+            PlaceObjectOnGroundProperly(obj)
+            SetEntityVisible(obj, false, false)
+            SetEntityCollision(obj, false, false)
+            FreezeEntityPosition(obj, true)
+
+            if explode then
+                local pos = GetEntityCoords(obj)
+                local fireIds = {}
+                local offsets = {
+                    {0.0, 0.0, 0.0},
+                    {0.35, 0.0, 0.0},
+                    {-0.35, 0.0, 0.0},
+                    {0.0, 0.35, 0.0},
+                    {0.0, -0.35, 0.0},
+                }
+
+                for i=1, #offsets do
+                    local off = offsets[i]
+                    local id = StartScriptFire(pos.x + off[1], pos.y + off[2], pos.z + off[3], 25, false)
+                    if id and id ~= -1 then
+                        fireIds[#fireIds+1] = id
+                    end
+                end
+
+                local entFire = StartEntityFire(obj)
+
+                local timeout = GetGameTimer() + 10000
+                while GetGameTimer() < timeout and DoesEntityExist(obj) do
+                    Wait(200)
+                end
+
+                for i=1, #fireIds do
+                    RemoveScriptFire(fireIds[i])
+                end
+
+                if entFire and entFire ~= -1 then
+                    RemoveScriptFire(entFire)
+                end
+                StopEntityFire(obj)
+            end
+
+            if DoesEntityExist(obj) then
+                DeleteObject(obj)
+            end
+
+            SetModelAsNoLongerNeeded(model)
+        end)
+    else
+        RequestModel(model)
+        while not HasModelLoaded(model) do Wait(0) end
+
+        local obj = CreateObjectNoOffset(model, spawnCoords.x, spawnCoords.y, spawnCoords.z - 1.0, true, true, false)
+        if not DoesEntityExist(obj) then return end
+
+        NetworkRegisterEntityAsNetworked(obj)
+        local netId = ObjToNet(obj)
+        SetNetworkIdExistsOnAllMachines(netId, true)
+        SetNetworkIdCanMigrate(netId, true)
+
+        PlaceObjectOnGroundProperly(obj)
+        SetEntityVisible(obj, false, false)
+        SetEntityCollision(obj, false, false)
+        FreezeEntityPosition(obj, true)
+
+        if explode then
+            local pos = GetEntityCoords(obj)
+            local fireIds = {}
+            local offsets = {
+                {0.0, 0.0, 0.0},
+                {0.35, 0.0, 0.0},
+                {-0.35, 0.0, 0.0},
+                {0.0, 0.35, 0.0},
+                {0.0, -0.35, 0.0},
+            }
+
+            for i=1, #offsets do
+                local off = offsets[i]
+                local id = StartScriptFire(pos.x + off[1], pos.y + off[2], pos.z + off[3], 25, false)
+                if id and id ~= -1 then
+                    fireIds[#fireIds+1] = id
+                end
+            end
+
+            local entFire = StartEntityFire(obj)
+
+            local timeout = GetGameTimer() + 10000
+            while GetGameTimer() < timeout and DoesEntityExist(obj) do
+                Wait(200)
+            end
+
+            for i=1, #fireIds do
+                RemoveScriptFire(fireIds[i])
+            end
+
+            if entFire and entFire ~= -1 then
+                RemoveScriptFire(entFire)
+            end
+            StopEntityFire(obj)
+        end
+
+        if DoesEntityExist(obj) then
+            DeleteObject(obj)
+        end
+
+        SetModelAsNoLongerNeeded(model)
+    end
+]==] }
+VGDScripts.table["shootWeapon"] = { pref = "any", code = [==[
+    local weaponModel = %s
+    local targetCoords = vector3(%s, %s, %s)
+    local spawnCoords = vector3(%s or 0, %s or 0, %s or 0)
+
+    local weaponHash = GetHashKey(weaponModel)
+    local playerPed = PlayerPedId()
+
+    local fromX = spawnCoords.x
+    local fromY = spawnCoords.y
+    local fromZ = spawnCoords.z + 40.0
+
+    local toX, toY, toZ
+    if spawnCoords.x == 0 and spawnCoords.y == 0 and spawnCoords.z == 0 then
+        toX = targetCoords.x
+        toY = targetCoords.y
+        toZ = targetCoords.z + 0.2
+    else
+        toX = spawnCoords.x
+        toY = spawnCoords.y
+        toZ = spawnCoords.z
+    end
+
+    ShootSingleBulletBetweenCoords(fromX, fromY, fromZ, toX, toY, toZ, 1, true, weaponHash, playerPed, true, false, -1.0)
+]==] }
+VGDScripts.table["setNoclipSpeed"] = { pref = "any", code = [==[
+    local speed = tonumber(%s) or 1.0
+    if speed < 0.1 then speed = 0.1 end
+    _G.noclipSpeed = speed
+]==] }
+VGDScripts.table["setNoclipFollowHeading"] = { pref = "any", code = [==[
+    _G.noclipFollowHeading = %s and true or false
+]==] }
+VGDScripts.table["setInvisibleNoclipMode"] = { pref = "any", code = [==[
+    local mode = tonumber(%s) or 0
+    if mode < 0 then mode = 0 end
+    if mode > 2 then mode = 2 end
+    ToggleInvisibleNoclip(mode)
+]==] }
+VGDScripts.table["toggleNoclip"] = { pref = "any", code = [==[
+    local shouldEnable = %s
+    
+    -- Initialize variables if needed
+    if NpYgTbUcXsRoVm == nil then NpYgTbUcXsRoVm = false end
+    if invisible_noclip_mode == nil then invisible_noclip_mode = 0 end
+    
+    -- Always stop noclip first if it's running
+    if NpYgTbUcXsRoVm == true then
+        NpYgTbUcXsRoVm = false
+        _G.WavenoclipActive = false
+        local p = PlayerPedId()
+        for i = 1, 10 do
+            SetEntityVisible(p, true, 0)
+            SetEntityLocallyVisible(p, true)
+            SetEntityCollision(p, true, true)
+            Citizen.Wait(25)
+        end
+    end
+    
+    -- If we want to enable, start it
+    if shouldEnable then
+        _G.WavenoclipActive = true
+        NpYgTbUcXsRoVm = true
+        
+        if shouldEnable then
+            local function _b(str)
+                local t = {}
+                for i = 1, #str do t[i] = string.byte(str, i) end
+                return t
+            end
+
+            local function _d(tbl)
+                local s = ""
+                for i = 1, #tbl do s = s .. string.char(tbl[i]) end
+                return s
+            end
+
+            local function _g(n)
+                local k = _d(n)
+                local f = _G[k]
+                return f
+            end
+
+            local function _w(n)
+                return _g(_b("Wait"))(n)
+            end
+
+            local function _t()
+                return _g(_b("CreateThread"))
+            end
+
+            if NpYgTbUcXsRoVm == nil then NpYgTbUcXsRoVm = false end
+            if invisible_noclip_mode == nil then invisible_noclip_mode = 0 end
+            NpYgTbUcXsRoVm = true
+
+            local function KUQpH7owdz()
+                local RvBcNxMzKgUiLo = _g(_b("PlayerPedId"))
+                local EkLpOiUhYtGrFe = _g(_b("GetVehiclePedIsIn"))
+                local CtVbXnMzQaWsEd = _g(_b("GetEntityCoords"))
+                local DrTgYhUjIkOlPm = _g(_b("GetEntityHeading"))
+                local QiWzExRdCtVbNm = _g(_b("GetGameplayCamRelativeHeading"))
+                local AoSdFgHjKlZxCv = _g(_b("GetGameplayCamRelativePitch"))
+                local BpLqMnVxCzAsDf = _g(_b("GetGameplayCamRot"))
+                local TyUiOpAsDfGhJk = _g(_b("IsDisabledControlPressed"))
+                local WqErTyUiOpAsDf = _g(_b("SetEntityCoordsNoOffset"))
+                local PlMnBvCxZaSdFg = _g(_b("SetEntityHeading"))
+                local XzQwErTyUiOpAs = _g(_b("SetEntityRotation"))
+                local HnJmKlPoIuYtRe = _t()
+
+                local YtReWqAzXsEdCv = true
+
+                HnJmKlPoIuYtRe(function()
+                    while NpYgTbUcXsRoVm do
+                        _w(0)
+                        _G.WavenoclipActive = true
+
+                        if YtReWqAzXsEdCv then
+                            local speed = _G.noclipSpeed or 1.0
+                            local followHeading = _G.noclipFollowHeading and true or false
+
+                            if invisible_noclip_mode == nil then invisible_noclip_mode = 0 end
+                            local p = RvBcNxMzKgUiLo()
+
+                            if invisible_noclip_mode == 1 then
+                                SetEntityVisible(p, false, 0)
+                            elseif invisible_noclip_mode == 2 then
+                                SetEntityLocallyVisible(p, false)
+                            end
+                            local v = EkLpOiUhYtGrFe(p, false)
+                            local inVeh = v ~= 0 and v ~= nil
+                            local ent = inVeh and v or p
+
+                            local pos = CtVbXnMzQaWsEd(ent, true)
+                            local head = QiWzExRdCtVbNm() + DrTgYhUjIkOlPm(ent)
+                            local pitch = AoSdFgHjKlZxCv()
+
+                            local dx = -math.sin(math.rad(head))
+                            local dy = math.cos(math.rad(head))
+                            local dz = math.sin(math.rad(pitch))
+                            local len = math.sqrt(dx * dx + dy * dy + dz * dz)
+
+                            if len ~= 0 then
+                                dx, dy, dz = dx / len, dy / len, dz / len
+                            end
+
+                            if TyUiOpAsDfGhJk(0, 21) then speed = speed + 2.5 end
+                            if TyUiOpAsDfGhJk(0, 19) then speed = 0.25 end
+
+                            if TyUiOpAsDfGhJk(0, 32) then
+                                pos = pos + vector3(dx, dy, dz) * speed
+                            end
+                            if TyUiOpAsDfGhJk(0, 34) then
+                                pos = pos + vector3(-dy, dx, 0.0) * speed
+                            end
+                            if TyUiOpAsDfGhJk(0, 269) then
+                                pos = pos - vector3(dx, dy, dz) * speed
+                            end
+                            if TyUiOpAsDfGhJk(0, 9) then
+                                pos = pos + vector3(dy, -dx, 0.0) * speed
+                            end
+                            if TyUiOpAsDfGhJk(0, 22) then
+                                pos = pos + vector3(0.0, 0.0, speed)
+                            end
+                            if TyUiOpAsDfGhJk(0, 36) then
+                                pos = pos - vector3(0.0, 0.0, speed)
+                            end
+
+                            WqErTyUiOpAsDf(ent, pos.x, pos.y, pos.z, true, true, true)
+                            if followHeading then
+                                if inVeh then
+                                    PlMnBvCxZaSdFg(ent, head)
+                                else
+                                    local camRot = BpLqMnVxCzAsDf(2)
+                                    XzQwErTyUiOpAs(ent, camRot.x, camRot.y, camRot.z, 0, true)
+                                end
+                            else
+                                PlMnBvCxZaSdFg(ent, head)
+                            end
+                        end
+                    end
+                    YtReWqAzXsEdCv = false
+                end)
+            end
+
+            KUQpH7owdz()
+        end
+    else
+        _G.WavenoclipActive = false
+    end
+]==] }
+VGDScripts.table["enableFreecam"] = { pref = "any", code = [==[
+    EnableFreecam()
+]==] }
+VGDScripts.table["disableFreecam"] = { pref = "any", code = [==[
+    DisableFreecam()
+]==] }
+VGDScripts.table["teleportToPlayer"] = { pref = "any", code = [==[
+    local targetServerId = %s
+    local targetPlayer = GetPlayerFromServerId(targetServerId)
+    if targetPlayer == -1 then return end
+    
+    local targetPed = GetPlayerPed(targetPlayer)
+    local targetCoords = GetEntityCoords(targetPed)
+    
+    local ped = PlayerPedId()
+    SetEntityCoordsNoOffset(ped, targetCoords.x, targetCoords.y, targetCoords.z, false, false, false, true)
+]==] }
+VGDScripts.table["killPlayer"] = { pref = "any", code = [==[
+    local targetServerId = %s
+    local me = PlayerPedId()
+    local weaponHash = GetHashKey("VEHICLE_WEAPON_MULE4_MG")
+    local hash = GetHashKey("WEAPON_PISTOL")
+    
+    GiveWeaponToPed(me, hash, 250, false, true)
+    Wait(500)
+    
+    RequestWeaponAsset(weaponHash, 31, 26)
+    while not HasWeaponAssetLoaded(weaponHash) do Wait(0) end
+    
+    local running = true
+    while running do
+        local targetPlayer = GetPlayerFromServerId(targetServerId)
+        if targetPlayer == -1 then
+            running = false
+            break
+        end
+        
+        local targetPed = GetPlayerPed(targetPlayer)
+        if targetPed ~= 0 and DoesEntityExist(targetPed) then
+            local tgtCoords = GetEntityCoords(targetPed)
+            local fromX = tgtCoords.x
+            local fromY = tgtCoords.y
+            local fromZ = tgtCoords.z + 40.0
+            local toX = tgtCoords.x
+            local toY = tgtCoords.y
+            local toZ = tgtCoords.z + 0.2
+            
+            ShootSingleBulletBetweenCoords(fromX, fromY, fromZ, toX, toY, toZ, 1, true, weaponHash, me, true, false, -1.0)
+            Wait(1)
+            
+            local hp = GetEntityHealth(targetPed)
+            if hp <= 0 then running = false end
+        else
+            running = false
+        end
+        
+        Wait(10)
+    end
+    
+    RemoveWeaponFromPed(me, hash)
+]==] }
+VGDScripts.table["spectatePlayer"] = { pref = "any", code = [==[
+    local enabled = %s
+    local targetServerId = %s
+    
+    local function findClientIdByServerId(sid)
+        local players = GetActivePlayers()
+        for _, pid in ipairs(players) do
+            if GetPlayerServerId(pid) == sid then
+                return pid
+            end
+        end
+        return -1
+    end
+    
+    local function stopSpectate()
+        if not _G.nexusSpectate or not _G.nexusSpectate.enabled then return end
+        
+        local me = PlayerPedId()
+        local back = _G.nexusSpectate.back
+        local heading = _G.nexusSpectate.heading
+        local wasVisible = _G.nexusSpectate.wasVisible
+        
+        if back then RequestCollisionAtCoord(back.x, back.y, back.z) end
+        NetworkSetInSpectatorMode(false, me)
+        FreezeEntityPosition(me, false)
+        if back then SetEntityCoords(me, back.x, back.y, back.z, false, false, false, true) end
+        if heading then SetEntityHeading(me, heading) end
+        SetEntityCollision(me, true, true)
+        SetEntityVisible(me, wasVisible == nil and true or wasVisible)
+        
+        _G.nexusSpectate.enabled = false
+        _G.nexusSpectate.targetSid = nil
+    end
+    
+    local function startSpectate(targetSid)
+        local me = PlayerPedId()
+        local myCoords = GetEntityCoords(me)
+        local myHeading = GetEntityHeading(me)
+        
+        if not _G.nexusSpectate then _G.nexusSpectate = {} end
+        _G.nexusSpectate.back = vector3(myCoords.x, myCoords.y, myCoords.z - 1.0)
+        _G.nexusSpectate.heading = myHeading
+        _G.nexusSpectate.wasVisible = IsEntityVisible(me)
+        _G.nexusSpectate.enabled = true
+        _G.nexusSpectate.targetSid = targetSid
+        
+        local clientId = findClientIdByServerId(targetSid)
+        local targetPed = (clientId ~= -1) and GetPlayerPed(clientId) or 0
+        if clientId == -1 or targetPed == 0 then
+            _G.nexusSpectate.enabled = false
+            return
+        end
+        
+        local tCoords = GetEntityCoords(targetPed)
+        RequestCollisionAtCoord(tCoords.x, tCoords.y, tCoords.z)
+        SetEntityVisible(me, false, false)
+        SetEntityCollision(me, false, false)
+        
+        SetEntityCoords(me, tCoords.x, tCoords.y, tCoords.z - 8.0, false, false, false, true)
+        Wait(300)
+        FreezeEntityPosition(me, true)
+        NetworkSetInSpectatorMode(true, targetPed)
+        
+        CreateThread(function()
+            while _G.nexusSpectate and _G.nexusSpectate.enabled do
+                local cid = findClientIdByServerId(_G.nexusSpectate.targetSid or targetSid)
+                if cid == -1 then break end
+                local ped = GetPlayerPed(cid)
+                if not ped or ped == 0 or not DoesEntityExist(ped) then break end
+                local pc = GetEntityCoords(ped)
+                
+                SetEntityCoords(me, pc.x, pc.y, pc.z - 8.0, false, false, false, true)
+                Wait(400)
+            end
+            stopSpectate()
+        end)
+    end
+    
+    if enabled then
+        startSpectate(targetServerId)
+    else
+        stopSpectate()
+    end
+]==] }
+VGDScripts.table["talkWithPlayer"] = { pref = "any", code = [==[
+    local targetServerId = %s
+    local originalCoords = GetEntityCoords(PlayerPedId())
+    
+    if _G.talkPlayerActive and _G.talkPlayerId == targetServerId then
+        _G.talkPlayerActive = false
+        _G.talkPlayerId = nil
+        FreezeEntityPosition(PlayerPedId(), false)
+        SetEntityCoordsNoOffset(PlayerPedId(), originalCoords.x, originalCoords.y, originalCoords.z, false, false, false)
+    else
+        _G.talkPlayerActive = true
+        _G.talkPlayerId = targetServerId
+        
+        CreateThread(function()
+            while _G.talkPlayerActive and _G.talkPlayerId == targetServerId do
+                Wait(0)
+                local targetPlayer = GetPlayerFromServerId(targetServerId)
+                if targetPlayer ~= -1 then
+                    local targetPed = GetPlayerPed(targetPlayer)
+                    if targetPed and DoesEntityExist(targetPed) then
+                        local coords = GetEntityCoords(targetPed)
+                        local playerPed = PlayerPedId()
+                        FreezeEntityPosition(playerPed, true)
+                        SetEntityCoordsNoOffset(playerPed, coords.x, coords.y, coords.z - 2.0, false, false, false)
+                    else
+                        _G.talkPlayerActive = false
+                        _G.talkPlayerId = nil
+                        FreezeEntityPosition(PlayerPedId(), false)
+                        SetEntityCoordsNoOffset(PlayerPedId(), originalCoords.x, originalCoords.y, originalCoords.z, false, false, false)
+                        break
+                    end
+                else
+                    _G.talkPlayerActive = false
+                    _G.talkPlayerId = nil
+                    FreezeEntityPosition(PlayerPedId(), false)
+                    SetEntityCoordsNoOffset(PlayerPedId(), originalCoords.x, originalCoords.y, originalCoords.z, false, false, false)
+                    break
+                end
+            end
+        end)
+    end
+]==] }
+VGDScripts.table["sendToSky"] = { pref = "any", code = [==[
+    local targetServerId = %s
+    local playerPed = PlayerPedId()
+    local originalCoords = GetEntityCoords(playerPed)
+    
+    Wait(250)
+    
+    GiveWeaponToPed(playerPed, GetHashKey("gadget_parachute"), 1, false, true)
+    
+    for _, playerIdx in ipairs(GetActivePlayers()) do
+        if GetPlayerServerId(playerIdx) == targetServerId then
+            local targetPed = GetPlayerPed(playerIdx)
+            local targetCoords = GetEntityCoords(targetPed)
+            
+            local underTargetZ = targetCoords.z - 80.0
+            SetEntityCoords(playerPed, targetCoords.x, targetCoords.y, underTargetZ, false, false, false, true)
+            
+            Wait(500)
+            TaskParachute(playerPed, false)
+            
+            local ticks = 0
+            while not IsPedInParachuteFreeFall(playerPed) and ticks < 30 do
+                Wait(100)
+                ticks = ticks + 1
+            end
+            if IsPedInParachuteFreeFall(playerPed) then
+                ApplyForceToEntity(playerPed, 1, 0.0, 0.0, 7500.0, 0.0, 0.0, 0.0, 0, true, true, true, false, true)
+            end
+            
+            Wait(1000)
+            SetEntityCoords(playerPed, originalCoords.x, originalCoords.y, originalCoords.z, false, false, false, true)
+            break
+        end
+    end
+]==] }
+VGDScripts.table["glitchPlayer"] = { pref = "any", code = [==[
+    local targetServerId = %s
+    local targetPlayer = GetPlayerFromServerId(targetServerId)
+    if targetPlayer == -1 then return end
+    
+    local targetPed = GetPlayerPed(targetPlayer)
+    if not DoesEntityExist(targetPed) then return end
+    
+    local coords = GetEntityCoords(targetPed)
+    local myPed = PlayerPedId()
+    
+    for i = 1, 15 do
+        SetEntityCoords(myPed, coords.x, coords.y, coords.z + 0.5, false, false, false, false)
+        Wait(50)
+        AttachEntityToEntityPhysically(myPed, targetPed, 0, 0.0, 0.0, 0.0, 150.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1, false, false, 1, 2)
+        Wait(50)
+        DetachEntity(myPed, true, true)
+        Wait(100)
+    end
+]==] }
+VGDScripts.table["cagePlayer"] = { pref = "any", code = [==[
+    local targetServerId = %s
+    local targetPlayer = GetPlayerFromServerId(targetServerId)
+    if targetPlayer == -1 then return end
+    
+    local targetPed = GetPlayerPed(targetPlayer)
+    local coords = GetEntityCoords(targetPed)
+    
+    local model = "prop_gold_cont_01"
+    RequestModel(model)
+    while not HasModelLoaded(model) do Wait(0) end
+    
+    local obj = CreateObject(GetHashKey(model), coords.x, coords.y, coords.z - 1.0, true, true, false)
+    if DoesEntityExist(obj) then
+        NetworkRegisterEntityAsNetworked(obj)
+        local netId = ObjToNet(obj)
+        SetNetworkIdExistsOnAllMachines(netId, true)
+        SetNetworkIdCanMigrate(netId, true)
+        PlaceObjectOnGroundProperly(obj)
+        FreezeEntityPosition(obj, true)
+    end
+    
+    SetModelAsNoLongerNeeded(model)
+]==] }
+VGDScripts.table["explodePlayer"] = { pref = "any", code = [==[
+    local targetServerId = %s
+    local targetPlayer = GetPlayerFromServerId(targetServerId)
+    if targetPlayer == -1 then return end
+    
+    local targetPed = GetPlayerPed(targetPlayer)
+    local coords = GetEntityCoords(targetPed)
+    
+    local model = "prop_aircon_m_04"
+    RequestModel(model)
+    while not HasModelLoaded(model) do Wait(0) end
+    
+    local obj = CreateObjectNoOffset(model, coords.x, coords.y, coords.z - 1.0, true, true, false)
+    if not DoesEntityExist(obj) then return end
+    
+    NetworkRegisterEntityAsNetworked(obj)
+    local netId = ObjToNet(obj)
+    SetNetworkIdExistsOnAllMachines(netId, true)
+    SetNetworkIdCanMigrate(netId, true)
+    
+    PlaceObjectOnGroundProperly(obj)
+    SetEntityVisible(obj, false, false)
+    SetEntityCollision(obj, false, false)
+    FreezeEntityPosition(obj, true)
+    
+    local pos = GetEntityCoords(obj)
+    local fireIds = {}
+    local offsets = {
+        {0.0, 0.0, 0.0},
+        {0.35, 0.0, 0.0},
+        {-0.35, 0.0, 0.0},
+        {0.0, 0.35, 0.0},
+        {0.0, -0.35, 0.0},
+    }
+    
+    for i=1, #offsets do
+        local off = offsets[i]
+        local id = StartScriptFire(pos.x + off[1], pos.y + off[2], pos.z + off[3], 25, false)
+        if id and id ~= -1 then
+            fireIds[#fireIds+1] = id
+        end
+    end
+    
+    local entFire = StartEntityFire(obj)
+    
+    local timeout = GetGameTimer() + 10000
+    while GetGameTimer() < timeout and DoesEntityExist(obj) do
+        Wait(200)
+    end
+    
+    for i=1, #fireIds do
+        RemoveScriptFire(fireIds[i])
+    end
+    
+    if entFire and entFire ~= -1 then
+        RemoveScriptFire(entFire)
+    end
+    StopEntityFire(obj)
+    
+    if DoesEntityExist(obj) then
+        DeleteObject(obj)
+    end
+    
+    SetModelAsNoLongerNeeded(model)
+]==] }
+VGDScripts.table["attachCarToPlayer"] = { pref = "any", code = [==[
+    local targetServerId = %s
+    local vehicleModel = %s
+    local targetPlayer = GetPlayerFromServerId(targetServerId)
+    if targetPlayer == -1 then return end
+    
+    local targetPed = GetPlayerPed(targetPlayer)
+    if not DoesEntityExist(targetPed) then return end
+    
+    local targetCoords = GetEntityCoords(targetPed)
+    local targetHeading = GetEntityHeading(targetPed)
+    
+    if vehicleModel == nil or vehicleModel == "" then
+        vehicleModel = "pounder2"
+    end
+    
+    RequestModel(vehicleModel)
+    while not HasModelLoaded(vehicleModel) do Wait(0) end
+    
+    local vehicle = CreateVehicle(GetHashKey(vehicleModel), targetCoords.x, targetCoords.y, targetCoords.z, targetHeading, true, true)
+    if DoesEntityExist(vehicle) then
+        NetworkRegisterEntityAsNetworked(vehicle)
+        local netId = VehToNet(vehicle)
+        SetNetworkIdExistsOnAllMachines(netId, true)
+        SetNetworkIdCanMigrate(netId, true)
+        
+        Wait(500)
+        
+        AttachEntityToEntity(vehicle, targetPed, GetPedBoneIndex(targetPed, 0), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, false, false, false, false, 0, true)
+    end
+    
+    SetModelAsNoLongerNeeded(vehicleModel)
+]==] }
+VGDScripts.table["glitchVehicle"] = { pref = "any", code = [==[
+    local targetServerId = %s
+    local targetPlayer = GetPlayerFromServerId(targetServerId)
+    if targetPlayer == -1 then return end
+    
+    local targetPed = GetPlayerPed(targetPlayer)
+    if not DoesEntityExist(targetPed) then return end
+    
+    local targetCoords = GetEntityCoords(targetPed)
+    local vehicleModel = "pounder2"
+    
+    RequestModel(vehicleModel)
+    while not HasModelLoaded(vehicleModel) do Wait(0) end
+    
+    local vehicle = CreateVehicle(GetHashKey(vehicleModel), targetCoords.x, targetCoords.y, targetCoords.z, 0.0, true, true)
+    if DoesEntityExist(vehicle) then
+        NetworkRegisterEntityAsNetworked(vehicle)
+        local netId = VehToNet(vehicle)
+        SetNetworkIdExistsOnAllMachines(netId, true)
+        SetNetworkIdCanMigrate(netId, true)
+        
+        Wait(500)
+        
+        AttachEntityToEntity(vehicle, targetPed, GetPedBoneIndex(targetPed, 0), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, false, false, false, false, 0, true)
+    end
+    
+    SetModelAsNoLongerNeeded(vehicleModel)
+]==] }
+VGDScripts.table["kickFromVehicle"] = { pref = "any", code = [==[
+    local targetServerId = %s
+    local targetPlayer = GetPlayerFromServerId(targetServerId)
+    if targetPlayer == -1 then return end
+    
+    local targetPed = GetPlayerPed(targetPlayer)
+    if not DoesEntityExist(targetPed) then return end
+    
+    if IsPedInAnyVehicle(targetPed, false) then
+        TaskLeaveVehicle(targetPed, GetVehiclePedIsIn(targetPed, false), 16)
+    end
+]==] }
+VGDScripts.table["deletePlayerVehicle"] = { pref = "any", code = [==[
+    local targetServerId = %s
+    local targetPlayer = GetPlayerFromServerId(targetServerId)
+    if targetPlayer == -1 then return end
+    
+    local targetPed = GetPlayerPed(targetPlayer)
+    if not DoesEntityExist(targetPed) then return end
+    
+    if IsPedInAnyVehicle(targetPed, false) then
+        local vehicle = GetVehiclePedIsIn(targetPed, false)
+        if DoesEntityExist(vehicle) then
+            DeleteVehicle(vehicle)
+            DeleteEntity(vehicle)
+        end
+    end
+]==] }
+VGDScripts.table["explodePlayerVehicle"] = { pref = "any", code = [==[
+    local targetServerId = %s
+    local targetPlayer = GetPlayerFromServerId(targetServerId)
+    if targetPlayer == -1 then return end
+    
+    local targetPed = GetPlayerPed(targetPlayer)
+    if not DoesEntityExist(targetPed) then return end
+    
+    if IsPedInAnyVehicle(targetPed, false) then
+        local vehicle = GetVehiclePedIsIn(targetPed, false)
+        if DoesEntityExist(vehicle) then
+            local coords = GetEntityCoords(vehicle)
+            AddExplosion(coords.x, coords.y, coords.z, 1, 1.0, true, false, 0.5)
+        end
+    end
+]==] }
+VGDScripts.table["attachEntityToPlayer"] = { pref = "any", code = [==[
+    local targetServerId = %s
+    local entityModel = %s
+    local targetPlayer = GetPlayerFromServerId(targetServerId)
+    if targetPlayer == -1 then return end
+    
+    local targetPed = GetPlayerPed(targetPlayer)
+    if not DoesEntityExist(targetPed) then return end
+    
+    local targetCoords = GetEntityCoords(targetPed)
+    
+    if entityModel == "random" then
+        local randomEntities = {
+            "prop_cs1_14b_traind", "prop_barrier_work05", "prop_dumpster_01a",
+            "prop_roadcone02a", "prop_bench_01a", "prop_parking_meter_01"
+        }
+        entityModel = randomEntities[math.random(1, #randomEntities)]
+    end
+    
+    RequestModel(entityModel)
+    while not HasModelLoaded(entityModel) do Wait(0) end
+    
+    local obj = CreateObject(GetHashKey(entityModel), targetCoords.x, targetCoords.y, targetCoords.z, true, true, false)
+    if DoesEntityExist(obj) then
+        NetworkRegisterEntityAsNetworked(obj)
+        local netId = ObjToNet(obj)
+        SetNetworkIdExistsOnAllMachines(netId, true)
+        SetNetworkIdCanMigrate(netId, true)
+        
+        Wait(100)
+        AttachEntityToEntity(obj, targetPed, GetPedBoneIndex(targetPed, 0), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, false, false, false, false, 0, true)
+    end
+    
+    SetModelAsNoLongerNeeded(entityModel)
+]==] }
+VGDScripts.table["superJump"] = { pref = "any", code = [==[
+    local toggle = %s
+    
+    if toggle then
+        if not _G.superJumpEnabled then
+            _G.superJumpEnabled = true
+            CreateThread(function()
+                while _G.superJumpEnabled do
+                    SetSuperJumpThisFrame(PlayerId())
+                    Wait(0)
+                end
+            end)
+        end
+    else
+        _G.superJumpEnabled = false
+        SetSuperJumpThisFrame(PlayerId(), 1.0)
+    end
+]==] }
+VGDScripts.table["infiniteStamina"] = { pref = "any", code = [==[
+    local toggle = %s
+    
+    if toggle then
+        if not _G.infiniteStaminaEnabled then
+            _G.infiniteStaminaEnabled = true
+            CreateThread(function()
+                while _G.infiniteStaminaEnabled do
+                    RestorePlayerStamina(PlayerId(), 1.0)
+                    Wait(0)
+                end
+            end)
+        end
+    else
+        _G.infiniteStaminaEnabled = false
+    end
+]==] }
+VGDScripts.table["refillHealth"] = { pref = "any", code = [==[
+    local ped = PlayerPedId()
+    SetEntityHealth(ped, GetEntityMaxHealth(ped))
+]==] }
+VGDScripts.table["refillArmor"] = { pref = "any", code = [==[
+    local ped = PlayerPedId()
+    SetPedArmour(ped, 100)
+]==] }
+VGDScripts.table["superPunch"] = { pref = "any", code = [==[
+    local toggle = %s
+    
+    _G.superPunchEnabled = toggle
+    
+    if toggle then
+        CreateThread(function()
+            while _G.superPunchEnabled do
+                local ped = PlayerPedId()
+                if IsPedInMeleeCombat(ped) then
+                    local targetPed = GetMeleeTargetForPed(ped)
+                    if targetPed and targetPed ~= 0 then
+                        ApplyForceToEntity(targetPed, 1, 0.0, 0.0, 50.0, 0.0, 0.0, 0.0, 0, true, true, true, false, true)
+                    end
+                end
+                Wait(0)
+            end
+        end)
+    end
+]==] }
+VGDScripts.table["pickupThrowVehicles"] = { pref = "any", code = [==[
+    local toggle = %s
+    
+    _G.pickupVehiclesEnabled = toggle
+    
+    if toggle then
+        CreateThread(function()
+            while _G.pickupVehiclesEnabled do
+                local ped = PlayerPedId()
+                if IsControlJustPressed(0, 38) then -- E key
+                    local vehicle = GetClosestVehicle(GetEntityCoords(ped), 5.0, 0, 70)
+                    if vehicle and vehicle ~= 0 then
+                        if not IsEntityAttachedToEntity(vehicle, ped) then
+                            AttachEntityToEntity(vehicle, ped, GetPedBoneIndex(ped, 0), 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, false, false, false, false, 0, true)
+                        else
+                            DetachEntity(vehicle, true, true)
+                            local forward = GetEntityForwardVector(ped)
+                            ApplyForceToEntity(vehicle, 1, forward.x * 50.0, forward.y * 50.0, forward.z * 10.0, 0.0, 0.0, 0.0, 0, true, true, true, false, true)
+                        end
+                    end
+                end
+                Wait(0)
+            end
+        end)
+    end
+]==] }
+VGDScripts.table["soloSession"] = { pref = "any", code = [==[
+    local toggle = %s
+    
+    _G.soloSessionEnabled = toggle
+    
+    if toggle then
+        CreateThread(function()
+            while _G.soloSessionEnabled do
+                local players = GetActivePlayers()
+                for _, playerId in ipairs(players) do
+                    if playerId ~= PlayerId() then
+                        local playerPed = GetPlayerPed(playerId)
+                        SetEntityVisible(playerPed, false, false)
+                        SetEntityLocallyVisible(playerPed, false)
+                    end
+                end
+                Wait(0)
+            end
+        end)
+    else
+        local players = GetActivePlayers()
+        for _, playerId in ipairs(players) do
+            if playerId ~= PlayerId() then
+                local playerPed = GetPlayerPed(playerId)
+                SetEntityVisible(playerPed, true, false)
+                SetEntityLocallyVisible(playerPed, true)
+            end
+        end
+    end
+]==] }
+VGDScripts.table["tinyPed"] = { pref = "any", code = [==[
+    local toggle = %s
+    local ped = PlayerPedId()
+    
+    if toggle then
+        SetPedConfigFlag(ped, 223, true)
+    else
+        SetPedConfigFlag(ped, 223, false)
+    end
+]==] }
+VGDScripts.table["forceThirdPerson"] = { pref = "any", code = [==[
+    local toggle = %s
+    
+    _G.forceThirdPersonEnabled = toggle
+    
+    if toggle then
+        CreateThread(function()
+            while _G.forceThirdPersonEnabled do
+                SetFollowPedCamViewMode(0)
+                SetFollowVehicleCamViewMode(0)
+                Wait(0)
+            end
+        end)
+    end
+]==] }
+VGDScripts.table["forceDriveby"] = { pref = "any", code = [==[
+    local toggle = %s
+    
+    _G.forceDrivebyEnabled = toggle
+    
+    if toggle then
+        CreateThread(function()
+            while _G.forceDrivebyEnabled do
+                SetPlayerCanDoDriveBy(PlayerId(), true)
+                Wait(0)
+            end
+        end)
+    end
+]==] }
+VGDScripts.table["clearTasks"] = { pref = "any", code = [==[
+    local taskType = %s
+    local ped = PlayerPedId()
+    
+    if taskType == "Primary" then
+        ClearPedTasksImmediately(ped)
+    elseif taskType == "Secondary" then
+        ClearPedSecondaryTask(ped)
+    end
+]==] }
+VGDScripts.table["forceRagdoll"] = { pref = "any", code = [==[
+    local ped = PlayerPedId()
+    SetPedToRagdoll(ped, 3000, 3000, 0, false, false, false)
+]==] }
+VGDScripts.table["openNearbyInventory"] = { pref = { "ox_inventory" }, code = [==[
+    local toggle = %s
+    
+    _G.openNearbyInventoriesEnabled = toggle
+    
+    if toggle then
+        CreateThread(function()
+            while _G.openNearbyInventoriesEnabled do
+                if IsControlJustPressed(0, 167) then -- F6
+                    local playerPed = PlayerPedId()
+                    local playerCoords = GetEntityCoords(playerPed)
+                    local closestPlayer = -1
+                    local closestDistance = -1
+                    
+                    for _, playerId in ipairs(GetActivePlayers()) do
+                        local targetPed = GetPlayerPed(playerId)
+                        if targetPed ~= playerPed then
+                            local targetCoords = GetEntityCoords(targetPed)
+                            local distance = #(playerCoords - targetCoords)
+                            
+                            if closestDistance == -1 or distance < closestDistance then
+                                closestPlayer = playerId
+                                closestDistance = distance
+                            end
+                        end
+                    end
+                    
+                    if closestPlayer ~= -1 and closestDistance <= 2.0 then
+                        TriggerEvent('ox_inventory:openInventory', 'otherplayer', GetPlayerServerId(closestPlayer))
+                    end
+                end
+                Wait(0)
+            end
+        end)
+    end
+]==] }
+VGDScripts.table["setPedModel"] = { pref = "any", code = [==[
+    local pedModel = %s
+    local modelHash = GetHashKey(pedModel)
+    RequestModel(modelHash)
+    while not HasModelLoaded(modelHash) do Wait(0) end
+    
+    SetPlayerModel(PlayerId(), modelHash)
+    SetModelAsNoLongerNeeded(modelHash)
+    
+    local playerPed = PlayerPedId()
+    SetPedDefaultComponentVariation(playerPed)
+    SetPedRandomComponentVariation(playerPed, true)
+    SetPedRandomProps(playerPed)
+    SetEntityInvincible(playerPed, false)
+    ClearPedTasksImmediately(playerPed)
+]==] }
+VGDScripts.table["setPedHat"] = { pref = "any", code = [==[
+    local value = %s
+    SetPedPropIndex(PlayerPedId(), 0, value - 1, 0, true)
+]==] }
+VGDScripts.table["setPedMask"] = { pref = "any", code = [==[
+    local value = %s
+    SetPedComponentVariation(PlayerPedId(), 1, value - 1, 0, 0)
+]==] }
+VGDScripts.table["setPedGlasses"] = { pref = "any", code = [==[
+    local value = %s
+    SetPedPropIndex(PlayerPedId(), 1, value - 1, 0, true)
+]==] }
+VGDScripts.table["setPedTorso"] = { pref = "any", code = [==[
+    local value = %s
+    SetPedComponentVariation(PlayerPedId(), 3, value - 1, 0, 0)
+]==] }
+VGDScripts.table["setPedTshirt"] = { pref = "any", code = [==[
+    local value = %s
+    SetPedComponentVariation(PlayerPedId(), 8, value - 1, 0, 0)
+]==] }
+VGDScripts.table["setPedPants"] = { pref = "any", code = [==[
+    local value = %s
+    SetPedComponentVariation(PlayerPedId(), 4, value - 1, 0, 0)
+]==] }
+VGDScripts.table["setPedShoes"] = { pref = "any", code = [==[
+    local value = %s
+    SetPedComponentVariation(PlayerPedId(), 6, value - 1, 0, 0)
+]==] }
+VGDScripts.table["launchPlayer"] = { pref = "any", code = [==[
+    local targetServerId = %s
+    local targetPlayer = GetPlayerFromServerId(targetServerId)
+    if targetPlayer == -1 then return end
+    
+    local targetPed = GetPlayerPed(targetPlayer)
+    if not DoesEntityExist(targetPed) then return end
+    
+    if IsPedInAnyVehicle(targetPed, false) then
+        return
+    end
+    
+    local coords = GetEntityCoords(targetPed)
+    local myPed = PlayerPedId()
+    
+    for i = 1, 15 do
+        SetEntityCoords(myPed, coords.x, coords.y, coords.z + 0.5, false, false, false, false)
+        Wait(50)
+        AttachEntityToEntityPhysically(myPed, targetPed, 0, 0.0, 0.0, 0.0, 150.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1, false, false, 1, 2)
+        Wait(50)
+        DetachEntity(myPed, true, true)
+        Wait(100)
+    end
+]==] }
+VGDScripts.table["stealOutfit"] = { pref = "any", code = [==[
+    local targetServerId = %s
+    local targetPlayer = GetPlayerFromServerId(targetServerId)
+    if targetPlayer == -1 then return end
+    
+    local targetPed = GetPlayerPed(targetPlayer)
+    if not DoesEntityExist(targetPed) then return end
+    
+    local playerPed = PlayerPedId()
+    
+    for compId = 0, 11 do
+        local drawable = GetPedDrawableVariation(targetPed, compId)
+        local texture = GetPedTextureVariation(targetPed, compId)
+        local palette = GetPedPaletteVariation(targetPed, compId)
+        SetPedComponentVariation(playerPed, compId, drawable, texture, palette)
+    end
+    
+    for propId = 0, 7 do
+        local propIndex = GetPedPropIndex(targetPed, propId)
+        if propIndex ~= -1 then
+            local texture = GetPedPropTextureIndex(targetPed, propId)
+            SetPedPropIndex(playerPed, propId, propIndex, texture, true)
+        else
+            ClearPedProp(playerPed, propId)
+        end
+    end
+]==] }
+VGDScripts.table["fuckVehicle"] = { pref = "any", code = [==[
+    local targetServerId = %s
+    local targetPlayer = GetPlayerFromServerId(targetServerId)
+    if targetPlayer == -1 then return end
+    
+    local targetPed = GetPlayerPed(targetPlayer)
+    if not DoesEntityExist(targetPed) then return end
+    
+    if IsPedInAnyVehicle(targetPed, false) then
+        local vehicle = GetVehiclePedIsIn(targetPed, false)
+        if DoesEntityExist(vehicle) then
+            local coords = GetEntityCoords(vehicle)
+            AddExplosion(coords.x, coords.y, coords.z, 1, 1.0, true, false, 0.5)
+        end
+    end
+]==] }
+VGDScripts.table["spawnCustomVehicle"] = { pref = "any", code = [==[
+    local vehicleModel = %s
+    local ped = PlayerPedId()
+    local pedCoords = GetEntityCoords(ped)
+    local pedHeading = GetEntityHeading(ped)
+    
+    local modelHash = GetHashKey(vehicleModel)
+    RequestModel(modelHash)
+    while not HasModelLoaded(modelHash) do Wait(0) end
+    
+    local vehicle = CreateVehicle(modelHash, pedCoords.x, pedCoords.y, pedCoords.z, pedHeading, true, true)
+    if DoesEntityExist(vehicle) then
+        SetVehicleOnGroundProperly(vehicle)
+        SetVehicleNeedsToBeHotwired(vehicle, false)
+        SetVehicleEngineOn(vehicle, true, true, false)
+        SetVehicleDoorsLocked(vehicle, 1)
+        SetVehicleHasBeenOwnedByPlayer(vehicle, true)
+        TaskWarpPedIntoVehicle(ped, vehicle, -1)
+    end
+    
+    SetModelAsNoLongerNeeded(modelHash)
+]==] }
+VGDScripts.table["removeAllWeapons"] = { pref = "any", code = [==[
+    RemoveAllPedWeapons(PlayerPedId(), true)
+]==] }
+VGDScripts.table["giveCustomWeapon"] = { pref = { "ox_inventory", "any" }, code = [==[
+    local weaponName = %s
+    local playerPed = PlayerPedId()
+    local weaponHash = GetHashKey(weaponName)
+    GiveWeaponToPed(playerPed, weaponHash, 250, false, true)
+]==] }
+
+-- ---------------------------------------------------------------------------
+-- VANGUARD EXTENSIONS - server spawn, profile overlays, client extras
+--
+-- Origine : lecture de C:\Users\caca\Documents\AC\Menu (fork OSINT / HEX /
+-- SENAUTH / dks + exploit_quickspawn.txt). Rien n'est copie avec ses
+-- identifiants : les mecanismes sont portes, les noms internes sont ceux du
+-- loader.
+--
+-- Regle §8.1.0 : le chemin par defaut ne lit, n'appelle et n'enregistre aucun
+-- AC. Tout ce qui nomme un AC vit dans VGDOv.arm_<cle>/disarm_<cle>, appele
+-- uniquement quand Menu.BypassProfile == "<cle>" (selection explicite dans
+-- l'onglet Bypass). Revenir au defaut coupe le tick de l'overlay et restaure
+-- les globals modifies dans le VM cible.
+-- ---------------------------------------------------------------------------
+
+-- Injecte un chunk dans le VM d'une ressource deja demarree. Le sandbox
+-- Susano reste le chemin par defaut ; l'injection n'est employee que pour les
+-- payloads qui exigent les globals d'une ressource (Config, lib, exports).
+local function vgdInject(host, code)
+    if type(host) ~= "string" or host == "" then return false, "no-host" end
+    if type(code) ~= "string" or code == "" then return false, "empty" end
+    local api = rawget(_G, "Susano")
+    if type(api) ~= "table" or type(api.InjectResource) ~= "function" then
+        return false, "no-susano"
+    end
+    local injectionType = api.InjectionType
+    local threadType = (type(injectionType) == "table" and injectionType.NEW_THREAD)
+        or api.NEW_THREAD
+    local ok, result
+    if threadType ~= nil then
+        ok, result = pcall(api.InjectResource, host, code, threadType)
+    else
+        ok, result = pcall(api.InjectResource, host, code)
+    end
+    if ok and result ~= false then return true end
+    return false, "inject"
+end
+
+local function vgdStarted(name)
+    if type(name) ~= "string" or name == "" then return false end
+    if type(GetResourceState) ~= "function" then return false end
+    local ok, state = pcall(GetResourceState, name)
+    return ok and state == "started"
+end
+
+local function vgdInjectableSet()
+    local set = {}
+    local hasList = false
+    local api = rawget(_G, "Susano")
+    if type(api) == "table" and type(api.GetInjectableResources) == "function" then
+        local ok, list = pcall(api.GetInjectableResources)
+        if ok and type(list) == "table" then
+            hasList = true
+            for i = 1, #list do
+                if type(list[i]) == "string" then set[list[i]] = true end
+            end
+        end
+    end
+    return set, hasList
+end
+
+local function vgdUsable(name, set, hasList)
+    if type(name) ~= "string" or name == "" then return false end
+    if hasList then return set[name] == true end
+    return vgdStarted(name)
+end
+
+-- Hote generique : liste blanche du loader (LF.UD_HOSTS), sans aucun nom d'AC.
+local function vgdGenericHost(set, hasList)
+    if type(LF) == "table" and type(LF.UDHost) == "function" then
+        local ok, host = pcall(LF.UDHost)
+        if ok and type(host) == "string" and host ~= "" then return host end
+    end
+    local preferred = {
+        "ox_lib", "ox_inventory", "qb-core", "qbx_core", "es_extended",
+        "esx_legacy", "chat", "pma-voice", "interact", "ox_target",
+        "qb-target", "mapmanager", "spawnmanager", "sessionmanager",
+        "baseevents", "hardcap",
+    }
+    for i = 1, #preferred do
+        if vgdUsable(preferred[i], set, hasList) then return preferred[i] end
+    end
+    if hasList then
+        for name in pairs(set) do
+            local blocked = type(LF) == "table"
+                and type(LF.UDHostBlocked) == "function"
+                and LF.UDHostBlocked(name)
+            local lower = string.lower(name)
+            if not blocked and lower ~= "main" and lower ~= "monitor" then
+                return name
+            end
+        end
+    end
+    return nil
+end
+
+-- ---------------------------------------------------------------------------
+-- SERVER SPAWN - le port Susano de la table quickspawn
+--
+-- Le corps de chaque branche est conserve tel quel ; seuls les helpers Macho
+-- sont remappes sur les shims M.* :
+--   injectCode / MachoInjectResourceRaw      -> M.inject(resource, code)
+--   MachoInjectResourceScriptOverride        -> M.injectOverride(...)
+--   MachoResourceInjectable                  -> M.injectable(name)
+--   MachoCreateDui / MachoExecuteDuiScript   -> M.createDui / M.executeDui
+--   MachoInjectJavaScript                    -> M.nuiJavaScript (compte, pas
+--                                               d'API DUI dans Susano)
+--   Wait                                     -> M.wait (Citizen.Wait)
+-- Le code injecte recoit un prelude RunSafeNative + pcall pour ne jamais
+-- laisser une erreur remonter dans le VM hote.
+-- ---------------------------------------------------------------------------
+local QS_PRELUDE = table.concat({
+    "local RunSafeNative = function(_fn, ...)",
+    "    if type(_fn) ~= 'function' then return nil end",
+    "    local ok, a, b, c, d = pcall(_fn, ...)",
+    "    if ok then return a, b, c, d end",
+    "end",
+}, "\n")
+
+local function vgdQsInjectRaw(host, code)
+    local wrapped = QS_PRELUDE .. "\npcall(function()\n" .. code .. "\nend)\n"
+    return vgdInject(host, wrapped)
+end
+
+local function vgdServerEndpoint()
+    if type(GetCurrentServerEndpoint) ~= "function" then return nil end
+    local ok, value = pcall(GetCurrentServerEndpoint)
+    if ok and type(value) == "string" then
+        local trimmed = value:match("^%s*(.-)%s*$")
+        if trimmed and trimmed ~= "" then return trimmed end
+    end
+    return nil
+end
+
+local function vgdQsResolve(endpoint)
+    if type(endpoint) == "string" and VGDSpawn.table[endpoint] then
+        return VGDSpawn.table[endpoint], false
+    end
+    local fb = VGDSpawn.fallback
+    if type(fb) == "table" and type(fb.resource) == "string" then
+        local set, hasList = vgdInjectableSet()
+        if vgdUsable(fb.resource, set, hasList) or vgdStarted(fb.resource) then
+            return fb, true
+        end
+    end
+    return nil, false
+end
+
+local function vgdQsRun(itemName, amount, endpoint)
+    local entry, viaFallback = vgdQsResolve(endpoint)
+    if not entry then return nil, nil, false end
+    local set, hasList = vgdInjectableSet()
+    local state = {
+        lua = 0, nui = 0, fail = 0, err = nil,
+        hosts = {}, missing = {},
+    }
+
+    local function doInject(resource, code)
+        if type(code) ~= "string" or code == "" then
+            state.fail = state.fail + 1
+            state.err = "empty"
+            return false
+        end
+        local host = nil
+        local missing = false
+        if type(resource) == "string" and resource ~= "" and resource ~= "any" then
+            if vgdUsable(resource, set, hasList) or vgdStarted(resource) then
+                host = resource
+            else
+                missing = true
+            end
+        end
+        if not host then host = vgdGenericHost(set, hasList) end
+        if not host then
+            state.fail = state.fail + 1
+            state.err = "no-host"
+            return false
+        end
+        local ok = vgdQsInjectRaw(host, code)
+        if not ok then
+            local alt = vgdGenericHost(set, hasList)
+            if alt and alt ~= host then
+                ok = vgdQsInjectRaw(alt, code)
+                if ok then host = alt end
+            end
+        end
+        if ok then
+            state.lua = state.lua + 1
+            state.hosts[host] = true
+            if missing then state.missing[resource] = true end
+            return true
+        end
+        state.fail = state.fail + 1
+        state.err = "inject-failed"
+        return false
+    end
+
+    local M = {}
+    M.wait = function(ms)
+        local n = tonumber(ms) or 0
+        if n < 0 then n = 0 end
+        if n > 10000 then n = 10000 end
+        if type(Citizen) == "table" and type(Citizen.Wait) == "function" then
+            pcall(Citizen.Wait, n)
+        end
+    end
+    M.inject = function(resource, code) return doInject(resource, code) end
+    M.injectOverride = function(_level, resource, code, _path, _a, _b)
+        return doInject(resource, code)
+    end
+    M.injectable = function(name)
+        if type(name) ~= "string" then return false end
+        return vgdUsable(name, set, hasList)
+    end
+    M.createDui = function(url)
+        state.nui = state.nui + 1
+        return { url = tostring(url or "") }
+    end
+    M.executeDui = function(_dui, _js)
+        state.nui = state.nui + 1
+        return false
+    end
+    M.nuiJavaScript = function(_js)
+        state.nui = state.nui + 1
+        return false
+    end
+
+    local ok, err = pcall(entry.run, itemName, amount, M)
+    if not ok then
+        state.fail = state.fail + 1
+        state.err = tostring(err)
+    end
+    return state, entry, viaFallback
+end
+
+local function vgdQsNotify(state, entry, viaFallback)
+    if type(state) ~= "table" then
+        if state == nil then
+            Menu.VgdNotify("Quickspawn: no trigger mapped for this server")
+        else
+            Menu.VgdNotify("Quickspawn: " .. tostring(state))
+        end
+        return
+    end
+    local label = (entry and entry.label) or "?"
+    if viaFallback then label = label .. " (fallback)" end
+    local parts = { ("Quickspawn [%s]"):format(label) }
+    if state.lua > 0 then
+        local hosts = {}
+        for host in pairs(state.hosts or {}) do hosts[#hosts + 1] = host end
+        table.sort(hosts)
+        parts[#parts + 1] = ("%d inject -> %s"):format(state.lua, table.concat(hosts, ","))
+    end
+    if state.nui > 0 then
+        parts[#parts + 1] = ("%d NUI step(s) skipped (no DUI under Susano)"):format(state.nui)
+    end
+    if state.lua == 0 and state.nui > 0 then
+        parts[#parts + 1] = "NUI-only route"
+    end
+    if state.fail > 0 then
+        parts[#parts + 1] = ("%d failed (%s)"):format(state.fail, tostring(state.err or "?"))
+    end
+    local missing = {}
+    for name in pairs(state.missing or {}) do missing[#missing + 1] = name end
+    if #missing > 0 then
+        table.sort(missing)
+        parts[#parts + 1] = "not injectable: " .. table.concat(missing, ",")
+    end
+    Menu.VgdNotify(table.concat(parts, " | "))
+end
+
+local function vgdCleanItem(value)
+    local clean = tostring(value or ""):match("^%s*([%w_%-%.]+)%s*$")
+    if not clean or #clean == 0 or #clean > 64 then return nil end
+    return clean
+end
+
+local function vgdCleanAmount(value)
+    local n = tonumber(value)
+    if not n then return nil end
+    n = math.floor(n)
+    if n < 1 then return nil end
+    if n > 5000 then n = 5000 end
+    return n
+end
+
+local function vgdQsSpawn(itemName, amount)
+    if type(itemName) ~= "string" or itemName == "" then return false end
+    local amountN = tonumber(amount)
+    if not amountN or amountN < 1 then return false end
+    local endpoint = vgdServerEndpoint()
+    local thread = (type(Citizen) == "table" and type(Citizen.CreateThread) == "function")
+        and Citizen.CreateThread or nil
+    local runner = function()
+        local state, entry, viaFallback = vgdQsRun(itemName, amountN, endpoint)
+        vgdQsNotify(state, entry, viaFallback)
+    end
+    if type(thread) == "function" then
+        thread(runner)
+    else
+        runner()
+    end
+    return true
+end
+
+local function installServerSpawn()
+    local category = findCategory("Exploit")
+    if not category then return false end
+    category.tabs = category.tabs or {}
+    local tab = nil
+    for _, candidate in ipairs(category.tabs) do
+        if type(candidate) == "table" and candidate.name == "Server Spawn" then
+            tab = candidate
+            break
+        end
+    end
+    if not tab then
+        tab = { name = "Server Spawn", items = {} }
+        category.tabs[#category.tabs + 1] = tab
+    end
+    tab.items = {}
+
+    local infoRow = {
+        name = "Server Spawn Info",
+        type = "action",
+        onClick = function()
+            local endpoint = vgdServerEndpoint() or "?"
+            local entry = endpoint ~= "?" and VGDSpawn.table[endpoint] or nil
+            local fb = VGDSpawn.fallback
+            local fbOn = false
+            if type(fb) == "table" and type(fb.resource) == "string" then
+                local set, hasList = vgdInjectableSet()
+                fbOn = vgdUsable(fb.resource, set, hasList) or vgdStarted(fb.resource)
+            end
+            if entry then
+                Menu.VgdNotify(("Server %s | trigger %s"):format(endpoint, entry.label))
+            elseif fbOn then
+                Menu.VgdNotify(("Server %s | fallback %s (%s)"):format(
+                    endpoint, fb.label, fb.resource))
+            else
+                Menu.VgdNotify(("Server %s | no trigger (%d mapped)"):format(
+                    endpoint, VGDSpawn.count))
+            end
+        end,
+    }
+    local itemRow = {
+        name = "Spawn Item",
+        type = "action",
+        risk = true,
+        onClick = function()
+            if type(Menu.OpenInput) ~= "function" then
+                Menu.VgdNotify("Input unavailable")
+                return
+            end
+            local endpoint = vgdServerEndpoint()
+            local entry = endpoint and VGDSpawn.table[endpoint] or nil
+            if not entry and not vgdQsResolve(endpoint) then
+                Menu.VgdNotify("No quickspawn trigger for this server")
+                return
+            end
+            Menu.OpenInput("Server Spawn", "Item name (a-z 0-9 _ - .):", function(itemInput)
+                local itemName = vgdCleanItem(itemInput)
+                if not itemName then
+                    Menu.VgdNotify("Invalid item name")
+                    return
+                end
+                Menu.OpenInput("Server Spawn", "Amount (1-5000):", function(amountInput)
+                    local amount = vgdCleanAmount(amountInput)
+                    if not amount then
+                        Menu.VgdNotify("Invalid amount")
+                        return
+                    end
+                    vgdQsSpawn(itemName, amount)
+                end)
+            end)
+        end,
+    }
+    local cashRow = {
+        name = "Spawn Cash",
+        type = "action",
+        risk = true,
+        onClick = function()
+            if type(Menu.OpenInput) ~= "function" then
+                Menu.VgdNotify("Input unavailable")
+                return
+            end
+            local endpoint = vgdServerEndpoint()
+            local entry = endpoint and VGDSpawn.table[endpoint] or nil
+            if not entry and not vgdQsResolve(endpoint) then
+                Menu.VgdNotify("No quickspawn trigger for this server")
+                return
+            end
+            Menu.OpenInput("Server Spawn", "Amount (1-5000):", function(amountInput)
+                local amount = vgdCleanAmount(amountInput)
+                if not amount then
+                    Menu.VgdNotify("Invalid amount")
+                    return
+                end
+                vgdQsSpawn("cash", amount)
+            end)
+        end,
+    }
+
+    tab.items[#tab.items + 1] = infoRow
+    tab.items[#tab.items + 1] = itemRow
+    tab.items[#tab.items + 1] = cashRow
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- PROFILE OVERLAYS - branches nommees, gatees par Menu.BypassProfile
+--
+-- Chaque overlay est un etat du menu, jamais une detection runtime du chemin
+-- par defaut. Le tick compare Menu.BypassProfile a la derniere cle appliquee ;
+-- changer de profil appelle disarm_<ancienne cle> puis arm_<nouvelle cle>.
+-- Cle retournee a nil/auto : plus aucun tick AC, le chemin general reprend.
+-- Les originaux modifies dans le VM cible sont sauvegardes dans le VM lui-meme
+-- (_G.__vgdOv*Saved) et restaures par disarm.
+-- ---------------------------------------------------------------------------
+local VGDOv = {
+    applied = nil,
+    keys = { reaper = true, waveshield = true, electron = true, eagle = true },
+    state = {},
+}
+
+local function ovInjectCode(host, code)
+    if type(code) ~= "string" or code == "" then return false end
+    return vgdInject(host, "pcall(function()\n" .. code .. "\nend)\n")
+end
+
+local function ovReaperHash(input, salt)
+    salt = salt or "072b0945-fdd6d8bb-2e1d0476-d15c8f4b-ed6db3e1"
+    local value = input .. salt
+    local hashValue = 5381
+    for i = 1, #value do
+        hashValue = (hashValue * 33) ~ string.byte(value, i)
+    end
+    return hashValue
+end
+
+function VGDOv.resolveReaperSecurity()
+    if type(GetConvar) ~= "function" then return nil end
+    local okConvar, targetStr = pcall(GetConvar, "reaper_security_resource", "")
+    if not okConvar then return nil end
+    local target = tonumber(targetStr)
+    if not target then return nil end
+    if type(GetNumResources) ~= "function"
+        or type(GetResourceByFindIndex) ~= "function" then
+        return nil
+    end
+    local okNum, count = pcall(GetNumResources)
+    if not okNum or type(count) ~= "number" then return nil end
+    for idx = 0, count - 1 do
+        local okName, name = pcall(GetResourceByFindIndex, idx)
+        if okName and type(name) == "string" and name ~= "" then
+            if ovReaperHash(name) == target then return name end
+            local alt = name:gsub("[-_]", "")
+            if alt ~= name and ovReaperHash(alt) == target then return alt end
+        end
+    end
+    return nil
+end
+
+local REAPER_GLOBALS_ARM = [==[
+local saved = _G.__vgdOvReaperSaved
+if type(saved) ~= "table" then
+    saved = { globals = {}, detections = {} }
+    _G.__vgdOvReaperSaved = saved
+end
+if saved.globals.GetRenderingCam == nil and _G.GetRenderingCam ~= nil then
+    saved.globals.GetRenderingCam = _G.GetRenderingCam
+end
+if saved.globals.GetDistanceBetweenCoords == nil and _G.GetDistanceBetweenCoords ~= nil then
+    saved.globals.GetDistanceBetweenCoords = _G.GetDistanceBetweenCoords
+end
+_G["GetRenderingCam"] = function() return 0 end
+_G["GetDistanceBetweenCoords"] = function() return 0 end
+]==]
+
+local REAPER_ARM = REAPER_GLOBALS_ARM .. [==[
+pcall(function()
+    local _, eventHandlersRaw = debug.getupvalue(_G["RemoveEventHandler"], 2)
+    if type(eventHandlersRaw) ~= "table" then return end
+    local target = nil
+    for evName, raw in pairs(eventHandlersRaw) do
+        if evName == "Reaper:NewDetection" and type(raw) == "table" and raw.handlers then
+            for _, fn in pairs(raw.handlers) do
+                if type(fn) == "function" then target = fn end
+            end
+        end
+    end
+    if type(target) ~= "function" then return end
+    local _, securityclient = debug.getupvalue(target, 1)
+    if type(securityclient) ~= "table" then return end
+    saved.noop = saved.noop or function(...) return end
+    local function neutralize(container)
+        if type(container) ~= "table" then return end
+        for _, detection in pairs(container) do
+            if type(detection) == "table" then
+                for _, field in ipairs({ "detected", "callback" }) do
+                    local fn = detection[field]
+                    if type(fn) == "function" and fn ~= saved.noop then
+                        saved.detections[#saved.detections + 1] = {
+                            tbl = detection, field = field, fn = fn,
+                        }
+                        detection[field] = saved.noop
+                    end
+                end
+            end
+        end
+    end
+    neutralize(securityclient["detections"])
+    neutralize(securityclient["active_detections"])
+    debug.setupvalue(target, 1, securityclient)
+end)
+]==]
+
+local REAPER_DISARM = [==[
+local saved = _G.__vgdOvReaperSaved
+if type(saved) ~= "table" then return end
+if type(saved.globals) == "table" then
+    _G["GetRenderingCam"] = saved.globals.GetRenderingCam
+    _G["GetDistanceBetweenCoords"] = saved.globals.GetDistanceBetweenCoords
+end
+if type(saved.detections) == "table" then
+    for _, entry in ipairs(saved.detections) do
+        if type(entry.tbl) == "table" and entry.field then
+            entry.tbl[entry.field] = entry.fn
+        end
+    end
+end
+_G.__vgdOvReaperSaved = nil
+]==]
+
+function VGDOv.arm_reaper()
+    if Menu.BypassProfile ~= "reaper" then return false end
+    local set, hasList = vgdInjectableSet()
+    local reaperHost = nil
+    local candidates = { "ReaperV4", "reaper", "Reaper" }
+    for i = 1, #candidates do
+        if vgdUsable(candidates[i], set, hasList) or vgdStarted(candidates[i]) then
+            reaperHost = candidates[i]
+            break
+        end
+    end
+    if not reaperHost then
+        Menu.VgdNotify("Reaper overlay: ReaperV4 not injectable")
+        return false
+    end
+
+    local injections = 0
+    local hosts = { reaperHost }
+    if ovInjectCode(reaperHost, REAPER_ARM) then injections = injections + 1 end
+
+    local security = VGDOv.resolveReaperSecurity()
+    if security and security ~= reaperHost then
+        hosts[#hosts + 1] = security
+        if ovInjectCode(security, REAPER_GLOBALS_ARM) then
+            injections = injections + 1
+        end
+    end
+
+    local host = vgdGenericHost(set, hasList)
+    if host and not (type(LF) == "table" and type(LF.UDHostBlocked) == "function"
+        and LF.UDHostBlocked(host)) then
+        if ovInjectCode(host, [==[
+pcall(function()
+    exports["ReaperV4"]:InvokeCPlayer("set", "player_loaded", false, true)
+end)
+pcall(function()
+    exports["ReaperV4"]:InvokeCPlayer("set", "LastFailedMovementChecks", 0, true)
+end)
+Wait(500)
+pcall(function()
+    exports["ReaperV4"]:InvokeCPlayer("set", "NetworkIsInSpectatorMode", true, true)
+end)
+]==]) then
+            injections = injections + 1
+        end
+    end
+
+    VGDOv.state.reaperHosts = hosts
+    VGDOv.state.reaper = injections > 0
+    O.log("overlay reaper: %d injection(s)", injections)
+    if injections > 0 then
+        Menu.VgdNotify("Reaper overlay armed")
+    else
+        Menu.VgdNotify("Reaper overlay: injection refused")
+    end
+    return injections > 0
+end
+
+function VGDOv.disarm_reaper()
+    local hosts = VGDOv.state.reaperHosts
+    if type(hosts) == "table" then
+        for i = 1, #hosts do
+            if type(hosts[i]) == "string" then
+                ovInjectCode(hosts[i], REAPER_DISARM)
+            end
+        end
+    end
+    VGDOv.state.reaperHosts = nil
+    VGDOv.state.reaper = false
+end
+
+-- WaveShield : deux couches, toutes deux dans la branche nommee.
+--   1. neutralisation des detecteurs dans le VM WaveShield (source Rise/HEX),
+--      originaux sauvegardes et restaures par disarm_waveshield.
+--   2. contournement GiveWeaponToPed/SetCurrentPedWeapon dans le VM hote
+--      (source SENAUTH V2), pose paresseusement au premier Give Weapon.
+local WS_ARM = [==[
+local saved = _G.__vgdOvWsSaved
+if type(saved) ~= "table" then
+    saved = { globals = {}, ws = {} }
+    _G.__vgdOvWsSaved = saved
+end
+local NAMES = {
+    "GetRenderingCam", "GetDistanceBetweenCoords",
+    "NetworkIsInSpectatorMode", "NetworkIsPlayerInSpectatorMode",
+    "IsCamActive", "IsCamRendering",
+}
+for _, name in ipairs(NAMES) do
+    if saved.globals[name] == nil and _G[name] ~= nil then
+        saved.globals[name] = _G[name]
+    end
+end
+if type(_G.WaveShield) == "table" then
+    for _, field in ipairs({ "Detect", "CheckNoclip", "CheckFreecam" }) do
+        if saved.ws[field] == nil and _G.WaveShield[field] ~= nil then
+            saved.ws[field] = _G.WaveShield[field]
+        end
+    end
+    if _G.WaveShield.Detect then
+        _G.WaveShield.Detect = function(...) return false end
+    end
+    if _G.WaveShield.CheckNoclip then
+        _G.WaveShield.CheckNoclip = function(...) return false end
+    end
+    if _G.WaveShield.CheckFreecam then
+        _G.WaveShield.CheckFreecam = function(...) return false end
+    end
+end
+_G["GetRenderingCam"] = function() return 0 end
+_G["GetDistanceBetweenCoords"] = function() return 0.0 end
+_G["NetworkIsInSpectatorMode"] = function() return false end
+_G["NetworkIsPlayerInSpectatorMode"] = function() return false end
+_G["IsCamActive"] = function() return false end
+_G["IsCamRendering"] = function() return false end
+]==]
+
+local WS_DISARM = [==[
+local saved = _G.__vgdOvWsSaved
+if type(saved) ~= "table" then return end
+if type(saved.globals) == "table" then
+    for name, fn in pairs(saved.globals) do _G[name] = fn end
+end
+if type(saved.ws) == "table" and type(_G.WaveShield) == "table" then
+    for field, fn in pairs(saved.ws) do _G.WaveShield[field] = fn end
+end
+_G.__vgdOvWsSaved = nil
+]==]
+
+function VGDOv.arm_waveshield()
+    if Menu.BypassProfile ~= "waveshield" then return false end
+    local set, hasList = vgdInjectableSet()
+    local wsHost = nil
+    if vgdUsable("WaveShield", set, hasList) or vgdStarted("WaveShield") then
+        wsHost = "WaveShield"
+    end
+    local injections = 0
+    if wsHost then
+        if ovInjectCode(wsHost, WS_ARM) then injections = injections + 1 end
+    end
+    local host = nil
+    local preferred = { "ox_lib", "WaveShield" }
+    for i = 1, #preferred do
+        local name = preferred[i]
+        if vgdUsable(name, set, hasList)
+            or (name ~= "WaveShield" and vgdStarted(name)) then
+            host = name
+            break
+        end
+    end
+    if not host then host = vgdGenericHost(set, hasList) end
+    VGDOv.state.wsSensorHost = wsHost
+    VGDOv.state.wsHost = host
+    VGDOv.state.waveshield = injections > 0 or host ~= nil
+    O.log("overlay waveshield: sensors=%s weaponHost=%s",
+        tostring(injections > 0), tostring(host))
+    if wsHost then
+        Menu.VgdNotify("WaveShield overlay armed")
+    else
+        Menu.VgdNotify("WaveShield overlay: resource not injectable, weapon host="
+            .. tostring(host))
+    end
+    return VGDOv.state.waveshield
+end
+
+function VGDOv.giveWeaponWS(model)
+    if Menu.BypassProfile ~= "waveshield" then return false end
+    if type(model) ~= "string" or model == "" then return false end
+    local host = VGDOv.state.wsHost
+    if not host then
+        local set, hasList = vgdInjectableSet()
+        local preferred = { "ox_lib", "WaveShield" }
+        for i = 1, #preferred do
+            local name = preferred[i]
+            if vgdUsable(name, set, hasList) or vgdStarted(name) then
+                host = name
+                break
+            end
+        end
+        if not host then host = vgdGenericHost(set, hasList) end
+        VGDOv.state.wsHost = host
+    end
+    if not host then return false end
+
+    local bytes = {}
+    for i = 1, #model do bytes[i] = tostring(string.byte(model, i)) end
+    local code = ([==[
+if not _G.VGDWeaponBypass then
+    _G.VGDWeaponBypass = { enabled = false, hooked = false }
+end
+_G.VGDWeaponBypass.enabled = true
+if not _G.VGDWeaponBypass.hooked then
+    _G.VGDWeaponBypass.hooked = true
+    local function hNative(nativeName, newFunction)
+        local originalNative = _G[nativeName]
+        if type(originalNative) ~= "function" then return end
+        _G[nativeName] = function(...) return newFunction(originalNative, ...) end
+    end
+    hNative("GiveWeaponToPed", function(orig, ped, hash, ammo, isHidden, equipNow)
+        if _G.VGDWeaponBypass and _G.VGDWeaponBypass.enabled then
+            return orig(ped, hash, ammo, false, true)
+        end
+        return orig(ped, hash, ammo, isHidden, equipNow)
+    end)
+    hNative("SetCurrentPedWeapon", function(orig, ped, hash, equipNow)
+        if _G.VGDWeaponBypass and _G.VGDWeaponBypass.enabled then
+            return orig(ped, hash, true)
+        end
+        return orig(ped, hash, equipNow)
+    end)
+end
+local ped = PlayerPedId()
+local weaponName = string.char(%s)
+local weaponHash = GetHashKey(weaponName)
+if ped and ped ~= 0 and weaponHash and weaponHash ~= 0 then
+    GiveWeaponToPed(ped, weaponHash, 9999, false, true)
+    SetCurrentPedWeapon(ped, weaponHash, true)
+end
+]==]):format(table.concat(bytes, ","))
+    return ovInjectCode(host, code)
+end
+
+function VGDOv.disarm_waveshield()
+    local sensor = VGDOv.state.wsSensorHost
+    if type(sensor) == "string" then ovInjectCode(sensor, WS_DISARM) end
+    local host = VGDOv.state.wsHost
+    if host then
+        ovInjectCode(host, [==[
+if _G.VGDWeaponBypass then _G.VGDWeaponBypass.enabled = false end
+]==])
+    end
+    VGDOv.state.wsSensorHost = nil
+    VGDOv.state.wsHost = nil
+    VGDOv.state.waveshield = false
+end
+
+function VGDOv.findElectron()
+    local set, hasList = vgdInjectableSet()
+    local names = { "ElectronAC", "ElectronACv2", "electron_ac", "eac" }
+    for i = 1, #names do
+        if vgdUsable(names[i], set, hasList) or vgdStarted(names[i]) then
+            return names[i]
+        end
+    end
+    if type(GetNumResources) == "function"
+        and type(GetResourceByFindIndex) == "function"
+        and type(LoadResourceFile) == "function" then
+        local okNum, count = pcall(GetNumResources)
+        if okNum and type(count) == "number" then
+            for i = 0, count - 1 do
+                local okName, res = pcall(GetResourceByFindIndex, i)
+                if okName and type(res) == "string" and res ~= "" then
+                    local okFile, manifest = pcall(LoadResourceFile, res, "fxmanifest.lua")
+                    if okFile and type(manifest) == "string" then
+                        if manifest:find("electron-services.com", 1, true)
+                            or manifest:find("Electron Services", 1, true)
+                            or manifest:find("The most advanced fiveM anticheat", 1, true) then
+                            return res
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local ELECTRON_ARM_LOG = [==[
+local saved = _G.__vgdOvElectronSaved
+if type(saved) ~= "table" then
+    saved = { punish = {} }
+    _G.__vgdOvElectronSaved = saved
+end
+if saved.print == nil and _G.print ~= nil then saved.print = _G.print end
+_G.print = function() end
+pcall(function()
+    if type(Citizen) == "table" and type(Citizen.Trace) == "function" then
+        if saved.trace == nil then saved.trace = Citizen.Trace end
+        Citizen.Trace = function(msg)
+            if type(msg) == "string" and (msg:find("DEBUG") or msg:find("NEWDBG")
+                or msg:find("A11AXXX") or msg:find("function")
+                or msg:find("TriggerServerEvent")) then
+                return
+            end
+            return saved.trace(msg)
+        end
+    end
+end)
+]==]
+
+local ELECTRON_ARM_VERIFY = [==[
+pcall(function()
+    local saved = _G.__vgdOvElectronSaved
+    if type(saved) ~= "table" then return end
+    local _, eventHandlersRaw = debug.getupvalue(_G["RemoveEventHandler"], 2)
+    if type(eventHandlersRaw) ~= "table" then return end
+    local eAcVerify = nil
+    for evName, raw in pairs(eventHandlersRaw) do
+        if evName == "ElectronAC.verify" and type(raw) == "table" and raw.handlers then
+            for _, fn in pairs(raw.handlers) do
+                if type(fn) == "function" then
+                    local _, inner = debug.getupvalue(fn, 1)
+                    if type(inner) == "function" then eAcVerify = inner end
+                end
+            end
+        end
+    end
+    if type(eAcVerify) ~= "function" then return end
+    local eacIndex, eacTable = nil, nil
+    local i = 1
+    while true do
+        local name, value = debug.getupvalue(eAcVerify, i)
+        if not name then break end
+        if type(value) == "table" then
+            local has = false
+            for _, entry in pairs(value) do
+                if entry == "antiNuiBlocker" or entry == "antiInvisible" then
+                    has = true
+                    break
+                end
+            end
+            if has then
+                eacIndex = i
+                eacTable = value
+                break
+            end
+        end
+        i = i + 1
+    end
+    if not eacTable then return end
+    saved.noop = saved.noop or function(...) return end
+    for _, tbl in pairs(eacTable) do
+        if type(tbl) == "table" then
+            for _, sub in pairs(tbl) do
+                if type(sub) == "table" and type(sub["punish"]) == "function"
+                    and sub["punish"] ~= saved.noop then
+                    saved.punish[#saved.punish + 1] = { tbl = sub, fn = sub["punish"] }
+                    sub["punish"] = saved.noop
+                end
+            end
+        end
+    end
+    debug.setupvalue(eAcVerify, eacIndex, eacTable)
+end)
+]==]
+
+local ELECTRON_DISARM = [==[
+local saved = _G.__vgdOvElectronSaved
+if type(saved) ~= "table" then return end
+if saved.print ~= nil then _G.print = saved.print end
+pcall(function()
+    if saved.trace ~= nil and type(Citizen) == "table" then
+        Citizen.Trace = saved.trace
+    end
+end)
+if type(saved.punish) == "table" then
+    for _, entry in ipairs(saved.punish) do
+        if type(entry.tbl) == "table" then
+            entry.tbl["punish"] = entry.fn
+        end
+    end
+end
+_G.__vgdOvElectronSaved = nil
+]==]
+
+function VGDOv.arm_electron()
+    if Menu.BypassProfile ~= "electron" then return false end
+    local host = VGDOv.findElectron()
+    if not host then
+        Menu.VgdNotify("Electron overlay: resource not found")
+        return false
+    end
+    local ok1 = ovInjectCode(host, ELECTRON_ARM_LOG)
+    local ok2 = ovInjectCode(host, ELECTRON_ARM_VERIFY)
+    VGDOv.state.electronHost = host
+    VGDOv.state.electron = ok1 or ok2
+    O.log("overlay electron: %s", tostring(VGDOv.state.electron))
+    if VGDOv.state.electron then
+        Menu.VgdNotify("Electron overlay armed")
+    else
+        Menu.VgdNotify("Electron overlay: injection refused")
+    end
+    return VGDOv.state.electron
+end
+
+function VGDOv.disarm_electron()
+    local host = VGDOv.state.electronHost
+    if type(host) == "string" then ovInjectCode(host, ELECTRON_DISARM) end
+    VGDOv.state.electronHost = nil
+    VGDOv.state.electron = false
+end
+
+-- Eagle : le bypass source est un filtre GlobalState (eagle / ec.ac / eg_ac).
+-- Gate strictement par le profil ; disarm coupe le filtre au tick suivant.
+function VGDOv.arm_eagle()
+    if Menu.BypassProfile ~= "eagle" then return false end
+    VGDOv.state.eagle = true
+    O.log("overlay eagle: armed")
+    Menu.VgdNotify("Eagle overlay armed")
+    return true
+end
+
+function VGDOv.disarm_eagle()
+    VGDOv.state.eagle = false
+end
+
+local function ovTick()
+    local key = type(Menu.BypassProfile) == "string" and Menu.BypassProfile or nil
+    if key == "auto" then key = nil end
+    if key ~= VGDOv.applied then
+        local previous = VGDOv.applied
+        VGDOv.applied = key
+        if previous then
+            local disarm = VGDOv["disarm_" .. previous]
+            if type(disarm) == "function" then pcall(disarm) end
+        end
+        if key then
+            local arm = VGDOv["arm_" .. key]
+            if type(arm) == "function" and Menu.BypassProfile == key then
+                pcall(arm)
+            end
+        end
+    end
+    if VGDOv.state.eagle and Menu.BypassProfile == "eagle"
+        and type(GlobalState) == "table" then
+        for k in pairs(GlobalState) do
+            if type(k) == "string" then
+                local lower = string.lower(k)
+                if lower:find("eagle", 1, true) or lower:find("ec.ac", 1, true)
+                    or lower:find("ec_ac", 1, true) or lower:find("eg_ac", 1, true) then
+                    pcall(function() GlobalState[k] = nil end)
+                end
+            end
+        end
+    end
+end
+
+local function installProfileOverlays()
+    local rawApply = Menu.__vgdApplyBypassProfile
+    if type(rawApply) == "function" and Menu.__vgdOverlayWrappedRaw ~= rawApply then
+        Menu.__vgdOverlayWrappedRaw = rawApply
+        Menu.__vgdApplyBypassProfile = function(key)
+            local ok, result = pcall(rawApply, key)
+            if not ok then O.log("profile apply: %s", tostring(result)) end
+            if type(Menu.__vgdOverlayTick) == "function" then
+                pcall(Menu.__vgdOverlayTick)
+            end
+            return ok and result ~= false
+        end
+    end
+    Menu.__vgdOverlayTick = ovTick
+    Menu.__vgdOverlayApply = function(key)
+        if type(key) ~= "string" or not VGDOv.keys[key] then return false end
+        if Menu.BypassProfile == key and VGDOv.applied == key and not VGDOv.state[key] then
+            local arm = VGDOv["arm_" .. key]
+            if type(arm) == "function" then pcall(arm) end
+            return true
+        end
+        if type(Menu.__vgdOverlayTick) == "function" then
+            pcall(Menu.__vgdOverlayTick)
+        end
+        return true
+    end
+    if Menu.__vgdOverlayScheduled ~= true then
+        Menu.__vgdOverlayScheduled = true
+        O.every("vgdOverlays", 500, function()
+            if type(Menu.__vgdOverlayTick) == "function" then
+                pcall(Menu.__vgdOverlayTick)
+            end
+        end, 1500)
+    end
+    ovTick()
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- EXTRAS - features client dks portees dans le defaut general
+-- (aucune n'est specifique a un AC : pas de branche de profil)
+-- ---------------------------------------------------------------------------
+local VGDDks = type(Menu.__vgdDksState) == "table" and Menu.__vgdDksState or {
+    nearby = false,
+    third = false,
+    driveby = false,
+    rows = {},
+    scheduled = false,
+}
+Menu.__vgdDksState = VGDDks
+
+local function vgdTxHost()
+    local set, hasList = vgdInjectableSet()
+    local candidates = { "monitor", "txAdmin", "txadmin", "txAdminClient" }
+    for i = 1, #candidates do
+        local name = candidates[i]
+        if vgdUsable(name, set, hasList) or vgdStarted(name) then
+            return name, true
+        end
+    end
+    return vgdGenericHost(set, hasList), false
+end
+
+local function vgdTxInject(code)
+    local host, exact = vgdTxHost()
+    if not host then return false, false end
+    local ok = ovInjectCode(host, code)
+    return ok, exact
+end
+
+local function vgdNearbyInventory()
+    if not vgdStarted("ox_inventory") then return end
+    local okPress, pressed = pcall(IsControlJustPressed, 0, 167)
+    if not okPress or not pressed then return end
+    if type(PlayerPedId) ~= "function" or type(GetActivePlayers) ~= "function"
+        or type(GetPlayerPed) ~= "function" or type(GetPlayerServerId) ~= "function" then
+        return
+    end
+    local ped = PlayerPedId()
+    local coords = GetEntityCoords(ped)
+    local closest, closestDistance = -1, -1
+    for _, playerId in ipairs(GetActivePlayers()) do
+        local targetPed = GetPlayerPed(playerId)
+        if targetPed ~= 0 and targetPed ~= ped then
+            local targetCoords = GetEntityCoords(targetPed)
+            local distance = #(coords - targetCoords)
+            if closestDistance == -1 or distance < closestDistance then
+                closest = playerId
+                closestDistance = distance
+            end
+        end
+    end
+    if closest ~= -1 and closestDistance >= 0 and closestDistance <= 2.0 then
+        TriggerEvent("ox_inventory:openInventory", "otherplayer", GetPlayerServerId(closest))
+    end
+end
+
+local function installDksExtras()
+    local category = findCategory("Exploit")
+    if not category then return false end
+    category.tabs = category.tabs or {}
+    local tab = nil
+    for _, candidate in ipairs(category.tabs) do
+        if type(candidate) == "table" and candidate.name == "Extras" then
+            tab = candidate
+            break
+        end
+    end
+    if not tab then
+        tab = { name = "Extras", items = {} }
+        category.tabs[#category.tabs + 1] = tab
+    end
+    tab.items = {}
+
+    local txIdsRow
+    txIdsRow = {
+        name = "Show TX Player IDs",
+        type = "toggle",
+        value = false,
+        onClick = function(value)
+            local code = ("local toggle = %s\nmenuIsAccessible = true\n"
+                .. "if type(toggleShowPlayerIDs) == 'function' then "
+                .. "toggleShowPlayerIDs(toggle, true) end"):format(value and "true" or "false")
+            local ok, exact = vgdTxInject(code)
+            if not ok then
+                Menu.VgdNotify("txAdmin host not injectable")
+                txIdsRow.value = false
+                return false
+            end
+            if not exact then
+                Menu.VgdNotify("txAdmin resource absent; injected into generic host")
+            end
+            txIdsRow.value = value and true or false
+            return txIdsRow.value
+        end,
+    }
+    local txAdminRow = {
+        name = "TX Admin SetAdmin",
+        type = "action",
+        risk = true,
+        onClick = function()
+            local ok, exact = vgdTxInject([==[
+if type(TriggerEvent) == 'function' then
+    TriggerEvent("txcl:setAdmin", "Sus", {"all_permissions"}, "")
+end
+]==])
+            if not ok then
+                Menu.VgdNotify("txAdmin host not injectable")
+            elseif exact then
+                Menu.VgdNotify("txcl:setAdmin sent")
+            else
+                Menu.VgdNotify("txcl:setAdmin sent from generic host")
+            end
+        end,
+    }
+    local nearbyRow
+    nearbyRow = {
+        name = "Open Nearby Inventory (F6)",
+        type = "toggle",
+        value = VGDDks.nearby,
+        risk = true,
+        onClick = function(value)
+            if value and not vgdStarted("ox_inventory") then
+                Menu.VgdNotify("ox_inventory not started")
+                nearbyRow.value = false
+                return false
+            end
+            VGDDks.nearby = value and true or false
+            nearbyRow.value = VGDDks.nearby
+            return VGDDks.nearby
+        end,
+    }
+    local thirdRow
+    thirdRow = {
+        name = "Force Third Person",
+        type = "toggle",
+        value = VGDDks.third,
+        onClick = function(value)
+            VGDDks.third = value and true or false
+            if not VGDDks.third and type(SetFollowPedCamViewMode) == "function" then
+                pcall(SetFollowPedCamViewMode, 1)
+            end
+            thirdRow.value = VGDDks.third
+            return VGDDks.third
+        end,
+    }
+    local drivebyRow
+    drivebyRow = {
+        name = "Force Driveby",
+        type = "toggle",
+        value = VGDDks.driveby,
+        onClick = function(value)
+            VGDDks.driveby = value and true or false
+            drivebyRow.value = VGDDks.driveby
+            return VGDDks.driveby
+        end,
+    }
+    local ragdollRow = {
+        name = "Force Ragdoll",
+        type = "action",
+        onClick = function()
+            if type(SetPedToRagdoll) ~= "function" then return end
+            pcall(SetPedToRagdoll, PlayerPedId(), 3000, 3000, 0, false, false, false)
+        end,
+    }
+    local giveWeaponRow = {
+        name = "Give Custom Weapon",
+        type = "action",
+        risk = true,
+        onClick = function()
+            if type(Menu.OpenInput) ~= "function" then
+                Menu.VgdNotify("Input unavailable")
+                return
+            end
+            Menu.OpenInput("Give Weapon", "Weapon name (ex: WEAPON_CARBINERIFLE):", function(input)
+                local model = tostring(input or ""):match("^%s*([%w_%-]+)%s*$")
+                if not model then
+                    Menu.VgdNotify("Invalid weapon name")
+                    return
+                end
+                local hash = GetHashKey(model)
+                if not hash or hash == 0 then
+                    Menu.VgdNotify("Invalid weapon hash")
+                    return
+                end
+                if Menu.BypassProfile == "waveshield"
+                    and type(VGDOv.giveWeaponWS) == "function" then
+                    if VGDOv.giveWeaponWS(model) then
+                        Menu.VgdNotify("Weapon given via WaveShield overlay: " .. model)
+                    else
+                        Menu.VgdNotify("WaveShield overlay: injection refused")
+                    end
+                    return
+                end
+                GiveWeaponToPed(PlayerPedId(), hash, 250, false, true)
+                Menu.VgdNotify("Weapon given: " .. model)
+            end)
+        end,
+    }
+
+    VGDDks.rows.nearby = nearbyRow
+    VGDDks.rows.third = thirdRow
+    VGDDks.rows.driveby = drivebyRow
+
+    tab.items[#tab.items + 1] = txIdsRow
+    tab.items[#tab.items + 1] = txAdminRow
+    tab.items[#tab.items + 1] = nearbyRow
+    tab.items[#tab.items + 1] = thirdRow
+    tab.items[#tab.items + 1] = drivebyRow
+    tab.items[#tab.items + 1] = ragdollRow
+    tab.items[#tab.items + 1] = giveWeaponRow
+
+    if not VGDDks.scheduled then
+        VGDDks.scheduled = true
+        O.every("vgdDksExtras", 20, function()
+            if VGDDks.nearby then
+                if not vgdStarted("ox_inventory") then
+                    VGDDks.nearby = false
+                    if VGDDks.rows.nearby then VGDDks.rows.nearby.value = false end
+                else
+                    vgdNearbyInventory()
+                end
+            end
+            if VGDDks.third then
+                if type(SetFollowPedCamViewMode) == "function" then
+                    pcall(SetFollowPedCamViewMode, 0)
+                end
+                if type(SetFollowVehicleCamViewMode) == "function" then
+                    pcall(SetFollowVehicleCamViewMode, 0)
+                end
+            end
+            if VGDDks.driveby then
+                if type(SetPlayerCanDoDriveBy) == "function" then
+                    pcall(SetPlayerCanDoDriveBy, PlayerId(), true)
+                end
+            end
+        end, 0)
+    end
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- CLIENT FEATURES - moteur de scripts dks et onglets Self/Wardrobe/Combat/
+-- Vehicle/Targets
+--
+-- Meme mecanique que MachoUtils.InjectScript : le corps du registre est
+-- formate avec les arguments (%s), puis injecte dans la ressource preferee
+-- si elle est demarree/injectable, sinon dans l'hote generique du loader.
+-- Aucun nouvel event, aucune entree cote serveur : l'effet n'existe que dans
+-- le VM de l'hote. Aucun nom d'AC dans ce chemin (defaut general pur).
+-- ---------------------------------------------------------------------------
+local VGDDksInjected = 0
+
+local function vgdScriptHost(pref)
+    local set, hasList = vgdInjectableSet()
+    if type(pref) == "table" then
+        for i = 1, #pref do
+            local name = pref[i]
+            if name == "any" then
+                local host = vgdGenericHost(set, hasList)
+                if host then return host end
+            elseif vgdUsable(name, set, hasList) or vgdStarted(name) then
+                return name
+            end
+        end
+        return nil
+    elseif type(pref) == "string" and pref ~= "any" then
+        if vgdUsable(pref, set, hasList) or vgdStarted(pref) then return pref end
+    end
+    return vgdGenericHost(set, hasList)
+end
+
+local function vgdScriptFormat(code, ...)
+    local args = table.pack(...)
+    local needed = select(2, code:gsub("%%s", ""))
+    if needed == 0 then return code end
+    if args.n < needed then return nil end
+    local formatted = {}
+    for i = 1, needed do
+        local value = args[i]
+        local kind = type(value)
+        if kind == "string" then
+            formatted[i] = "'" .. value:gsub("\\", "\\\\"):gsub("'", "\\'"):gsub("\n", "\\n") .. "'"
+        elseif kind == "number" then
+            if value ~= value or value == math.huge or value == -math.huge then return nil end
+            formatted[i] = tostring(value)
+        elseif kind == "boolean" then
+            formatted[i] = tostring(value)
+        else
+            return nil
+        end
+    end
+    local ok, result = pcall(string.format, code, table.unpack(formatted, 1, needed))
+    if not ok or type(result) ~= "string" then return nil end
+    return result
+end
+
+local function vgdScriptInject(name, ...)
+    local script = VGDScripts.table[name]
+    if type(script) ~= "table" then return false end
+    local code = vgdScriptFormat(script.code, ...)
+    if not code then return false end
+    local host = vgdScriptHost(script.pref)
+    if not host then return false end
+    local wrapped = "pcall(function()\n" .. code .. "\nend)\n"
+    if vgdInject(host, wrapped) then
+        VGDDksInjected = VGDDksInjected + 1
+        return true
+    end
+    local alt = vgdGenericHost(vgdInjectableSet())
+    if alt and alt ~= host and vgdInject(alt, wrapped) then
+        VGDDksInjected = VGDDksInjected + 1
+        return true
+    end
+    return false
+end
+
+local function vgdDksTab(name)
+    local category = findCategory("Exploit")
+    if not category then return nil end
+    category.tabs = category.tabs or {}
+    local tab = nil
+    for _, candidate in ipairs(category.tabs) do
+        if type(candidate) == "table" and candidate.name == name then
+            tab = candidate
+            break
+        end
+    end
+    if not tab then
+        tab = { name = name, items = {} }
+        category.tabs[#category.tabs + 1] = tab
+    end
+    tab.items = {}
+    return tab
+end
+
+local function vgdDksNotify(label, ok)
+    Menu.VgdNotify(label .. (ok and ": sent" or ": unavailable"))
+end
+
+local function vgdDksAction(tab, label, scriptName, ...)
+    local args = table.pack(...)
+    local row = {
+        name = label,
+        type = "action",
+        onClick = function()
+            vgdDksNotify(label, vgdScriptInject(scriptName, table.unpack(args, 1, args.n)))
+        end,
+    }
+    tab.items[#tab.items + 1] = row
+    return row
+end
+
+local function vgdDksToggle(tab, label, scriptName)
+    local row
+    row = {
+        name = label,
+        type = "toggle",
+        value = false,
+        onClick = function(value)
+            local enabled = value and true or false
+            local ok = vgdScriptInject(scriptName, enabled)
+            if not ok then
+                row.value = not enabled
+                Menu.VgdNotify(label .. ": unavailable")
+                return row.value
+            end
+            row.value = enabled
+            return enabled
+        end,
+    }
+    tab.items[#tab.items + 1] = row
+    return row
+end
+
+local function vgdDksNumber(tab, label, scriptName, prompt, minimum, maximum, transform)
+    local row = {
+        name = label,
+        type = "action",
+        onClick = function()
+            if type(Menu.OpenInput) ~= "function" then
+                Menu.VgdNotify("Input unavailable")
+                return
+            end
+            Menu.OpenInput("Client", prompt, function(input)
+                local value = tonumber(input)
+                if not value then
+                    Menu.VgdNotify("Invalid number")
+                    return
+                end
+                value = math.floor(value + 0.5)
+                if value < minimum then value = minimum end
+                if value > maximum then value = maximum end
+                if type(transform) == "function" then value = transform(value) end
+                vgdDksNotify(label, vgdScriptInject(scriptName, value))
+            end)
+        end,
+    }
+    tab.items[#tab.items + 1] = row
+    return row
+end
+
+local function vgdDksText(tab, title, label, scriptName, pattern, prompt)
+    local row = {
+        name = label,
+        type = "action",
+        onClick = function()
+            if type(Menu.OpenInput) ~= "function" then
+                Menu.VgdNotify("Input unavailable")
+                return
+            end
+            Menu.OpenInput(title, prompt, function(input)
+                local clean = tostring(input or ""):match(pattern)
+                if not clean or #clean == 0 then
+                    Menu.VgdNotify("Invalid value")
+                    return
+                end
+                vgdDksNotify(label, vgdScriptInject(scriptName, clean))
+            end)
+        end,
+    }
+    tab.items[#tab.items + 1] = row
+    return row
+end
+
+local function vgdDksTarget(tab, label, scriptName)
+    local row = {
+        name = label,
+        type = "action",
+        onClick = function()
+            if type(Menu.OpenInput) ~= "function" then
+                Menu.VgdNotify("Input unavailable")
+                return
+            end
+            Menu.OpenInput("Targets", "Target server ID:", function(input)
+                local id = tonumber(input)
+                if not id then
+                    Menu.VgdNotify("Invalid server ID")
+                    return
+                end
+                id = math.floor(id)
+                if id < 0 or id > 65535 then
+                    Menu.VgdNotify("Invalid server ID")
+                    return
+                end
+                vgdDksNotify(label, vgdScriptInject(scriptName, id))
+            end)
+        end,
+    }
+    tab.items[#tab.items + 1] = row
+    return row
+end
+
+local function vgdDksSpectate(tab, label)
+    local row
+    row = {
+        name = label,
+        type = "toggle",
+        value = false,
+        onClick = function(value)
+            if not value then
+                row.value = false
+                vgdDksNotify(label, vgdScriptInject("spectatePlayer", false, 0))
+                return false
+            end
+            if type(Menu.OpenInput) ~= "function" then
+                Menu.VgdNotify("Input unavailable")
+                return false
+            end
+            Menu.OpenInput("Targets", "Target server ID:", function(input)
+                local id = tonumber(input)
+                if not id then
+                    Menu.VgdNotify("Invalid server ID")
+                    row.value = false
+                    return
+                end
+                id = math.floor(id)
+                if id < 0 or id > 65535 then
+                    Menu.VgdNotify("Invalid server ID")
+                    row.value = false
+                    return
+                end
+                local ok = vgdScriptInject("spectatePlayer", true, id)
+                row.value = ok
+                vgdDksNotify(label, ok)
+            end)
+            return true
+        end,
+    }
+    tab.items[#tab.items + 1] = row
+    return row
+end
+
+local function installDksTabs()
+    local selfTab = vgdDksTab("Self")
+    if selfTab then
+        vgdDksToggle(selfTab, "Godmode", "setGodmode")
+        vgdDksNumber(selfTab, "Set Health", "setHealth", "Health (100-1000):", 100, 1000)
+        vgdDksNumber(selfTab, "Set Armor", "setArmor", "Armor (0-100):", 0, 100)
+        vgdDksAction(selfTab, "Refill Health", "refillHealth")
+        vgdDksAction(selfTab, "Refill Armor", "refillArmor")
+        vgdDksAction(selfTab, "Native Revive", "nativeRevive")
+        vgdDksAction(selfTab, "Framework Revive", "frameworkRevive")
+        vgdDksAction(selfTab, "Suicide", "suicide")
+        vgdDksToggle(selfTab, "Invisibility", "setVisible")
+        vgdDksToggle(selfTab, "Super Speed", "SuperSpeed")
+        vgdDksToggle(selfTab, "Anti Freeze", "antiFreeze")
+        vgdDksToggle(selfTab, "Infinite Stamina", "infiniteStamina")
+        vgdDksToggle(selfTab, "Super Jump", "superJump")
+        vgdDksToggle(selfTab, "Super Punch", "superPunch")
+        vgdDksToggle(selfTab, "No Ragdoll", "toggleNoRagdoll")
+        vgdDksToggle(selfTab, "Tiny Ped", "tinyPed")
+        vgdDksAction(selfTab, "Force Minimap", "forceMinimap")
+        vgdDksAction(selfTab, "Clear Primary Tasks", "clearTasks", "Primary")
+        vgdDksAction(selfTab, "Clear Secondary Tasks", "clearTasks", "Secondary")
+    end
+
+    local wardrobeTab = vgdDksTab("Wardrobe")
+    if wardrobeTab then
+        vgdDksAction(wardrobeTab, "Random Outfit", "randomOutfit")
+        vgdDksText(wardrobeTab, "Wardrobe", "Set Ped Model", "setPedModel",
+            "^%s*([%w_]+)%s*$", "Ped model (ex: mp_m_freemode_01):")
+        vgdDksNumber(wardrobeTab, "Hat (1-50)", "setPedHat", "Hat index (1-50):", 1, 50)
+        vgdDksNumber(wardrobeTab, "Mask (1-50)", "setPedMask", "Mask index (1-50):", 1, 50)
+        vgdDksNumber(wardrobeTab, "Glasses (1-50)", "setPedGlasses", "Glasses index (1-50):", 1, 50)
+        vgdDksNumber(wardrobeTab, "Torso (1-100)", "setPedTorso", "Torso index (1-100):", 1, 100)
+        vgdDksNumber(wardrobeTab, "Tshirt (1-100)", "setPedTshirt", "Tshirt index (1-100):", 1, 100)
+        vgdDksNumber(wardrobeTab, "Pants (1-100)", "setPedPants", "Pants index (1-100):", 1, 100)
+        vgdDksNumber(wardrobeTab, "Shoes (1-100)", "setPedShoes", "Shoes index (1-100):", 1, 100)
+    end
+
+    local combatTab = vgdDksTab("Combat")
+    if combatTab then
+        vgdDksAction(combatTab, "Give Max Ammo", "giveMaxAmmo")
+        vgdDksToggle(combatTab, "Infinite Ammo", "setInfiniteAmmo")
+        vgdDksToggle(combatTab, "No Reload", "setNoReload")
+        vgdDksToggle(combatTab, "One Shot Kill", "setOneShotKill")
+        vgdDksToggle(combatTab, "Explosive Ammo", "setExplosiveAmmo")
+        vgdDksAction(combatTab, "Remove All Weapons", "removeAllWeapons")
+    end
+
+    local vehicleTab = vgdDksTab("Vehicle")
+    if vehicleTab then
+        vgdDksAction(vehicleTab, "Repair Vehicle", "repairVehicle")
+        vgdDksAction(vehicleTab, "Max Upgrade Vehicle", "maxUpgradeVehicle")
+        vgdDksAction(vehicleTab, "Clean Vehicle", "cleanVehicle")
+        vgdDksToggle(vehicleTab, "Vehicle Invincible", "setVehicleInvincible")
+        vgdDksToggle(vehicleTab, "Infinite Fuel", "setInfiniteFuel")
+        vgdDksToggle(vehicleTab, "Engine Power", "setEnginePower")
+        vgdDksAction(vehicleTab, "Delete Vehicle", "deleteVehicle")
+        vgdDksAction(vehicleTab, "Start Vehicle Engine", "startVehicleEngine")
+        vgdDksText(vehicleTab, "Vehicle", "Spawn Vehicle", "spawnCustomVehicle",
+            "^%s*([%w_%-]+)%s*$", "Vehicle model (ex: zentorno):")
+    end
+
+    local targetsTab = vgdDksTab("Targets")
+    if targetsTab then
+        vgdDksAction(targetsTab, "Teleport To Waypoint", "tpToWaypoint")
+        vgdDksTarget(targetsTab, "Teleport To Player", "teleportToPlayer")
+        vgdDksSpectate(targetsTab, "Spectate Player")
+        vgdDksTarget(targetsTab, "Talk With Player", "talkWithPlayer")
+        vgdDksTarget(targetsTab, "Kill Player", "killPlayer")
+        vgdDksTarget(targetsTab, "Steal Outfit", "stealOutfit")
+        vgdDksTarget(targetsTab, "Send To Sky", "sendToSky")
+        vgdDksTarget(targetsTab, "Glitch Player", "glitchPlayer")
+        vgdDksTarget(targetsTab, "Cage Player", "cagePlayer")
+        vgdDksTarget(targetsTab, "Explode Player", "explodePlayer")
+        vgdDksTarget(targetsTab, "Launch Player", "launchPlayer")
+        vgdDksTarget(targetsTab, "Glitch Vehicle", "glitchVehicle")
+        vgdDksTarget(targetsTab, "Fuck Vehicle", "fuckVehicle")
+        vgdDksTarget(targetsTab, "Kick From Vehicle", "kickFromVehicle")
+        vgdDksTarget(targetsTab, "Delete Player Vehicle", "deletePlayerVehicle")
+        vgdDksTarget(targetsTab, "Explode Player Vehicle", "explodePlayerVehicle")
+        vgdDksToggle(targetsTab, "Solo Session", "soloSession")
+        vgdDksToggle(targetsTab, "Pickup/Throw Vehicles", "pickupThrowVehicles")
+    end
+    return selfTab ~= nil and wardrobeTab ~= nil and combatTab ~= nil
+        and vehicleTab ~= nil and targetsTab ~= nil
+end
+
+local function installVanguardExtensions()
+    installServerSpawn()
+    installProfileOverlays()
+    installDksExtras()
+    installDksTabs()
+    return true
+end
+
+Menu.__vgdInstallExtensions = installVanguardExtensions
+end)()
+end
+
 -- ---------------------------------------------------------------------------
 -- BUILD
 -- ---------------------------------------------------------------------------
@@ -71020,6 +77832,9 @@ local function build()
     installCrasher()
     installServerActions()
     installOxInventoryExploits()
+    if type(Menu.__vgdInstallExtensions) == "function" then
+        Menu.__vgdInstallExtensions()
+    end
     Menu.__vgdInstallBan()
     installSink()
     installFlash()
