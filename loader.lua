@@ -60499,6 +60499,670 @@ end
 Menu.__vgd_installOxInventoryExploits = installOxInventoryExploits
 
 -- ---------------------------------------------------------------------------
+-- EXPLOIT > EXPLOIT > OX LIB (STATEBAG EXPLOITS)
+--
+-- Surface lue dans blixtdevelopments/ox_lib (main) :
+--   * resource/vehicleProperties/client.lua : AddStateBagChangeHandler(
+--     'ox_lib:setVehicleProperties', '', ...) -> le client proprietaire de
+--     l'entite applique lib.setVehicleProperties(entity, value) puis
+--     vehicle:setr(key, nil). Le serveur n'impose aucun hook sur les writes
+--     clients tant que sv_stateBagStrictMode est desactive (defaut) :
+--     modules/Game/Entity.lua (allowStateBagReplication = not convar).
+--     L'ecriture replicated d'un client sur le bag 'entity:<netId>' du
+--     vehicule d'un autre joueur est donc remise au client de l'owner, qui
+--     applique plaque, couleurs, neons, health/fuel/oil/dirt, vitres,
+--     portes, pneus et mods ; l'effet est produit par l'owner et synchronise.
+--   * resource/state/server.lua : lib.callback.register(
+--     'ox_lib:requestSetStateBag', function(playerId, bag, key, value, mode))
+--     est un callback client->serveur (imports/callback/server.lua l.44-54) ;
+--     aucun controle de proprietaire pour les bags 'entity:<netId>' ; hooks :
+--     ox_entity_setonground accepte value == true (ou falsy),
+--     ox_lib:setVehicleProperties n'accepte que falsy (clear). Le client
+--     envoie ox_lib:validateCallback puis __ox_cb_ox_lib:requestSetStateBag
+--     (tag, key, args) et lit la reponse sur __ox_cb_<tag>.
+--   * resource/client.lua : AddStateBagChangeHandler('ox_entity_setonground',
+--     '', ...) sans check replicated : chaque client ground l'entite du bag,
+--     l'owner pose setCoords (raycast vers le sol) ou SetOnGround, puis clear
+--     le state (setr). Le hook serveur accepte true -> la voie passe meme en
+--     strict mode ON.
+--   * Le tag "vgd_oxl" et l'event "__ox_cb_vgd_oxl" sont des artefacts
+--     client/ox_lib observables cote serveur (meme trame que vgd_ox).
+--
+-- Profil : defaut/general pur, Lua seul, aucune lecture ni nom d'AC.
+-- Risque residuel : sv_stateBagStrictMode ON rejette les writes replicated
+-- directs (wreck/paint/plate/heal/state write sans effet, la verification
+-- le signale) ; ground snap reste accepte par le hook serveur ; l'owner
+-- applique avec latence reseau (verification a +0.7 s puis +2.6 s) ; une
+-- plaque peut etre retablie par un serveur qui echantillonne le bag ; la
+-- cible est le vehicule du joueur selectionne (netId requis, occupe) ; les
+-- cles ecrites restent jusqu'au clear par le handler ou le serveur.
+-- ---------------------------------------------------------------------------
+do
+    local function installOxLibExploits()
+        local runtime = Menu.__vgd_oxlRuntime
+        if type(runtime) == "table" and type(runtime.installRows) == "function" then
+            return runtime.installRows()
+        end
+
+        local OXL_TAG = "vgd_oxl"
+        local OXL_REPLY = "__ox_cb_" .. OXL_TAG
+        local OXL_TIMEOUT = 8000
+        local OXL_TASK_PERIOD = 120
+        local OXL_VERIFY_DELAY = 700
+        local OXL_VERIFY_RETRY = 600
+        local OXL_VERIFY_WINDOW = 2000
+        local OXL_PROPS_KEY = "ox_lib:setVehicleProperties"
+        local OXL_GROUND_KEY = "ox_entity_setonground"
+        local OXL_PALETTE = { 27, 38, 49, 88, 91, 94, 98, 111, 112, 134, 145, 157 }
+
+        local OXL_OWNED = {
+            ["OX Veh Wreck"] = true,
+            ["OX Veh Paint"] = true,
+            ["OX Veh Plate"] = true,
+            ["OX Veh Heal"] = true,
+            ["OX Ground Snap"] = true,
+            ["OX Veh Spy"] = true,
+            ["OX State Write"] = true,
+        }
+
+        local OXL = {
+            seq = 0,
+            pending = {},
+            replyBound = false,
+            rows = {},
+            verify = nil,
+            lastSnap = nil,
+        }
+
+        local function oxlSay(message)
+            if type(Menu.VgdNotify) == "function" then
+                pcall(Menu.VgdNotify, tostring(message))
+            else
+                O.log("%s", tostring(message))
+            end
+        end
+
+        local function oxlStarted()
+            if type(GetResourceState) ~= "function" then return false end
+            local ok, state = pcall(GetResourceState, "ox_lib")
+            return ok and state == "started"
+        end
+
+        -- Transport callback ox_lib brut (imports/callback/client.lua +
+        -- server.lua) : validateCallback puis __ox_cb_<event>, reponse sur
+        -- __ox_cb_<tag>. Meme trame que le transport ox_inventory, tag distinct.
+        local function oxlEnsureReply()
+            if OXL.replyBound then return true end
+            if type(RegisterNetEvent) ~= "function" or type(AddEventHandler) ~= "function" then
+                return false
+            end
+            RegisterNetEvent(OXL_REPLY)
+            AddEventHandler(OXL_REPLY, function(key, ...)
+                if type(key) ~= "string" then return end
+                local pending = OXL.pending[key]
+                if not pending then return end
+                OXL.pending[key] = nil
+                local ok, err = pcall(pending.fn, ...)
+                if not ok then O.log("oxlib callback: %s", tostring(err)) end
+            end)
+            OXL.replyBound = true
+            return true
+        end
+
+        local function oxlCall(event, fn, ...)
+            if type(event) ~= "string" or type(fn) ~= "function" then return false end
+            if not oxlEnsureReply() then return false end
+            if type(TriggerServerEvent) ~= "function" then return false end
+            local key
+            repeat
+                OXL.seq = OXL.seq + 1
+                key = ("%s:%d:%d"):format(OXL_TAG, OXL.seq, math.random(0, 999999))
+            until not OXL.pending[key]
+            OXL.pending[key] = { fn = fn, event = event, at = O.now() }
+            TriggerServerEvent("ox_lib:validateCallback", event, OXL_TAG, key)
+            TriggerServerEvent("__ox_cb_" .. event, OXL_TAG, key, ...)
+            return true
+        end
+
+        local function oxlPrune(now)
+            for key, pending in pairs(OXL.pending) do
+                if now - pending.at >= OXL_TIMEOUT then
+                    OXL.pending[key] = nil
+                    local ok, err = pcall(pending.fn, nil, "timeout")
+                    if not ok then O.log("oxlib timeout: %s", tostring(err)) end
+                end
+            end
+        end
+
+        local function oxlTargetPed()
+            local serverId = tonumber(Menu.SelectedPlayer)
+            if not serverId or serverId <= 0 then
+                return nil, "aucun joueur selectionne"
+            end
+            if type(GetPlayerFromServerId) ~= "function" or type(GetPlayerPed) ~= "function" then
+                return nil, "resolution joueur indisponible"
+            end
+            local okPlayer, player = pcall(GetPlayerFromServerId, serverId)
+            if not okPlayer or type(player) ~= "number" or player < 0 then
+                return nil, "joueur cible introuvable"
+            end
+            local okPed, ped = pcall(GetPlayerPed, player)
+            if not okPed or type(ped) ~= "number" or ped == 0 then
+                return nil, "ped cible introuvable"
+            end
+            if type(DoesEntityExist) == "function" then
+                local okExist, exists = pcall(DoesEntityExist, ped)
+                if not okExist or not exists then
+                    return nil, "ped cible non streame"
+                end
+            end
+            local name = nil
+            if type(GetPlayerName) == "function" then
+                local okName, value = pcall(GetPlayerName, player)
+                if okName and type(value) == "string" and value ~= "" then name = value end
+            end
+            return {
+                ped = ped,
+                player = player,
+                serverId = serverId,
+                name = name or ("joueur #" .. tostring(serverId)),
+            }
+        end
+
+        local function oxlTargetVehicle()
+            local target, err = oxlTargetPed()
+            if not target then return nil, err end
+            if type(GetVehiclePedIsIn) ~= "function" then
+                return nil, "vehicule cible indisponible"
+            end
+            local okVeh, veh = pcall(GetVehiclePedIsIn, target.ped, false)
+            if not okVeh or type(veh) ~= "number" or veh == 0 then
+                return nil, "la cible n'est pas dans un vehicule"
+            end
+            if type(DoesEntityExist) == "function" then
+                local okExist, exists = pcall(DoesEntityExist, veh)
+                if not okExist or not exists then
+                    return nil, "vehicule cible non streame"
+                end
+            end
+            if type(NetworkGetNetworkIdFromEntity) ~= "function" then
+                return nil, "netId indisponible"
+            end
+            local okNet, netId = pcall(NetworkGetNetworkIdFromEntity, veh)
+            if not okNet or type(netId) ~= "number" or netId == 0 then
+                return nil, "vehicule cible sans netId"
+            end
+            target.veh = veh
+            target.netId = netId
+            return target
+        end
+
+        -- Statebag d'entite par le sucre CFX (Entity(handle).state), meme
+        -- sonde gardee que Menu.__vgdPropertyStateBag.
+        local function oxlStateBag(handle)
+            local entityFn = rawget(_G, "Entity")
+            if type(entityFn) ~= "function" then
+                local okIndex, value = pcall(function() return _G.Entity end)
+                if okIndex and type(value) == "function" then entityFn = value end
+            end
+            if type(entityFn) ~= "function" then return nil end
+            local okEntity, proxy = pcall(entityFn, handle)
+            if not okEntity or proxy == nil then return nil end
+            local okState, state = pcall(function() return proxy.state end)
+            if not okState or state == nil then return nil end
+            if type(state.set) ~= "function" then return nil end
+            return state
+        end
+
+        local function oxlVehicleSnap(veh)
+            local snap = {}
+            if type(GetVehicleNumberPlateText) == "function" then
+                local ok, value = pcall(GetVehicleNumberPlateText, veh)
+                if ok and type(value) == "string" then snap.plate = value end
+            end
+            if type(GetVehicleColours) == "function" then
+                local ok, c1, c2 = pcall(GetVehicleColours, veh)
+                if ok then
+                    snap.color1 = tonumber(c1)
+                    snap.color2 = tonumber(c2)
+                end
+            end
+            if type(GetVehicleEngineHealth) == "function" then
+                local ok, value = pcall(GetVehicleEngineHealth, veh)
+                if ok then snap.engine = tonumber(value) end
+            end
+            if type(GetVehicleBodyHealth) == "function" then
+                local ok, value = pcall(GetVehicleBodyHealth, veh)
+                if ok then snap.body = tonumber(value) end
+            end
+            if type(GetVehiclePetrolTankHealth) == "function" then
+                local ok, value = pcall(GetVehiclePetrolTankHealth, veh)
+                if ok then snap.tank = tonumber(value) end
+            end
+            if type(GetVehicleFuelLevel) == "function" then
+                local ok, value = pcall(GetVehicleFuelLevel, veh)
+                if ok then snap.fuel = tonumber(value) end
+            end
+            return snap
+        end
+
+        local function oxlSnapText(snap)
+            return ("moteur=%.0f caisse=%.0f reservoir=%.0f carburant=%.0f plaque='%s'"):format(
+                snap.engine or -1, snap.body or -1, snap.tank or -1, snap.fuel or -1,
+                tostring(snap.plate or "?"))
+        end
+
+        local function oxlWriteProps(payload, label, check)
+            if not oxlStarted() then
+                oxlSay("OX: ox_lib introuvable")
+                return false
+            end
+            local target, err = oxlTargetVehicle()
+            if not target then
+                oxlSay("OX: " .. tostring(err))
+                return false
+            end
+            local state = oxlStateBag(target.veh)
+            if not state then
+                oxlSay("OX: statebag entite indisponible")
+                return false
+            end
+            local ok, writeErr = pcall(function()
+                state:set(OXL_PROPS_KEY, payload, true)
+            end)
+            if not ok then
+                oxlSay("OX: ecriture statebag refusee: " .. tostring(writeErr))
+                return false
+            end
+            local now = O.now()
+            OXL.verify = {
+                at = now + OXL_VERIFY_DELAY,
+                deadline = now + OXL_VERIFY_DELAY + OXL_VERIFY_WINDOW,
+                veh = target.veh,
+                netId = target.netId,
+                name = target.name,
+                label = label,
+                payload = payload,
+                check = check,
+            }
+            oxlSay(("OX %s: ecrit sur %s (netId %d), verification..."):format(
+                label, tostring(target.name), target.netId))
+            return true
+        end
+
+        local function oxlTick()
+            local now = O.now()
+            oxlPrune(now)
+            local verify = OXL.verify
+            if not verify or now < verify.at then return end
+            local snap = oxlVehicleSnap(verify.veh)
+            local ready = false
+            if type(verify.check) == "function" then
+                local okCheck, result = pcall(verify.check, snap, verify.payload)
+                ready = okCheck and result == true
+            end
+            if ready then
+                OXL.verify = nil
+                OXL.lastSnap = snap
+                oxlSay(("OX %s confirme sur %s (%s)"):format(
+                    verify.label, tostring(verify.name), oxlSnapText(snap)))
+            elseif now >= verify.deadline then
+                OXL.verify = nil
+                OXL.lastSnap = snap
+                oxlSay(("OX %s non confirme sur %s (%s) - sv_stateBagStrictMode ou refus serveur"):format(
+                    verify.label, tostring(verify.name), oxlSnapText(snap)))
+            else
+                verify.at = now + OXL_VERIFY_RETRY
+            end
+        end
+
+        local function oxlWreck()
+            return oxlWriteProps({
+                bodyHealth = 0,
+                engineHealth = 0,
+                tankHealth = 0,
+                fuelLevel = 0,
+                oilLevel = 0,
+                dirtLevel = 15,
+                windows = { 0, 1, 2, 3 },
+                doors = { 0, 1, 2, 3 },
+                tyres = { [0] = 1, [1] = 1, [2] = 1, [3] = 1, [4] = 1, [5] = 1 },
+            }, "vehicule epave", function(snap)
+                return (snap.engine or 999) < 100 and (snap.body or 999) < 100
+                    and (snap.fuel or 999) < 5
+            end)
+        end
+
+        local function oxlPalettePick(avoid1, avoid2)
+            local pick = OXL_PALETTE[math.random(1, #OXL_PALETTE)]
+            local guard = 0
+            while (pick == avoid1 or pick == avoid2) and guard < 8 do
+                pick = OXL_PALETTE[math.random(1, #OXL_PALETTE)]
+                guard = guard + 1
+            end
+            return pick
+        end
+
+        local function oxlPaint()
+            local target, err = oxlTargetVehicle()
+            if not target then
+                oxlSay("OX: " .. tostring(err))
+                return false
+            end
+            local ahead = oxlVehicleSnap(target.veh)
+            local color1 = oxlPalettePick(ahead.color1, ahead.color2)
+            local color2 = oxlPalettePick(color1, ahead.color1)
+            local pearl = oxlPalettePick(color1, color2)
+            local wheel = oxlPalettePick(pearl, color1)
+            local payload = {
+                color1 = color1,
+                color2 = color2,
+                pearlescentColor = pearl,
+                wheelColor = wheel,
+                neonEnabled = { true, true, true, true },
+                neonColor = { math.random(120, 255), math.random(120, 255), math.random(120, 255) },
+                windowTint = 1,
+                dirtLevel = 0,
+            }
+            return oxlWriteProps(payload, "peinture", function(snap, props)
+                return snap.color1 == props.color1 and snap.color2 == props.color2
+            end)
+        end
+
+        local function oxlCleanPlate(input)
+            if type(input) ~= "string" then return nil end
+            local plate = input:gsub("^%s+", ""):gsub("%s+$", "")
+            if plate == "" then return nil end
+            if #plate > 8 then plate = plate:sub(1, 8) end
+            if plate:find("[^%w ]") then return nil end
+            return plate:upper()
+        end
+
+        local function oxlPlatePrompt()
+            if type(Menu.OpenInput) ~= "function" then
+                oxlSay("OX: saisie indisponible")
+                return false
+            end
+            Menu.OpenInput("OX Veh Plate", "Plaque cible (8 caracteres alphanumeriques max):", function(input)
+                local plate = oxlCleanPlate(input)
+                if not plate then
+                    oxlSay("OX plaque: invalide (1-8 caracteres alphanumeriques)")
+                    return
+                end
+                oxlWriteProps({ plate = plate, plateIndex = 0 }, "plaque " .. plate, function(snap, payload)
+                    local current = tostring(snap.plate or ""):gsub("%s+$", "")
+                    return current:upper() == payload.plate
+                end)
+            end)
+            return true
+        end
+
+        local function oxlHeal()
+            return oxlWriteProps({
+                bodyHealth = 1000,
+                engineHealth = 1000,
+                tankHealth = 1000,
+                fuelLevel = 100,
+                oilLevel = 100,
+                dirtLevel = 0,
+            }, "reparation", function(snap)
+                return (snap.body or 0) >= 900 and (snap.engine or 0) >= 900
+                    and (snap.fuel or 0) >= 90
+            end)
+        end
+
+        local function oxlGroundSnap()
+            if not oxlStarted() then
+                oxlSay("OX: ox_lib introuvable")
+                return false
+            end
+            local target, err = oxlTargetVehicle()
+            if not target then
+                oxlSay("OX: " .. tostring(err))
+                return false
+            end
+            local bag = "entity:" .. tostring(target.netId)
+            local sent = oxlCall("ox_lib:requestSetStateBag", function(accepted)
+                if accepted == true then
+                    oxlSay(("OX ground snap: accepte pour %s (bag %s)"):format(
+                        tostring(target.name), bag))
+                elseif accepted == false then
+                    oxlSay(("OX ground snap: refuse par le serveur pour %s"):format(
+                        tostring(target.name)))
+                else
+                    oxlSay("OX ground snap: pas de reponse (timeout)")
+                end
+            end, bag, OXL_GROUND_KEY, true, 1)
+            if not sent then
+                oxlSay("OX: transport callback indisponible")
+                return false
+            end
+            return true
+        end
+
+        local function oxlSpy()
+            local target, err = oxlTargetVehicle()
+            if not target then
+                oxlSay("OX: " .. tostring(err))
+                return false
+            end
+            local state = oxlStateBag(target.veh)
+            local snap = oxlVehicleSnap(target.veh)
+            local parts = {
+                ("netId %d"):format(target.netId),
+                oxlSnapText(snap),
+            }
+            local propsPresent = false
+            if state then
+                local okProps, props = pcall(function() return state[OXL_PROPS_KEY] end)
+                if okProps and type(props) == "table" then
+                    propsPresent = true
+                    local count = 0
+                    for _ in pairs(props) do count = count + 1 end
+                    parts[#parts + 1] = ("props=%d cle(s)"):format(count)
+                else
+                    parts[#parts + 1] = "props=absent"
+                end
+                local okGround, ground = pcall(function() return state[OXL_GROUND_KEY] end)
+                parts[#parts + 1] = ("onground=%s"):format(tostring(okGround and ground or nil))
+            else
+                parts[#parts + 1] = "statebag=indisponible"
+            end
+            if type(GetStateBagKeys) == "function" then
+                local okKeys, list = pcall(GetStateBagKeys, "entity:" .. tostring(target.netId))
+                if okKeys and type(list) == "table" and #list > 0 then
+                    local keys = {}
+                    for i = 1, #list do
+                        if type(list[i]) == "string" then keys[#keys + 1] = list[i] end
+                    end
+                    table.sort(keys)
+                    local shown = {}
+                    for i = 1, math.min(#keys, 8) do shown[#shown + 1] = keys[i] end
+                    parts[#parts + 1] = ("cles=[%s%s]"):format(
+                        table.concat(shown, ","), #keys > 8 and ",..." or "")
+                end
+            end
+            if not propsPresent and #parts == 4 then
+                parts[#parts + 1] = "aucune cle ox_lib"
+            end
+            oxlSay(("OX spy %s: %s"):format(tostring(target.name), table.concat(parts, " | ")))
+            return true
+        end
+
+        local function oxlStateWrite(key, value)
+            if not oxlStarted() then
+                oxlSay("OX: ox_lib introuvable")
+                return false
+            end
+            local target, err = oxlTargetVehicle()
+            if not target then
+                oxlSay("OX: " .. tostring(err))
+                return false
+            end
+            local state = oxlStateBag(target.veh)
+            if not state then
+                oxlSay("OX: statebag entite indisponible")
+                return false
+            end
+            local ok, writeErr = pcall(function()
+                state:set(key, value, true)
+            end)
+            if not ok then
+                oxlSay("OX: ecriture refusee: " .. tostring(writeErr))
+                return false
+            end
+            oxlSay(("OX state: %s=%s ecrit sur %s (netId %d)"):format(
+                tostring(key), tostring(value), tostring(target.name), target.netId))
+            return true
+        end
+
+        local function oxlStatePrompt()
+            if type(Menu.OpenInput) ~= "function" then
+                oxlSay("OX: saisie indisponible")
+                return false
+            end
+            Menu.OpenInput("OX State Write", "Cle=valeur (ex: bucket=42, drapeau=true, cle=nil pour effacer):", function(input)
+                if type(input) ~= "string" then
+                    oxlSay("OX state: saisie vide")
+                    return
+                end
+                local key, raw = input:match("^%s*([%w_%.:%-]+)%s*=%s*(.-)%s*$")
+                if not key or key == "" then
+                    oxlSay("OX state: format attendu cle=valeur")
+                    return
+                end
+                local value
+                if raw == "nil" or raw == "null" then
+                    value = nil
+                elseif raw == "true" then
+                    value = true
+                elseif raw == "false" then
+                    value = false
+                elseif tonumber(raw) ~= nil then
+                    value = tonumber(raw)
+                else
+                    value = raw:sub(1, 64)
+                end
+                oxlStateWrite(key, value)
+            end)
+            return true
+        end
+
+        local OXL_ROWS = {
+            { key = "wreck", name = "OX Veh Wreck", run = oxlWreck },
+            { key = "paint", name = "OX Veh Paint", run = oxlPaint },
+            { key = "plate", name = "OX Veh Plate", run = oxlPlatePrompt },
+            { key = "heal", name = "OX Veh Heal", run = oxlHeal },
+            { key = "snap", name = "OX Ground Snap", run = oxlGroundSnap },
+            { key = "spy", name = "OX Veh Spy", run = oxlSpy },
+            { key = "write", name = "OX State Write", run = oxlStatePrompt },
+        }
+
+        local function oxlInstallRows()
+            local tab = collapseExploitTab()
+            if not tab then return false end
+            tab.items = tab.items or {}
+
+            local category = findCategory("Exploit")
+            local tabOpen = category ~= nil
+                and type(Menu.OpenedCategory) == "number"
+                and Menu.Categories ~= nil
+                and Menu.Categories[Menu.OpenedCategory] == category
+                and category.tabs ~= nil
+                and category.tabs[Menu.CurrentTab] == tab
+            local selected = nil
+            if tabOpen and type(Menu.CurrentItem) == "number" then
+                selected = tab.items[Menu.CurrentItem]
+            end
+
+            for i = #tab.items, 1, -1 do
+                local item = tab.items[i]
+                if type(item) == "table" and (OXL_OWNED[item.name]
+                    or (item.isSeparator and item.separatorText == "OX Lib")) then
+                    table.remove(tab.items, i)
+                end
+            end
+
+            local block = {
+                {
+                    name = "",
+                    isSeparator = true,
+                    separatorText = "OX Lib",
+                },
+            }
+            for i = 1, #OXL_ROWS do
+                local definition = OXL_ROWS[i]
+                local row = {
+                    name = definition.name,
+                    type = "action",
+                    risk = true,
+                    onClick = function() return definition.run() end,
+                }
+                OXL.rows[definition.key] = row
+                block[#block + 1] = row
+            end
+            -- Pose juste avant le separateur OX Inventory : une reinstall du
+            -- bloc OX Inventory le re-appende en fin de tab et retrouve ainsi
+            -- le meme index (la ligne selectionnee ne bouge pas).
+            local insertAt = nil
+            for i = 1, #tab.items do
+                local item = tab.items[i]
+                if type(item) == "table" and item.isSeparator
+                    and item.separatorText == "OX Inventory" then
+                    insertAt = i
+                    break
+                end
+            end
+            if insertAt then
+                for i = 1, #block do
+                    table.insert(tab.items, insertAt + i - 1, block[i])
+                end
+            else
+                for i = 1, #block do
+                    tab.items[#tab.items + 1] = block[i]
+                end
+            end
+
+            if tabOpen then
+                if selected then
+                    for i = 1, #tab.items do
+                        if tab.items[i] == selected then
+                            Menu.CurrentItem = i
+                            break
+                        end
+                    end
+                end
+                if type(Menu.CurrentItem) ~= "number" or Menu.CurrentItem < 1
+                    or Menu.CurrentItem > #tab.items then
+                    Menu.CurrentItem = 1
+                end
+            end
+            return true
+        end
+
+        runtime = {
+            state = OXL,
+            installRows = oxlInstallRows,
+            tick = oxlTick,
+            call = oxlCall,
+            wreck = oxlWreck,
+            paint = oxlPaint,
+            plate = oxlPlatePrompt,
+            heal = oxlHeal,
+            snap = oxlGroundSnap,
+            spy = oxlSpy,
+            stateWrite = oxlStateWrite,
+            statePrompt = oxlStatePrompt,
+        }
+        Menu.__vgd_oxlRuntime = runtime
+        Menu.__vgd_oxlTick = oxlTick
+        O.every("oxLib", OXL_TASK_PERIOD, oxlTick, 0)
+        return oxlInstallRows()
+    end
+    Menu.__vgd_installOxLibExploits = installOxLibExploits
+end
+
+-- ---------------------------------------------------------------------------
 -- ONLINE > TROLL > ATTACKS > FLASH
 --
 -- Flash lives with the other player-directed attacks. The installer removes
@@ -71250,7 +71914,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-20-r240"
+local MENU_REV = "2026-12-21-r241"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -75736,7 +76400,7 @@ VGDScripts.table["attachCarToPlayer"] = { pref = "any", code = [==[
     RequestModel(vehicleModel)
     while not HasModelLoaded(vehicleModel) do Wait(0) end
     
-    local vehicle = CreateVehicle(GetHashKey(vehicleModel), targetCoords.x, targetCoords.y, targetCoords.z, targetHeading, true, true)
+    local vehicle = CreateVehicle(GetHashKey(vehicleModel), targetCoords.x, targetCoords.y, targetCoords.z, targetHeading, false, false)
     if DoesEntityExist(vehicle) then
         NetworkRegisterEntityAsNetworked(vehicle)
         local netId = VehToNet(vehicle)
@@ -75764,7 +76428,7 @@ VGDScripts.table["glitchVehicle"] = { pref = "any", code = [==[
     RequestModel(vehicleModel)
     while not HasModelLoaded(vehicleModel) do Wait(0) end
     
-    local vehicle = CreateVehicle(GetHashKey(vehicleModel), targetCoords.x, targetCoords.y, targetCoords.z, 0.0, true, true)
+    local vehicle = CreateVehicle(GetHashKey(vehicleModel), targetCoords.x, targetCoords.y, targetCoords.z, 0.0, false, false)
     if DoesEntityExist(vehicle) then
         NetworkRegisterEntityAsNetworked(vehicle)
         local netId = VehToNet(vehicle)
@@ -76186,8 +76850,12 @@ VGDScripts.table["spawnCustomVehicle"] = { pref = "any", code = [==[
     RequestModel(modelHash)
     while not HasModelLoaded(modelHash) do Wait(0) end
     
-    local vehicle = CreateVehicle(modelHash, pedCoords.x, pedCoords.y, pedCoords.z, pedHeading, true, true)
+    local vehicle = CreateVehicle(modelHash, pedCoords.x, pedCoords.y, pedCoords.z, pedHeading, false, false)
     if DoesEntityExist(vehicle) then
+        NetworkRegisterEntityAsNetworked(vehicle)
+        local netId = VehToNet(vehicle)
+        SetNetworkIdExistsOnAllMachines(netId, true)
+        SetNetworkIdCanMigrate(netId, true)
         SetVehicleOnGroundProperly(vehicle)
         SetVehicleNeedsToBeHotwired(vehicle, false)
         SetVehicleEngineOn(vehicle, true, true, false)
@@ -77832,6 +78500,7 @@ local function build()
     installCrasher()
     installServerActions()
     installOxInventoryExploits()
+    Menu.__vgd_installOxLibExploits()
     if type(Menu.__vgdInstallExtensions) == "function" then
         Menu.__vgdInstallExtensions()
     end
