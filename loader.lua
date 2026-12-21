@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-1030"
+Menu.BuildTag = "B-1223"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -26855,10 +26855,11 @@ V.profiles = {
 
     dynasty = profile {
         label = "Dynasty", confidence = "server-specific",
-        vector = "Dynasty server Putin staff resource",
-        technique = "separate Putin staff injection",
-        hooks = {}, keys = "server-specific", events = "never block the heartbeat",
-        residual = "server-specific staff injection; not a generic AC bypass",
+        vector = "Putin client gate (check.lua) + needs/anticheat/client detector set + DigitProtect server checks",
+        technique = "profile-gated reversible overlay in the Putin VM: check.lua TriggerEvent and GetStateBagValue wrappers, check.lua CreateCam/CreateObject/Delete* wrappers swapped to raw originals, bounded upvalue repair for AC closures reached from _threads/_eventHandlers/_exports and registry tables with forced wrappers that survive tail calls, native read masks for godmode/invisible/noclip/freeze/death/camera plus bounded self-ped velocity and coordinates shadow, and a TriggerServerEvent raw-upvalue filter that maps names through ProtectedEvents and scans the Lua stack; cl_heartbeat and liveness stay alive; outbound Susano choke drops gamemode:stopDetect and PutinAC/DigitProtect report names; disarm restores every wrapper and upvalue; debug-less fallback uses one state global and explicit TriggerEvent/GetStateBagValue/TSE blocks, removed by disarm",
+        hooks = {}, keys = "none",
+        events = "drops gamemode:stopDetect, PutinAC/DigitProtect detect-report-kick-ban names, and remaining anticheat-source reports except heartbeat names; boutique and normal TSE untouched; heartbeat source and heartbeat-like names pass; disarm restores the raw upvalue and check.lua native wrappers",
+        residual = "server authority untouched; FXAP detector internals unread; detector threads and handlers keep running and still detect locally, their reports are filtered; cl_heartbeat preserved; stack-source masks expect AC frames under needs/anticheat/client or check.lua, and a tail call through a non-AC helper can leave a global-wrapper mask idle; missing debug or a wrapper-shape change needs a Putin restart; pre-cached check.lua wrappers are restored at arm; an out-of-tree or non-Lua reporter is not covered; recon tools rely on the live ProtectedEvents map and the tap adds a temporary timer thread plus global wrapper that disarm cancels",
     },
 
     waveshield = profile {
@@ -28679,45 +28680,1434 @@ function V.applyVendor(vendor)
     return plan
 end
 
--- Dynasty is a server, not Raven. The old Dynasty category used the server's
--- "Putin" staff resource; keep that action isolated from Seed and from Raven.
+-- Dynasty / Putin. Verified in the Dynasty resource dump:
+--   * Putin/check.lua wraps TriggerServerEvent. The raw native sits in the
+--     `_TriggerServerEvent` upvalue and the protected map in `ProtectedEvents`;
+--     replacing that raw upvalue filters every caller, including scripts that
+--     cached the wrapper at load. The map is re-read per call because the
+--     receiveProtectedEvents handler assigns a new table.
+--   * check.lua's camera/delete/object globals are wrappers whose original
+--     native is their function upvalue, so restoring needs no hash or scan.
+--   * needs/anticheat/client is the client detector set; detector threads,
+--     handlers and cl_heartbeat.lua stay alive. The overlay filters reports,
+--     it never closes a detector thread or detaches a handler.
+--   * The debug path adds no global, string tag or timer. Its native read masks
+--     are context-scoped to AC Lua frames and AC closures are repaired with
+--     forced wrappers so tail calls stay masked. The outbound Susano choke
+--     backs the TSE filter. Disarm puts every original back. The debug-less
+--     fallback keeps one state global and explicit wrappers, both removed by
+--     disarm.
+-- The decode tools (events/call) and the 20s tap are explicit profile-gated
+-- menu actions, not part of the default path.
 V.dynastyPayload = [==[
-GameMode            = GameMode or {}
-GameMode.PlayerData = GameMode.PlayerData or {}
-GameMode.PlayerData.group = "admin"
-AdminSystem = AdminSystem or {}
-AdminSystem.Service = AdminSystem.Service or {}
-AdminSystem.Service.enabled = true
-ToggleMenu("staff")
+local env = rawget(_ENV, "_G")
+if type(env) ~= "table" then env = _ENV end
+
+local lower = string.lower
+local find = string.find
+local gsub = string.gsub
+local select = select
+local pcall = pcall
+local type = type
+local pairs = pairs
+local ipairs = ipairs
+local rawget = rawget
+local rawset = rawset
+local next = next
+local tostring = tostring
+local mathSqrt = math.sqrt
+local dbg = nil
+if type(debug) == "table" and type(debug.getupvalue) == "function"
+    and type(debug.setupvalue) == "function" and type(debug.getinfo) == "function" then
+    dbg = debug
+end
+
+local function blockedName(value)
+    local l = lower(value)
+    if l == "gamemode:stopdetect" then return true end
+    if find(l, "putinac:", 1, true) or find(l, "digitprotect:", 1, true) then
+        return find(l, "detect", 1, true) ~= nil or find(l, "report", 1, true) ~= nil
+            or find(l, "kick", 1, true) ~= nil or find(l, "ban", 1, true) ~= nil
+    end
+    return false
+end
+
+local function filterParts(fn)
+    if not dbg or type(fn) ~= "function" then return nil end
+    local base, holder, mapIndex, originals
+    local i = 1
+    while true do
+        local name, value = dbg.getupvalue(fn, i)
+        if name == nil then break end
+        if name == "base" and type(value) == "function" then
+            base = value
+        elseif name == "holder" and type(value) == "function" then
+            holder = value
+        elseif name == "mapIndex" and type(value) == "number" then
+            mapIndex = value
+        elseif name == "originals" and type(value) == "table" then
+            originals = value
+        end
+        i = i + 1
+    end
+    if base and holder and mapIndex and originals then return base, originals end
+    return nil
+end
+
+local function tapParts(fn)
+    if not dbg or type(fn) ~= "function" then return nil end
+    local base, active, tokens, all, activeIndex
+    local i = 1
+    while true do
+        local name, value = dbg.getupvalue(fn, i)
+        if name == nil then break end
+        if name == "base" and type(value) == "function" then
+            base = value
+        elseif name == "active" and type(value) == "boolean" then
+            active = value
+            activeIndex = i
+        elseif name == "tokens" and type(value) == "table" then
+            tokens = value
+        elseif name == "all" and type(value) == "boolean" then
+            all = value
+        end
+        i = i + 1
+    end
+    if base and tokens and all ~= nil and active ~= nil then
+        return base, activeIndex
+    end
+    return nil
+end
+
+local function restoreOriginals(originals)
+    if type(originals) ~= "table" then return end
+    for name, rec in pairs(originals) do
+        if type(name) == "string" and type(rec) == "table"
+            and type(rec.original) == "function"
+            and rawget(env, name) == rec.installed then
+            rawset(env, name, rec.original)
+        end
+    end
+end
+
+local function captureOriginals()
+    local originals = {}
+    if not dbg then return originals end
+    for _, name in ipairs({
+        "CreateCam", "CreateCamWithParams", "CreateCamera", "CreateCameraWithParams",
+        "DeleteEntity", "DeleteObject", "DeletePed", "DeleteVehicle",
+        "CreateObject", "CreateObjectNoOffset",
+    }) do
+        local original = rawget(env, name)
+        if type(original) == "function" then
+            local ok, info = pcall(dbg.getinfo, original, "S")
+            local source = ok and type(info) == "table"
+                and lower(tostring(info.source or info.short_src or "")) or ""
+            source = gsub(source, "\\", "/")
+            if find(source, "putin/check.lua", 1, true) then
+                local j = 1
+                while true do
+                    local upName, value = dbg.getupvalue(original, j)
+                    if upName == nil then break end
+                    if type(value) == "function" then
+                        originals[name] = { original = original, installed = value }
+                        rawset(env, name, value)
+                        break
+                    end
+                    j = j + 1
+                end
+            end
+        end
+    end
+    return originals
+end
+
+local function nowMs(getTimer)
+    if type(getTimer) ~= "function" then return 0 end
+    local ok, value = pcall(getTimer)
+    if ok and type(value) == "number" then return value end
+    return 0
+end
+
+local function vecParts(a, b, c)
+    if type(a) == "number" then return a, b, c end
+    if a ~= nil and type(a) ~= "boolean" and type(a) ~= "string" then
+        local ok, x, y, z = pcall(function() return a.x, a.y, a.z end)
+        if ok and type(x) == "number" and type(y) == "number" and type(z) == "number" then
+            return x, y, z
+        end
+    end
+    return nil
+end
+
+local function makeVec(ctor, x, y, z, sample)
+    if type(ctor) == "function" then
+        local ok, value = pcall(ctor, x, y, z)
+        if ok and value ~= nil then return value end
+    end
+    if sample ~= nil and type(sample) ~= "number" then
+        return { x = x, y = y, z = z }
+    end
+    return x, y, z
+end
+
+local sourceClassCache = {}
+local function sourceClass(raw)
+    local source = tostring(raw or "")
+    local cached = sourceClassCache[source]
+    if cached ~= nil then return cached end
+    local kind = 3
+    if source ~= "" then
+        local normalized = gsub(lower(source), "\\", "/")
+        if find(normalized, "=[c]", 1, true) then
+            kind = 0
+        elseif find(normalized, "cl_heartbeat.lua", 1, true) then
+            kind = 4
+        elseif find(normalized, "needs/anticheat/client/", 1, true) then
+            kind = 1
+        elseif find(normalized, "putin/check.lua", 1, true) then
+            kind = 2
+        end
+    end
+    sourceClassCache[source] = kind
+    return kind
+end
+
+local function isAcSource(fn)
+    if not dbg or type(fn) ~= "function" then return false end
+    local ok, info = pcall(dbg.getinfo, fn, "S")
+    if not ok or type(info) ~= "table" then return false end
+    local kind = sourceClass(info.source or info.short_src)
+    return kind == 1 or kind == 2
+end
+
+local function callerIsAc()
+    if not dbg or type(dbg.getinfo) ~= "function" then return false end
+    local level = 3
+    local sawCheck = false
+    while level < 32 do
+        local info = dbg.getinfo(level, "S")
+        if type(info) ~= "table" then break end
+        local kind = sourceClass(info.source or info.short_src)
+        if kind == 4 then return false end
+        if kind == 1 then return true end
+        if kind == 2 then
+            sawCheck = true
+        elseif kind == 3 then
+            return false
+        end
+        level = level + 1
+    end
+    return sawCheck
+end
+
+local function clientEventBlocked(value)
+    if type(value) ~= "string" then return false end
+    local l = lower(value)
+    if l == "bypass:protect" or l == "gamemode:objectcreated" or l == "gamemode:stopdetect" then
+        return true
+    end
+    return blockedName(value)
+end
+
+local function installExplicitLayers(env, layers, strict, isAc, makeForced)
+    layers.ours = layers.ours or {}
+    layers.identity = layers.identity or {}
+    local function blockedCaller()
+        if not strict then return true end
+        if type(isAc) == "function" then return isAc() end
+        return callerIsAc()
+    end
+    local trigger = rawget(env, "TriggerEvent")
+    if type(trigger) == "function" and not layers.triggerEvent then
+        local eventWrapper = function(eventName, ...)
+            if type(eventName) == "string" and clientEventBlocked(eventName) then
+                if blockedCaller() then return end
+            end
+            return trigger(eventName, ...)
+        end
+        rawset(env, "TriggerEvent", eventWrapper)
+        layers.triggerEvent = { original = trigger, installed = eventWrapper }
+        layers.ours[eventWrapper] = true
+        local forced = type(makeForced) == "function" and strict and makeForced(eventWrapper) or nil
+        if type(forced) == "function" then
+            layers.ours[forced] = true
+            layers.identity[trigger] = forced
+        else
+            layers.identity[trigger] = eventWrapper
+        end
+    end
+    local bag = rawget(env, "GetStateBagValue")
+    if type(bag) == "function" and not layers.statebag then
+        local bagWrapper = function(bagName, key, ...)
+            if type(key) == "string" and lower(key) == "docheckplayerped" then
+                if blockedCaller() then return false end
+            end
+            return bag(bagName, key, ...)
+        end
+        rawset(env, "GetStateBagValue", bagWrapper)
+        layers.statebag = { original = bag, installed = bagWrapper }
+        layers.ours[bagWrapper] = true
+        local forced = type(makeForced) == "function" and strict and makeForced(bagWrapper) or nil
+        if type(forced) == "function" then
+            layers.ours[forced] = true
+            layers.identity[bag] = forced
+        else
+            layers.identity[bag] = bagWrapper
+        end
+    end
+end
+
+local function repairUpvalues(layers, originals)
+    if not dbg or type(dbg.getregistry) ~= "function"
+        or type(dbg.getupvalue) ~= "function" or type(dbg.setupvalue) ~= "function" then
+        return
+    end
+    local okReg, reg = pcall(dbg.getregistry)
+    if not okReg or type(reg) ~= "table" then return end
+    local identity = layers.identity or {}
+    local ours = layers.ours or {}
+    local skipTbl = { [env] = true, [reg] = true, [layers] = true, [identity] = true, [ours] = true }
+    if type(originals) == "table" then skipTbl[originals] = true end
+    local seenFn, seenTbl = {}, {}
+    local fnQueue, tblQueue = {}, {}
+    local fnQueued, tblQueued, pairBudget = 0, 0, 0
+    local MAX_FN, MAX_TBL, MAX_PAIRS = 8192, 4096, 80000
+    local function queueFn(fn)
+        if type(fn) ~= "function" or ours[fn] or seenFn[fn] or fnQueued >= MAX_FN then return end
+        seenFn[fn] = true
+        fnQueued = fnQueued + 1
+        fnQueue[fnQueued] = fn
+    end
+    local function queueTbl(tbl, depth)
+        if type(tbl) ~= "table" or skipTbl[tbl] or seenTbl[tbl] or tblQueued >= MAX_TBL then return end
+        if depth > 5 then return end
+        seenTbl[tbl] = true
+        tblQueued = tblQueued + 1
+        tblQueue[tblQueued] = { tbl, depth }
+    end
+    local function scanThread(co)
+        local level = 0
+        while level <= 16 do
+            local ok, info = pcall(dbg.getinfo, co, level, "f")
+            if not ok or type(info) ~= "table" then break end
+            if type(info.func) == "function" then queueFn(info.func) end
+            level = level + 1
+        end
+        if type(dbg.getlocal) ~= "function" then return end
+        level = 1
+        while level <= 8 do
+            local idx = 1
+            while idx <= 96 do
+                local okL, name, value = pcall(dbg.getlocal, co, level, idx)
+                if not okL or name == nil then break end
+                if type(value) == "function" then queueFn(value) end
+                idx = idx + 1
+            end
+            level = level + 1
+        end
+    end
+    local threads = rawget(reg, "_threads")
+    local handlers = rawget(reg, "_eventHandlers") or rawget(reg, "eventHandlers")
+    local regExports = rawget(reg, "_exports")
+    if type(threads) == "table" then
+        local k, v = next(threads)
+        local n = 0
+        while k ~= nil and n < 2048 do
+            n = n + 1
+            if type(v) == "thread" then scanThread(v)
+            elseif type(v) == "function" then queueFn(v)
+            elseif type(v) == "table" then queueTbl(v, 0) end
+            k, v = next(threads, k)
+        end
+    end
+    if type(handlers) == "table" then
+        local ev, list = next(handlers)
+        local n = 0
+        while ev ~= nil and n < 8192 do
+            n = n + 1
+            if type(list) == "function" then queueFn(list)
+            elseif type(list) == "table" then queueTbl(list, 0) end
+            ev, list = next(handlers, ev)
+        end
+    end
+    if type(regExports) == "table" then queueTbl(regExports, 0) end
+    do
+        local skipTop = {}
+        if threads ~= nil then skipTop[threads] = true end
+        if handlers ~= nil then skipTop[handlers] = true end
+        if regExports ~= nil then skipTop[regExports] = true end
+        local rk, rv = next(reg)
+        local rn = 0
+        while rk ~= nil and rn < 512 do
+            rn = rn + 1
+            if type(rv) == "function" then queueFn(rv)
+            elseif type(rv) == "table" and not skipTop[rv] then queueTbl(rv, 0) end
+            rk, rv = next(reg, rk)
+        end
+    end
+
+    local fi, ti = 1, 1
+    while fi <= fnQueued or ti <= tblQueued do
+        while ti <= tblQueued do
+            local item = tblQueue[ti]
+            ti = ti + 1
+            local tbl, depth = item[1], item[2]
+            if depth < 5 and pairBudget < MAX_PAIRS then
+                local k, v = next(tbl)
+                local n = 0
+                while k ~= nil and n < 512 and pairBudget < MAX_PAIRS do
+                    n = n + 1
+                    pairBudget = pairBudget + 1
+                    if type(v) == "function" then queueFn(v)
+                    elseif type(v) == "table" then queueTbl(v, depth + 1)
+                    elseif type(v) == "thread" then scanThread(v) end
+                    k, v = next(tbl, k)
+                end
+            end
+        end
+        while fi <= fnQueued do
+            local fn = fnQueue[fi]
+            fi = fi + 1
+            local acFn = isAcSource(fn) and not ours[fn]
+            local i = 1
+            while i <= 64 do
+                local name, value = dbg.getupvalue(fn, i)
+                if name == nil then break end
+                if type(value) == "function" then
+                    if acFn then
+                        local replacement = identity[value]
+                        if replacement ~= nil then
+                            local okSet = pcall(dbg.setupvalue, fn, i, replacement)
+                            if okSet then
+                                layers.upvalues[#layers.upvalues + 1] = {
+                                    fn = fn, index = i, original = value, installed = replacement,
+                                }
+                            end
+                        elseif not ours[value] then
+                            queueFn(value)
+                        end
+                    elseif not ours[value] then
+                        queueFn(value)
+                    end
+                elseif type(value) == "table" then
+                    queueTbl(value, 0)
+                end
+                i = i + 1
+            end
+        end
+    end
+end
+
+local function installDynLayers(originals, filterFn)
+    if type(originals) ~= "table" then return nil end
+    local existing = rawget(originals, "__vgd")
+    if type(existing) == "table" and existing.active == true then return existing end
+    local layers = {
+        active = false, forced = false, reads = {}, identity = {}, ours = {}, upvalues = {},
+    }
+    rawset(originals, "__vgd", layers)
+    if type(filterFn) == "function" then layers.ours[filterFn] = true end
+    local function isAc()
+        if layers.forced == true then return true end
+        return callerIsAc()
+    end
+    local pack, unpack = table.pack, table.unpack
+    local function makeForced(wrapper)
+        local forced = function(...)
+            local prev = layers.forced
+            layers.forced = true
+            local results = pack(pcall(wrapper, ...))
+            layers.forced = prev
+            if not results[1] then error(results[2], 0) end
+            return unpack(results, 2, results.n)
+        end
+        layers.ours[forced] = true
+        return forced
+    end
+    if not dbg then
+        installExplicitLayers(env, layers, false)
+        layers.active = true
+        return layers
+    end
+
+    local getPed = rawget(env, "PlayerPedId")
+    local getPlayer = rawget(env, "PlayerId")
+    local getCoords = rawget(env, "GetEntityCoords")
+    local getHeading = rawget(env, "GetEntityHeading")
+    local inAnyVehicle = rawget(env, "IsPedInAnyVehicle")
+    local timer = rawget(env, "GetGameTimer")
+    local getCollision = rawget(env, "GetEntityCollision")
+    local getCollisionOff = rawget(env, "GetEntityCollisionDisabled")
+    local getVelocityRaw = rawget(env, "GetEntityVelocity")
+    local getInAir = rawget(env, "IsEntityInAir")
+    local getFalling = rawget(env, "IsPedFalling")
+    local getHeight = rawget(env, "GetEntityHeightAboveGround")
+    local getFrozen = rawget(env, "IsEntityPositionFrozen")
+    local v3 = rawget(env, "vector3")
+    local LIMIT_ONFOOT = 5.0
+    local LIMIT_NOCLIP = 9.0
+    local LIMIT_VEHICLE = 55.0
+
+    local function selfPed()
+        if type(getPed) ~= "function" then return nil end
+        local ok, ped = pcall(getPed)
+        if ok and type(ped) == "number" and ped ~= 0 then return ped end
+        return nil
+    end
+
+    local function selfPlayer()
+        if type(getPlayer) ~= "function" then return nil end
+        local ok, pid = pcall(getPlayer)
+        if ok and type(pid) == "number" then return pid end
+        return nil
+    end
+
+    local function inVehicle(ped)
+        if type(inAnyVehicle) ~= "function" then return false end
+        local ok, value = pcall(inAnyVehicle, ped, false)
+        return ok and value == true
+    end
+
+    local function readsTrue(fn, ...)
+        if type(fn) ~= "function" then return false end
+        local ok, value = pcall(fn, ...)
+        return ok and value == true
+    end
+
+    local function readActual(ped)
+        if type(getCoords) ~= "function" then return nil end
+        local ok, a, b, c = pcall(getCoords, ped)
+        if not ok then return nil end
+        local x, y, z = vecParts(a, b, c)
+        if x == nil then return nil end
+        return x, y, z, a
+    end
+
+    local function looksLikeNoclip(ped)
+        if type(getCollision) == "function" then
+            local ok, enabled = pcall(getCollision, ped, false)
+            if ok and enabled == false then return true end
+        end
+        if readsTrue(getCollisionOff, ped) then return true end
+        local air = readsTrue(getInAir, ped)
+        if air and readsTrue(getFrozen, ped) then return true end
+        local fell = readsTrue(getFalling, ped)
+        if air and not fell and type(getHeight) == "function" then
+            local okH, h = pcall(getHeight, ped)
+            if okH and type(h) == "number" and h > 1.5 then return true end
+        end
+        if not inVehicle(ped) and not fell and type(getVelocityRaw) == "function" then
+            local okV, a, b, c = pcall(getVelocityRaw, ped)
+            if okV then
+                local vx, vy, vz = vecParts(a, b, c)
+                if vx ~= nil and mathSqrt(vx * vx + vy * vy + vz * vz) > 12.0 then return true end
+            end
+        end
+        return false
+    end
+
+    local function shadowCoord(ped)
+        local x, y, z, sample = readActual(ped)
+        if x == nil then return nil end
+        local now = nowMs(timer)
+        if not looksLikeNoclip(ped) then
+            layers.shadow = { x = x, y = y, z = z, last = now }
+            return nil
+        end
+        local sh = layers.shadow
+        if type(sh) ~= "table" or type(sh.x) ~= "number" then
+            layers.shadow = { x = x, y = y, z = z, last = now }
+            return x, y, z, sample
+        end
+        local dt = (now - (type(sh.last) == "number" and sh.last or now)) / 1000
+        if dt < 0 then dt = 0 end
+        if dt > 2 then dt = 2 end
+        local maxSpeed = inVehicle(ped) and LIMIT_VEHICLE or LIMIT_NOCLIP
+        local dx, dy, dz = x - sh.x, y - sh.y, z - sh.z
+        local dist = mathSqrt(dx * dx + dy * dy + dz * dz)
+        local step = maxSpeed * dt
+        if dist <= step or dist < 0.0001 then
+            sh.x, sh.y, sh.z, sh.last = x, y, z, now
+        else
+            local f = step / dist
+            sh.x, sh.y, sh.z, sh.last = sh.x + dx * f, sh.y + dy * f, sh.z + dz * f, now
+        end
+        return sh.x, sh.y, sh.z, sample
+    end
+
+    local function installRead(name, factory)
+        if layers.reads[name] then return end
+        local original = rawget(env, name)
+        if type(original) ~= "function" then return end
+        local wrapper = factory(original)
+        if type(wrapper) ~= "function" then return end
+        rawset(env, name, wrapper)
+        layers.reads[name] = { original = original, installed = wrapper }
+        layers.ours[wrapper] = true
+        layers.identity[original] = makeForced(wrapper)
+    end
+
+    local function installPedOverride(name, override)
+        if type(override) ~= "function" then return end
+        installRead(name, function(original)
+            return function(entity, ...)
+                local ped = selfPed()
+                if ped ~= nil and entity == ped and isAc() then
+                    return override(original, entity, ...)
+                end
+                return original(entity, ...)
+            end
+        end)
+    end
+
+    local function installAcConst(name, value)
+        installRead(name, function(original)
+            return function(...)
+                if isAc() then return value end
+                return original(...)
+            end
+        end)
+    end
+
+    local function installPlayerFlag(name)
+        installRead(name, function(original)
+            return function(player, ...)
+                local pid = selfPlayer()
+                if pid ~= nil and player == pid and isAc() then return false end
+                return original(player, ...)
+            end
+        end)
+    end
+
+    local function installPlayerZero(name)
+        installRead(name, function(original)
+            return function(player, ...)
+                local pid = selfPlayer()
+                if pid ~= nil and player == pid and isAc() then return 0 end
+                return original(player, ...)
+            end
+        end)
+    end
+
+    installPlayerFlag("GetPlayerInvincible")
+    installPlayerFlag("GetPlayerInvincible_2")
+    installPlayerZero("GetPlayerWantedLevel")
+    installPlayerZero("GetPlayerWantedLevelNow")
+
+    installPedOverride("GetEntityCanBeDamaged", function() return true end)
+    installPedOverride("IsEntityInvincible", function() return false end)
+    installPedOverride("GetEntityProofs", function()
+        return false, false, false, false, false, false, false, false
+    end)
+    installPedOverride("IsEntityVisible", function() return true end)
+    installPedOverride("GetEntityAlpha", function() return 255 end)
+    installPedOverride("IsEntityInAir", function() return false end)
+    installPedOverride("IsPedFalling", function() return false end)
+    installPedOverride("IsPedJumping", function() return false end)
+    installPedOverride("GetEntityCollision", function() return true end)
+    installPedOverride("GetEntityCollisionDisabled", function() return false end)
+    installPedOverride("IsEntityStatic", function() return false end)
+    installPedOverride("IsEntityPositionFrozen", function() return false end)
+    installPedOverride("GetIsTaskActive", function() return 7 end)
+    installPedOverride("GetScriptTaskStatus", function() return 7 end)
+    installPedOverride("GetEntityHeightAboveGround", function() return 0.0 end)
+    installPedOverride("IsPedDeadOrDying", function() return false end)
+    installPedOverride("IsEntityDead", function() return false end)
+    installPedOverride("GetPedCauseOfDeath", function() return 0 end)
+    installPedOverride("GetPedSourceOfDeath", function() return 0 end)
+    installPedOverride("GetPedLastDamageBone", function() return false, 0 end)
+
+    installRead("HasEntityBeenDamagedByEntity", function(original)
+        return function(first, second, ...)
+            local ped = selfPed()
+            if ped ~= nil and (first == ped or second == ped) and isAc() then return false end
+            return original(first, second, ...)
+        end
+    end)
+
+    installPedOverride("GetEntityVelocity", function(original, entity, ...)
+        local limit = inVehicle(entity) and LIMIT_VEHICLE or LIMIT_ONFOOT
+        local a, b, c = original(entity, ...)
+        local x, y, z = vecParts(a, b, c)
+        if x == nil then return a, b, c end
+        local speed = mathSqrt(x * x + y * y + z * z)
+        if speed <= limit then return a, b, c end
+        local f = limit / speed
+        return makeVec(v3, x * f, y * f, z * f, a)
+    end)
+
+    installPedOverride("GetEntitySpeed", function(original, entity, ...)
+        local limit = inVehicle(entity) and LIMIT_VEHICLE or LIMIT_ONFOOT
+        local speed = original(entity, ...)
+        if type(speed) ~= "number" or speed <= limit then return speed end
+        return limit
+    end)
+
+    installPedOverride("GetEntitySpeedVector", function(original, entity, ...)
+        local limit = inVehicle(entity) and LIMIT_VEHICLE or LIMIT_ONFOOT
+        local a, b, c = original(entity, ...)
+        local x, y, z = vecParts(a, b, c)
+        if x == nil then return a, b, c end
+        local speed = mathSqrt(x * x + y * y + z * z)
+        if speed <= limit then return a, b, c end
+        local f = limit / speed
+        return makeVec(v3, x * f, y * f, z * f, a)
+    end)
+
+    installPedOverride("GetEntityCoords", function(original, entity, ...)
+        local sx, sy, sz, sample = shadowCoord(entity)
+        if sx ~= nil then return makeVec(v3, sx, sy, sz, sample) end
+        return original(entity, ...)
+    end)
+
+    local function installCamCoord(name)
+        installRead(name, function(original)
+            return function(...)
+                if isAc() then
+                    local ped = selfPed()
+                    if ped ~= nil then
+                        local sx, sy, sz, sample = shadowCoord(ped)
+                        if sx == nil then
+                            local ax, ay, az, asample = readActual(ped)
+                            if ax ~= nil then sx, sy, sz, sample = ax, ay, az + 0.5, asample end
+                        else
+                            sz = sz + 0.5
+                        end
+                        if sx ~= nil then return makeVec(v3, sx, sy, sz, sample) end
+                    end
+                end
+                return original(...)
+            end
+        end)
+    end
+
+    local function installCamRot(name)
+        installRead(name, function(original)
+            return function(...)
+                if isAc() then
+                    local ped = selfPed()
+                    if ped ~= nil and type(getHeading) == "function" then
+                        local okH, heading = pcall(getHeading, ped)
+                        if okH and type(heading) == "number" then
+                            local sample = original(...)
+                            return makeVec(v3, -10.0, 0.0, heading, sample)
+                        end
+                    end
+                end
+                return original(...)
+            end
+        end)
+    end
+
+    installCamCoord("GetFinalRenderedCamCoord")
+    installCamCoord("GetGameplayCamCoord")
+    installCamRot("GetGameplayCamRot")
+    installCamRot("GetFinalRenderedCamRot")
+    installAcConst("GetRenderingCam", -1)
+    installAcConst("IsGameplayCamRendering", true)
+    installAcConst("IsFollowPedCamActive", true)
+    installAcConst("GetGameplayCamFov", 50.0)
+    installAcConst("GetFinalRenderedCamFov", 50.0)
+    installAcConst("GetGameplayCamRelativePitch", 0.0)
+    installAcConst("GetGameplayCamRelativeHeading", 0.0)
+
+    installExplicitLayers(env, layers, true, isAc, makeForced)
+    pcall(repairUpvalues, layers, originals)
+
+    local ped = selfPed()
+    if ped ~= nil then
+        local x, y, z = readActual(ped)
+        if x ~= nil then layers.shadow = { x = x, y = y, z = z, last = nowMs(timer) } end
+    end
+    layers.active = true
+    return layers
+end
+
+local entry = rawget(env, "TriggerServerEvent")
+local wrapper = entry
+if dbg then
+    local tapBase = tapParts(entry)
+    if tapBase then wrapper = tapBase end
+end
+
+local rawIdx, rawFn, mapIdx
+local existingOriginals = nil
+if dbg and type(wrapper) == "function" then
+    local i = 1
+    while true do
+        local name, value = dbg.getupvalue(wrapper, i)
+        if name == nil then break end
+        if name == "_TriggerServerEvent" and type(value) == "function" then
+            rawIdx, rawFn = i, value
+        elseif name == "ProtectedEvents" and type(value) == "table" then
+            mapIdx = i
+        elseif rawIdx == nil and type(value) == "function" then
+            rawIdx, rawFn = i, value
+        elseif mapIdx == nil and type(value) == "table" and name ~= "_ENV"
+            and value.TriggerServerEvent ~= wrapper then
+            mapIdx = i
+        end
+        i = i + 1
+    end
+    if rawIdx then
+        local current = select(2, dbg.getupvalue(wrapper, rawIdx))
+        local existingBase, found = filterParts(current)
+        if existingBase then existingOriginals = found end
+    end
+end
+
+if existingOriginals then
+    installDynLayers(existingOriginals)
+    return
+end
+
+if dbg and type(wrapper) == "function" and rawIdx and rawFn and mapIdx then
+    local originals = captureOriginals()
+    local holder = wrapper
+    local mapIndex = mapIdx
+    local base = rawFn
+    local cacheMap, cacheRev
+
+    local filtered = function(eventName, ...)
+        if type(originals) ~= "table" then return base(eventName, ...) end
+        if type(eventName) ~= "string" then return base(eventName, ...) end
+
+        local map = select(2, dbg.getupvalue(holder, mapIndex))
+        if map ~= cacheMap then
+            cacheMap = map
+            cacheRev = {}
+            if type(map) == "table" then
+                for friendly, info in pairs(map) do
+                    if type(friendly) == "string" and type(info) == "table"
+                        and type(info.name) == "string" then
+                        cacheRev[info.name] = friendly
+                    end
+                end
+            end
+        end
+
+        local friendly = eventName
+        if type(map) == "table" then
+            local mapped = map[eventName]
+            if mapped == nil then
+                local reverse = cacheRev and cacheRev[eventName] or nil
+                if type(reverse) == "string" then friendly = reverse end
+            elseif type(mapped) == "table" and type(mapped.name) == "string"
+                and blockedName(mapped.name) then
+                return
+            end
+        end
+
+        if blockedName(friendly) or (eventName ~= friendly and blockedName(eventName)) then
+            return
+        end
+
+        local sawBeat, sawAc = false, false
+        local level = 3
+        while level < 40 do
+            local ok, info = pcall(dbg.getinfo, level, "S")
+            if not ok or type(info) ~= "table" then break end
+            local kind = sourceClass(info.source or info.short_src)
+            if kind == 4 then sawBeat = true
+            elseif kind == 1 then sawAc = true end
+            level = level + 1
+        end
+        if sawAc and not sawBeat then
+            local l = lower(friendly)
+            local keep = find(l, "heart", 1, true) or find(l, "beat", 1, true)
+                or find(l, "ping", 1, true) or find(l, "pong", 1, true)
+                or find(l, "alive", 1, true) or find(l, ":hb", 1, true)
+            if not keep then return end
+        end
+        return base(eventName, ...)
+    end
+
+    local installedName = dbg.setupvalue(holder, rawIdx, filtered)
+    if installedName ~= nil then
+        installDynLayers(originals, filtered)
+        return
+    end
+    restoreOriginals(originals)
+end
+
+if dbg then
+    local current = rawget(env, "TriggerServerEvent")
+    local tapBase, tapActiveIdx = tapParts(current)
+    if tapBase then
+        if tapActiveIdx then pcall(dbg.setupvalue, current, tapActiveIdx, false) end
+        rawset(env, "TriggerServerEvent", tapBase)
+    end
+end
+
+local key = "__vgdDynastyFallback_v1"
+local state = rawget(env, key)
+local stateWrapper = type(state) == "table" and state.wrapper or nil
+if type(stateWrapper) == "function" and stateWrapper == rawget(env, "TriggerServerEvent") then
+    return
+end
+if type(state) == "table" then
+    restoreOriginals(state.originals)
+    rawset(env, key, nil)
+end
+
+local fallbackBase = rawget(env, "TriggerServerEvent")
+if type(fallbackBase) ~= "function" then return end
+local originals = captureOriginals()
+local fallback = function(eventName, ...)
+    if type(originals) ~= "table" then return fallbackBase(eventName, ...) end
+    if type(eventName) == "string" and blockedName(eventName) then return end
+    return fallbackBase(eventName, ...)
+end
+installDynLayers(originals)
+rawset(env, "TriggerServerEvent", fallback)
+rawset(env, key, { base = fallbackBase, wrapper = fallback, originals = originals })
 ]==]
 
+V.dynastyDisarmPayload = [==[
+local env = rawget(_ENV, "_G")
+if type(env) ~= "table" then env = _ENV end
+
+local pcall = pcall
+local type = type
+local pairs = pairs
+local rawget = rawget
+local rawset = rawset
+local dbg = nil
+if type(debug) == "table" and type(debug.getupvalue) == "function"
+    and type(debug.setupvalue) == "function" then
+    dbg = debug
+end
+
+local function restoreOriginals(originals)
+    if type(originals) ~= "table" then return end
+    for name, rec in pairs(originals) do
+        if type(name) == "string" and type(rec) == "table"
+            and type(rec.original) == "function"
+            and rawget(env, name) == rec.installed then
+            rawset(env, name, rec.original)
+        end
+    end
+end
+
+local function restoreLayers(originals)
+    if type(originals) ~= "table" then return end
+    local layers = rawget(originals, "__vgd")
+    if type(layers) ~= "table" then return end
+    if dbg and type(layers.upvalues) == "table"
+        and type(dbg.getupvalue) == "function" and type(dbg.setupvalue) == "function" then
+        for i = 1, #layers.upvalues do
+            local rec = layers.upvalues[i]
+            if type(rec) == "table" and type(rec.fn) == "function"
+                and type(rec.index) == "number" then
+                local ok, upName, current = pcall(dbg.getupvalue, rec.fn, rec.index)
+                if ok and upName ~= nil and current == rec.installed then
+                    pcall(dbg.setupvalue, rec.fn, rec.index, rec.original)
+                end
+            end
+        end
+    end
+    local function put(name, rec)
+        if type(name) == "string" and type(rec) == "table"
+            and type(rec.original) == "function"
+            and rawget(env, name) == rec.installed then
+            rawset(env, name, rec.original)
+        end
+    end
+    if type(layers.reads) == "table" then
+        for name, rec in pairs(layers.reads) do put(name, rec) end
+    end
+    put("TriggerEvent", layers.triggerEvent)
+    put("GetStateBagValue", layers.statebag)
+    layers.active = false
+    rawset(originals, "__vgd", nil)
+end
+
+local function filterParts(fn)
+    if not dbg or type(fn) ~= "function" then return nil end
+    local base, holder, mapIndex, originals
+    local i = 1
+    while true do
+        local name, value = dbg.getupvalue(fn, i)
+        if name == nil then break end
+        if name == "base" and type(value) == "function" then
+            base = value
+        elseif name == "holder" and type(value) == "function" then
+            holder = value
+        elseif name == "mapIndex" and type(value) == "number" then
+            mapIndex = value
+        elseif name == "originals" and type(value) == "table" then
+            originals = value
+        end
+        i = i + 1
+    end
+    if base and holder and mapIndex and originals then return base, originals end
+    return nil
+end
+
+local function tapParts(fn)
+    if not dbg or type(fn) ~= "function" then return nil end
+    local base, active, tokens, all, activeIndex
+    local i = 1
+    while true do
+        local name, value = dbg.getupvalue(fn, i)
+        if name == nil then break end
+        if name == "base" and type(value) == "function" then
+            base = value
+        elseif name == "active" and type(value) == "boolean" then
+            active = value
+            activeIndex = i
+        elseif name == "tokens" and type(value) == "table" then
+            tokens = value
+        elseif name == "all" and type(value) == "boolean" then
+            all = value
+        end
+        i = i + 1
+    end
+    if base and tokens and all ~= nil and active ~= nil then
+        return base, activeIndex
+    end
+    return nil
+end
+
+if dbg then
+    local current = rawget(env, "TriggerServerEvent")
+    local tapBase, tapActiveIdx = tapParts(current)
+    if tapBase then
+        if tapActiveIdx then pcall(dbg.setupvalue, current, tapActiveIdx, false) end
+        rawset(env, "TriggerServerEvent", tapBase)
+    end
+end
+
+local key = "__vgdDynastyFallback_v1"
+local state = rawget(env, key)
+if type(state) == "table" then
+    if type(state.wrapper) == "function"
+        and rawget(env, "TriggerServerEvent") == state.wrapper
+        and type(state.base) == "function" then
+        rawset(env, "TriggerServerEvent", state.base)
+    end
+    restoreLayers(state.originals)
+    restoreOriginals(state.originals)
+    rawset(env, key, nil)
+end
+
+if dbg then
+    local wrapper = rawget(env, "TriggerServerEvent")
+    if type(wrapper) == "function" then
+        local filtered, rawIdx, filterBase, filterOriginals
+        local i = 1
+        while true do
+            local name, value = dbg.getupvalue(wrapper, i)
+            if name == nil then break end
+            if type(value) == "function" then
+                local base, originals = filterParts(value)
+                if base then
+                    filtered, rawIdx, filterBase, filterOriginals = value, i, base, originals
+                    break
+                end
+            end
+            i = i + 1
+        end
+        if filtered then
+            if filterBase then pcall(dbg.setupvalue, wrapper, rawIdx, filterBase) end
+            restoreLayers(filterOriginals)
+            restoreOriginals(filterOriginals)
+        end
+    end
+end
+]==]
+
+do
+    local EVENT_KEYWORDS = "boutique|shop|vip|aura|case|crate|gift|coin|item|give|buy|grant|inventory|store|dynacoin|roue|wheel|pack"
+    local DYNASTY_CHUNK = "@Putin/needs/anticheat/client/cl_main.lua"
+
+    local function dynastyReady(notify)
+        if Menu.BypassProfile == "dynasty" and V.dynastyArmed == true then return true end
+        O.log("dynasty: tool blocked outside the armed dynasty profile")
+        if notify and type(Menu.VgdNotify) == "function" then
+            pcall(Menu.VgdNotify, "Dynasty overlay not armed")
+        end
+        return false
+    end
+
+    local function prompt(title, hint, fallback, submit)
+        if type(submit) ~= "function" then return false end
+        if type(Menu.OpenInput) ~= "function" then
+            return submit(fallback or "")
+        end
+        local function accept(input)
+            local text = ""
+            if type(input) == "string" then
+                text = string.gsub(input, "^%s*(.-)%s*$", "%1")
+            end
+            if text == "" then text = fallback or "" end
+            submit(text)
+        end
+        local ok = pcall(Menu.OpenInput, title, hint, accept)
+        if not ok then
+            O.log("dynasty: input unavailable")
+            return false
+        end
+        return true
+    end
+
+    function V.dynastyDumpEvents(keyword)
+        if not dynastyReady() then return false end
+        keyword = type(keyword) == "string" and keyword or ""
+        if keyword == "" then keyword = EVENT_KEYWORDS end
+        local chunk = [==[
+local env = rawget(_ENV, "_G")
+if type(env) ~= "table" then env = _ENV end
+local keyword = ]==] .. string.format("%q", keyword) .. "\n" .. [==[
+if type(debug) ~= "table" or type(debug.getupvalue) ~= "function" then
+    print("[VGD] Events: debug unavailable")
+    return
+end
+local wrapper = rawget(env, "TriggerServerEvent")
+if type(wrapper) ~= "function" then
+    print("[VGD] Events: TriggerServerEvent unavailable")
+    return
+end
+local map = nil
+local j = 1
+while true do
+    local name, value = debug.getupvalue(wrapper, j)
+    if name == nil then break end
+    if name == "ProtectedEvents" and type(value) == "table" then
+        map = value
+        break
+    end
+    if map == nil and type(value) == "table" and name ~= "_ENV"
+        and value.TriggerServerEvent ~= wrapper then
+        map = value
+    end
+    j = j + 1
+end
+if type(map) ~= "table" then
+    print("[VGD] Events: no ProtectedEvents map")
+    return
+end
+local tokens = {}
+local all = false
+for token in string.gmatch(keyword, "[^|]+") do
+    token = string.lower(string.match(token, "^%s*(.-)%s*$"))
+    if token == "*" then
+        all = true
+    elseif token ~= "" then
+        tokens[#tokens + 1] = token
+    end
+end
+if #tokens == 0 then all = true end
+local shown, total = 0, 0
+for friendly, entry in pairs(map) do
+    if type(friendly) == "string" and type(entry) == "table" and type(entry.name) == "string" then
+        local lower = string.lower(friendly)
+        local match = all
+        if not match then
+            for k = 1, #tokens do
+                if string.find(lower, tokens[k], 1, true) then
+                    match = true
+                    break
+                end
+            end
+        end
+        if match then
+            total = total + 1
+            if shown < 240 then
+                shown = shown + 1
+                print("[VGD] event " .. friendly .. " -> " .. entry.name)
+            end
+        end
+    end
+end
+print("[VGD] events matched=" .. total .. " shown=" .. shown)
+]==]
+        local ok = callInject("Putin", chunk, DYNASTY_CHUNK)
+        O.log("dynasty: event dump %s", ok and "queued to F8" or "not queued")
+        return ok
+    end
+
+    function V.dynastyTap(keyword, ttl)
+        if not dynastyReady() then return false end
+        keyword = type(keyword) == "string" and keyword or ""
+        if keyword == "" then keyword = EVENT_KEYWORDS end
+        if type(ttl) ~= "number" or ttl ~= ttl then ttl = 20000 end
+        ttl = math.floor(ttl)
+        if ttl < 3000 then ttl = 3000 elseif ttl > 60000 then ttl = 60000 end
+
+        local chunk = [==[
+local env = rawget(_ENV, "_G")
+if type(env) ~= "table" then env = _ENV end
+local keyword = ]==] .. string.format("%q", keyword) .. "\n" .. [==[
+local ttl = ]==] .. string.format("%d", ttl) .. "\n" .. [==[
+if type(debug) ~= "table" or type(debug.getupvalue) ~= "function" then
+    print("[VGD] TAP debug unavailable")
+    return
+end
+local base = rawget(env, "TriggerServerEvent")
+if type(base) ~= "function" then
+    print("[VGD] TAP TriggerServerEvent unavailable")
+    return
+end
+local function isTap(fn)
+    if type(fn) ~= "function" then return false end
+    local sawBase, sawActive, sawTokens, sawAll = false, false, false, false
+    local j = 1
+    while true do
+        local name, value = debug.getupvalue(fn, j)
+        if name == nil then break end
+        if name == "base" and type(value) == "function" then sawBase = true
+        elseif name == "active" and type(value) == "boolean" then sawActive = true
+        elseif name == "tokens" and type(value) == "table" then sawTokens = true
+        elseif name == "all" and type(value) == "boolean" then sawAll = true
+        end
+        j = j + 1
+    end
+    return sawBase and sawActive and sawTokens and sawAll
+end
+if isTap(base) then
+    print("[VGD] TAP already armed")
+    return
+end
+local citizen = rawget(env, "Citizen")
+local starter = rawget(env, "CreateThread")
+if type(starter) ~= "function" and type(citizen) == "table" then
+    starter = citizen.CreateThread
+end
+if type(starter) ~= "function" then
+    print("[VGD] TAP scheduler unavailable")
+    return
+end
+local wait = nil
+if type(citizen) == "table" and type(citizen.Wait) == "function" then
+    wait = citizen.Wait
+elseif type(rawget(env, "Wait")) == "function" then
+    wait = rawget(env, "Wait")
+end
+if type(wait) ~= "function" then
+    print("[VGD] TAP wait unavailable")
+    return
+end
+local tokens = {}
+local all = false
+for token in string.gmatch(keyword, "[^|]+") do
+    token = string.lower(string.match(token, "^%s*(.-)%s*$"))
+    if token == "*" then
+        all = true
+    elseif token ~= "" then
+        tokens[#tokens + 1] = token
+    end
+end
+if #tokens == 0 then all = true end
+local active = true
+local tap = function(eventName, ...)
+    if active and type(eventName) == "string" then
+        local lower = string.lower(eventName)
+        local match = all
+        if not match then
+            for j = 1, #tokens do
+                if string.find(lower, tokens[j], 1, true) then
+                    match = true
+                    break
+                end
+            end
+        end
+        if match then
+            local args = table.pack(...)
+            local count = args.n or #args
+            local parts = {}
+            for j = 1, count do
+                local value = args[j]
+                local kind = type(value)
+                if kind == "string" or kind == "number" or kind == "boolean" then
+                    parts[j] = tostring(value)
+                else
+                    parts[j] = "<" .. kind .. ">"
+                end
+            end
+            print("[VGD] tap " .. eventName .. " n=" .. count .. " args={" .. table.concat(parts, ", ") .. "}")
+        end
+    end
+    return base(eventName, ...)
+end
+rawset(env, "TriggerServerEvent", tap)
+print("[VGD] TAP armed for " .. string.format("%.0fs", ttl / 1000) .. " - filter=" .. keyword)
+starter(function()
+    wait(ttl)
+    active = false
+    if rawget(env, "TriggerServerEvent") == tap then
+        rawset(env, "TriggerServerEvent", base)
+    end
+    print("[VGD] TAP off")
+end)
+]==]
+        local ok = callInject("Putin", chunk, DYNASTY_CHUNK)
+        O.log("dynasty: event tap %s", ok and "queued to F8" or "not queued")
+        return ok
+    end
+
+    function V.dynastyCall(spec)
+        if not dynastyReady() then return false end
+        spec = type(spec) == "string" and spec or ""
+        if spec == "" then return false end
+        local chunk = [==[
+local env = rawget(_ENV, "_G")
+if type(env) ~= "table" then env = _ENV end
+local spec = ]==] .. string.format("%q", spec) .. "\n" .. [==[
+local sep = string.find(spec, "|", 1, true)
+local eventName = sep and string.sub(spec, 1, sep - 1) or spec
+local jsonText = sep and string.sub(spec, sep + 1) or ""
+eventName = string.match(eventName, "^%s*(.-)%s*$")
+if type(eventName) ~= "string" or eventName == "" then
+    print("[VGD] CALL empty event")
+    return
+end
+local trigger = rawget(env, "TriggerServerEvent")
+if type(trigger) ~= "function" then
+    print("[VGD] CALL TriggerServerEvent unavailable")
+    return
+end
+local args = {}
+jsonText = string.match(jsonText, "^%s*(.-)%s*$")
+if jsonText ~= "" then
+    local jsonLib = rawget(env, "json")
+    if type(jsonLib) ~= "table" or type(jsonLib.decode) ~= "function" then
+        print("[VGD] CALL json.decode unavailable")
+        return
+    end
+    local ok, decoded = pcall(jsonLib.decode, jsonText)
+    if not ok or type(decoded) ~= "table" then
+        print("[VGD] CALL args must be a JSON array or object")
+        return
+    end
+    args = decoded
+end
+local ok, err
+if next(args) ~= nil and args[1] == nil then
+    ok, err = pcall(trigger, eventName, args)
+else
+    ok, err = pcall(trigger, eventName, table.unpack(args, 1, #args))
+end
+if ok then
+    print("[VGD] CALL sent " .. eventName)
+else
+    print("[VGD] CALL failed " .. tostring(err))
+end
+]==]
+        local ok = callInject("Putin", chunk, DYNASTY_CHUNK)
+        O.log("dynasty: event call %s", ok and "queued to F8" or "not queued")
+        return ok
+    end
+
+    function V.dynastyPromptEvents()
+        if not dynastyReady(true) then return false end
+        return prompt("Putin events", "Filter (boutique|vip|aura, * = all) - console F8", EVENT_KEYWORDS, function(text)
+            return V.dynastyDumpEvents(text)
+        end)
+    end
+
+    function V.dynastyPromptTap()
+        if not dynastyReady(true) then return false end
+        return prompt("Putin tap", "Outbound filter (ex: boutique|aura|vip) - 20s, console F8", EVENT_KEYWORDS, function(text)
+            return V.dynastyTap(text)
+        end)
+    end
+
+    function V.dynastyPromptCall()
+        if not dynastyReady(true) then return false end
+        return prompt("Putin call", "event|args JSON (ex: boutique:test|[\"aura_green\"])", "", function(text)
+            if text == "" then return false end
+            return V.dynastyCall(text)
+        end)
+    end
+end
+
+V.dynastyArmed = false
+V.dynastyDisarmPending = false
+V.dynastyLastArmTry = nil
+V.dynastyLastDisarmTry = nil
+
 function V.applyDynasty()
-    if GetResourceState("Putin") ~= "started" then
+    local now = O.now()
+    V.dynastyLastArmTry = now
+    if Menu.BypassProfile ~= "dynasty" then
+        O.log("dynasty: profile not selected; layer not queued")
+        return false
+    end
+    local okState, state = pcall(GetResourceState, "Putin")
+    if not okState or state ~= "started" then
         O.log("dynasty: Putin resource is not started")
         return false
     end
-
-    local api = rawget(_G, "Susano")
-    if type(api) ~= "table" or type(api.InjectResource) ~= "function" then
-        O.log("protection: injector unavailable")
+    local ok = callInject("Putin", V.dynastyPayload, "@Putin/needs/anticheat/client/cl_main.lua")
+    if not ok then
+        O.log("dynasty: injection unavailable or Putin not injectable")
         return false
     end
-
-    local injectionType = api.InjectionType
-    local ok, result
-    if type(injectionType) == "table" and injectionType.NEW_THREAD ~= nil then
-        ok, result = pcall(api.InjectResource, "Putin", V.dynastyPayload, injectionType.NEW_THREAD)
-    else
-        ok, result = pcall(api.InjectResource, "Putin", V.dynastyPayload)
-    end
-
-    if not ok or result == false then
-        O.log("protection: injection failed")
-        return false
-    end
-
-    O.log("protection: payload injected")
+    V.dynastyArmed = true
+    V.dynastyDisarmPending = false
+    O.log("dynasty: Putin layer queued")
     return true
+end
+
+function V.disarmDynasty()
+    local now = O.now()
+    V.dynastyLastDisarmTry = now
+    if not V.dynastyArmed and not V.dynastyDisarmPending then
+        V.dynastyArmed = false
+        return true
+    end
+    local okState, state = pcall(GetResourceState, "Putin")
+    if not okState or state ~= "started" then
+        V.dynastyArmed = false
+        V.dynastyDisarmPending = false
+        O.log("dynasty: Putin not started; layer is gone with the resource")
+        return true
+    end
+    local ok = callInject("Putin", V.dynastyDisarmPayload, "@Putin/needs/anticheat/client/cl_main.lua")
+    if not ok then
+        V.dynastyDisarmPending = true
+        O.log("dynasty: restore not queued; retry pending")
+        return false
+    end
+    V.dynastyArmed = false
+    V.dynastyDisarmPending = false
+    O.log("dynasty: restore queued")
+    return true
+end
+
+local function dynastyOutboundBlocked(name)
+    if Menu.BypassProfile ~= "dynasty" then return false end
+    if type(name) ~= "string" then return false end
+    local l = name:lower()
+    if l == "gamemode:stopdetect" then return true end
+    if l:find("putinac:", 1, true) or l:find("digitprotect:", 1, true) then
+        return l:find("detect", 1, true) ~= nil or l:find("report", 1, true) ~= nil
+            or l:find("kick", 1, true) ~= nil or l:find("ban", 1, true) ~= nil
+    end
+    return false
+end
+
+if Menu.__vgd_dynOutbound ~= true then
+    Menu.__vgd_dynOutbound = true
+    local previousDynOutbound = Menu.__vgd_onOutbound
+    Menu.__vgd_onOutbound = function(name, payload)
+        local outName, outPayload = name, payload
+        if type(previousDynOutbound) == "function" then
+            local okChain, nextName, nextPayload = pcall(previousDynOutbound, name, payload)
+            if okChain then
+                if nextName == false then return false end
+                if type(nextName) == "string" then
+                    outName, outPayload = nextName, nextPayload or payload
+                end
+            end
+        end
+        if dynastyOutboundBlocked(outName) then return false end
+        if outName ~= name or outPayload ~= payload then
+            return outName, outPayload
+        end
+    end
 end
 
 -- ---------------------------------------------------------------------------
@@ -54849,6 +56239,58 @@ local function installBypassProfiles()
         profileAction("xeroshield"),
     }
 
+    -- Visual > Servers: one-shot recon/call tools for the Dynasty target. They
+    -- are not profile rows: the bypass stays the Dynasty action above, and each
+    -- tool only queues one injected chunk. Idempotent across loader reloads.
+    do
+        local serversTab = findTab("Visual", "Servers")
+        if serversTab and type(serversTab.items) == "table" then
+            local tools = {
+                { name = "Putin Events", click = function() V.dynastyPromptEvents() end },
+                { name = "Putin Tap", click = function() V.dynastyPromptTap() end },
+                { name = "Putin Call", click = function() V.dynastyPromptCall() end },
+            }
+            local existing = {}
+            for _, item in ipairs(serversTab.items) do
+                if type(item) == "table" then
+                    for _, tool in ipairs(tools) do
+                        if item.name == tool.name then existing[tool.name] = item end
+                    end
+                end
+            end
+            local missing = {}
+            for _, tool in ipairs(tools) do
+                local row = existing[tool.name]
+                if row then
+                    row.type = "action"
+                    row.dynasty = true
+                    row.onClick = tool.click
+                else
+                    missing[#missing + 1] = tool
+                end
+            end
+            if #missing > 0 then
+                local anchor = nil
+                for i, item in ipairs(serversTab.items) do
+                    if type(item) == "table" and item.name == "Revive" then
+                        anchor = i
+                        break
+                    end
+                end
+                anchor = anchor or #serversTab.items
+                for i = #missing, 1, -1 do
+                    local tool = missing[i]
+                    table.insert(serversTab.items, anchor + 1, {
+                        name = tool.name,
+                        type = "action",
+                        dynasty = true,
+                        onClick = tool.click,
+                    })
+                end
+            end
+        end
+    end
+
     Menu.__vgdBypassProfileSync()
     return true
 end
@@ -72084,7 +73526,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-21-r244"
+local MENU_REV = "2026-12-21-r246"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -77478,7 +78920,7 @@ end
 -- ---------------------------------------------------------------------------
 local VGDOv = {
     applied = nil,
-    keys = { reaper = true, waveshield = true, electron = true, eagle = true },
+    keys = { reaper = true, waveshield = true, electron = true, eagle = true, dynasty = true },
     state = {},
 }
 
@@ -77996,6 +79438,37 @@ function VGDOv.disarm_eagle()
     VGDOv.state.eagle = false
 end
 
+-- Dynasty : overlay reversible du VM Putin, branche nommee uniquement.
+-- Le profil n'est arme que sous Menu.BypassProfile == "dynasty" ; le payload
+-- sauvegarde ses originaux dans les upvalues de son filtre (aucun global ni
+-- tag sur le chemin debug) et disarm les restaure. Aucun thread ni handler de
+-- l'AC n'est ferme : la liveness et les capteurs restent vivants.
+function VGDOv.arm_dynasty()
+    if Menu.BypassProfile ~= "dynasty" then return false end
+    local now = type(O.now) == "function" and O.now() or 0
+    if not V.dynastyArmed
+        and (not V.dynastyLastArmTry or now - V.dynastyLastArmTry >= 1000) then
+        V.applyDynasty()
+    end
+    if V.dynastyArmed then V.dynastyDisarmPending = false end
+    VGDOv.state.dynasty = V.dynastyArmed == true
+    O.log("overlay dynasty: armed=%s", tostring(VGDOv.state.dynasty))
+    if VGDOv.state.dynasty then
+        Menu.VgdNotify("Dynasty overlay armed")
+    else
+        Menu.VgdNotify("Dynasty overlay: Putin not injectable")
+    end
+    return VGDOv.state.dynasty
+end
+
+function VGDOv.disarm_dynasty()
+    if V.dynastyArmed or V.dynastyDisarmPending then
+        V.disarmDynasty()
+    end
+    VGDOv.state.dynasty = false
+    O.log("overlay dynasty: disarmed")
+end
+
 local function ovTick()
     local key = type(Menu.BypassProfile) == "string" and Menu.BypassProfile or nil
     if key == "auto" then key = nil end
@@ -78012,6 +79485,26 @@ local function ovTick()
                 pcall(arm)
             end
         end
+    end
+    if key == "dynasty" and Menu.BypassProfile == "dynasty" then
+        local okState, state = pcall(GetResourceState, "Putin")
+        if V.dynastyArmed and (not okState or state ~= "started") then
+            V.dynastyArmed = false
+            V.dynastyDisarmPending = false
+        end
+        local now = type(O.now) == "function" and O.now() or 0
+        if not V.dynastyArmed
+            and (not V.dynastyLastArmTry or now - V.dynastyLastArmTry >= 5000) then
+            VGDOv.arm_dynasty()
+        end
+    elseif (V.dynastyArmed or V.dynastyDisarmPending) then
+        local now = type(O.now) == "function" and O.now() or 0
+        if not V.dynastyLastDisarmTry or now - V.dynastyLastDisarmTry >= 5000 then
+            pcall(V.disarmDynasty)
+        end
+    end
+    if key ~= "dynasty" and VGDOv.state.dynasty then
+        VGDOv.disarm_dynasty()
     end
     if VGDOv.state.eagle and Menu.BypassProfile == "eagle"
         and type(GlobalState) == "table" then
