@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-1684"
+Menu.BuildTag = "B-1876"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -4267,7 +4267,7 @@ Menu.Categories = {
             { name = "", isSeparator = true, separatorText = "Attacks" },
             { name = "Ban Player", type = "toggle", value = false, risk = true},
             { name = "Shoot Player", type = "action", risk = true},
-            { name = "Babayaga", type = "toggle", value = false, risk = true, targetBound = true, onClick = function(value)
+            { name = "Babayaga", type = "toggle_selector", value = false, options = {"Knife", "Buttstroke", "Punch"}, selected = 1, risk = true, targetBound = true, onClick = function(value)
                 Menu.ActionBabayaga(value)
             end },
 { name = "Launch Player", type = "selector", options = {"Explosion", "Vehicle", "Attach"}, selected = 1, onClick = function(index, option)
@@ -17007,32 +17007,84 @@ end
 -- ===========================================================================
 -- BABAYAGA  (Online > Troll)
 -- ---------------------------------------------------------------------------
--- One click on a selected player. The local ped is placed 1.15 m behind the
--- victim, facing the victim's heading, then the native TASK_STEALTH_KILL with
--- AR_stealth_kill_a is issued. The victim is not moved by this action and an
+-- One click on a selected player. The local ped is placed behind the victim,
+-- the selected melee clip pair is played with TaskPlayAnim (local attacker,
+-- remote victim), and the killing damage is applied through ApplyDamageToPed
+-- at the clip's impact frame. The victim is never moved by this action and an
 -- active Attach Player row on the same target is left untouched.
 --
--- The local ped enters unarmed stealth; CTRL (INPUT_DUCK 36) and attack
--- (INPUT_ATTACK 24) are pulsed so the stealth takedown fires without a manual
--- key press. The attack pulse is cleared after 200 ms while CTRL stays for
--- the task. The victim is flagged with
--- CPED_CONFIG_FLAG_ForceScriptControlledKnockout (114), so the real task is a
--- knockout rather than a death. There is no scripted animation and no emote
--- fallback.
+-- Modes (Babayaga toggle_selector):
+--   Knife      melee@knife@streamed_core / plyr_knife_stealth_kill
+--   Buttstroke melee@large_wpn@streamed_core / plyr_stealth_kill
+--   Punch      melee@unarmed@streamed_core / plyr_stealth_kill_unarmed_a
 --
--- The takedown is retried every 600 ms until it starts. The local session is
--- monitored until the victim ragdolls or dies, or until the task has been
--- observed and has stopped for 800 ms. Self state is restored on every exit.
--- The victim receives no CLEAR_PED_TASKS. If the target is in a vehicle, both
--- the victim and the local ped are asked to leave first.
+-- No TASK_STEALTH_KILL and no remote CLEAR_PED_TASKS: both are the WaveShield
+-- clearPedTasksEvent / weaponDamageEvent surfaces. ApplyDamageToPed carries
+-- weaponType 0, which weaponDamageEvent ignores. The victim clip is routed to
+-- the target's own client through the standard scripted-task RPC.
+--
+-- If the target is in a vehicle, both the victim and the local ped are asked
+-- to leave first. Self state is restored on every exit; the target is never
+-- cleared or teleported. The toggle remains the explicit stop.
 -- ===========================================================================
 Menu.BabayagaTarget = Menu.BabayagaTarget or nil
 Menu.BabayagaToken = Menu.BabayagaToken or nil
+Menu.BabayagaMode = Menu.BabayagaMode or nil
+
+Menu.BabayagaModes = Menu.BabayagaModes or {
+    order = { "knife", "buttstroke", "punch" },
+    knife = {
+        dict = "melee@knife@streamed_core",
+        selfClip = "plyr_knife_stealth_kill",
+        victimClip = "victim_knife_stealth_kill",
+        weapon = "WEAPON_KNIFE",
+        duration = 3700,
+        hitAt = 2850,
+        behind = 1.05,
+    },
+    buttstroke = {
+        dict = "melee@large_wpn@streamed_core",
+        selfClip = "plyr_stealth_kill",
+        victimClip = "victim_stealth_kill",
+        weapon = "WEAPON_PISTOL",
+        duration = 2730,
+        hitAt = 1650,
+        behind = 1.00,
+    },
+    punch = {
+        dict = "melee@unarmed@streamed_core",
+        selfClip = "plyr_stealth_kill_unarmed_a",
+        victimClip = "victim_stealth_kill_unarmed_a",
+        weapon = "WEAPON_UNARMED",
+        duration = 2700,
+        hitAt = 1500,
+        behind = 1.00,
+    },
+}
 
 local function BabayagaNotify(message)
     if type(Menu.VgdNotify) == "function" then
         pcall(Menu.VgdNotify, message)
     end
+end
+
+Menu.BabayagaModeFromRow = function()
+    local order = Menu.BabayagaModes.order
+    for _, category in ipairs(Menu.Categories or {}) do
+        if category.name == "Online" then
+            for _, tab in ipairs(category.tabs or {}) do
+                if tab.name == "Troll" then
+                    for _, item in ipairs(tab.items or {}) do
+                        if item.name == "Babayaga" and type(item.options) == "table" then
+                            local index = tonumber(item.selected) or 1
+                            return order[index] or "knife", index
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return "knife", 1
 end
 
 function Menu.SetAttachPlayer(serverId, enabled)
@@ -17119,10 +17171,29 @@ function Menu.BabayagaStart(serverId)
     serverId = tonumber(serverId)
     if not serverId or serverId <= 0 then return end
 
+    local modes = Menu.BabayagaModes
+    local mode = Menu.BabayagaMode or "knife"
+    if not modes[mode] then mode = "knife" end
+    local cfg = modes[mode]
+
     local code = string.format([[
         local targetServerId = %d
+        local mode = %q
+        local dict = %q
+        local selfClip = %q
+        local victimClip = %q
+        local weaponName = %q
+        local duration = %d
+        local hitAt = %d
+        local behind = %.2f
         local loopKey = "vgd_k_" .. targetServerId
         rawset(_G, loopKey, true)
+
+        local function notify(message)
+            if type(Menu) == "table" and type(Menu.VgdNotify) == "function" then
+                pcall(Menu.VgdNotify, message)
+            end
+        end
 
         local function findTargetPed()
             for _, player in ipairs(GetActivePlayers()) do
@@ -17147,159 +17218,123 @@ function Menu.BabayagaStart(serverId)
                 return
             end
 
+            if type(RequestAnimDict) == "function" then
+                pcall(RequestAnimDict, dict)
+            end
+            local loadDeadline = GetGameTimer() + 2500
+            while GetGameTimer() < loadDeadline do
+                if type(HasAnimDictLoaded) ~= "function" or HasAnimDictLoaded(dict) then break end
+                Wait(25)
+            end
+
             local previousWeapon = 0
             if type(GetSelectedPedWeapon) == "function" then
                 previousWeapon = GetSelectedPedWeapon(me) or 0
             end
+            local gaveWeapon = false
+            local weaponHash = 0
+            if type(GetHashKey) == "function" then
+                weaponHash = GetHashKey(weaponName)
+            end
+            if weaponHash ~= 0 and type(HasPedGotWeapon) == "function"
+                and not HasPedGotWeapon(me, weaponHash, false)
+                and type(GiveWeaponToPed) == "function" then
+                pcall(GiveWeaponToPed, me, weaponHash, 1, true, true)
+                gaveWeapon = true
+            end
+            if weaponHash ~= 0 and type(SetCurrentPedWeapon) == "function" then
+                pcall(SetCurrentPedWeapon, me, weaponHash, true)
+            end
 
-            local armedSelf = false
-            local attackPulse = 0
-            local function pulseStealthAttack()
-                if type(SetControlNormal) == "function" then
-                    pcall(SetControlNormal, 0, 36, 1.0)
-                    pcall(SetControlNormal, 0, 24, 1.0)
-                end
-                attackPulse = 4
-            end
-            local function clearAttackPulse()
-                if type(SetControlNormal) == "function" then
-                    pcall(SetControlNormal, 0, 24, 0.0)
-                end
-            end
-            local function releaseInput()
-                if type(SetControlNormal) == "function" then
-                    pcall(SetControlNormal, 0, 24, 0.0)
-                    pcall(SetControlNormal, 0, 36, 0.0)
-                end
-            end
             local function restoreSelf()
-                releaseInput()
                 local selfPed = PlayerPedId()
                 if not DoesEntityExist(selfPed) then return end
-                if type(ClearPedTasks) == "function" then
+                if type(StopAnimTask) == "function" then
+                    pcall(StopAnimTask, selfPed, dict, selfClip, 1.0)
+                elseif type(ClearPedTasks) == "function" then
                     pcall(ClearPedTasks, selfPed)
                 end
-                if type(SetPedStealthMovement) == "function" then
-                    pcall(SetPedStealthMovement, selfPed, false, 0)
+                if type(SetCurrentPedWeapon) == "function" then
+                    if previousWeapon ~= 0 then
+                        pcall(SetCurrentPedWeapon, selfPed, previousWeapon, true)
+                    elseif type(GetHashKey) == "function" then
+                        pcall(SetCurrentPedWeapon, selfPed, GetHashKey("WEAPON_UNARMED"), true)
+                    end
                 end
-                if previousWeapon ~= 0 and type(SetCurrentPedWeapon) == "function" then
-                    pcall(SetCurrentPedWeapon, selfPed, previousWeapon, true)
+                if gaveWeapon and weaponHash ~= 0 and type(RemoveWeaponFromPed) == "function" then
+                    pcall(RemoveWeaponFromPed, selfPed, weaponHash)
                 end
             end
 
-            if type(SetPedStealthMovement) == "function" then
-                pcall(SetPedStealthMovement, me, true, 0)
-            end
-            if type(SetCurrentPedWeapon) == "function" then
-                pcall(SetCurrentPedWeapon, me, GetHashKey("WEAPON_UNARMED"), true)
-            end
-            armedSelf = true
-
+            -- Re-seat the local ped behind the live target immediately before
+            -- the clip pair starts. No target coordinate is written.
+            local tc = GetEntityCoords(ped)
+            local fw = GetEntityForwardVector(ped)
+            pcall(SetEntityCoordsNoOffset, me,
+                tc.x - fw.x * behind, tc.y - fw.y * behind, tc.z,
+                false, false, false)
+            pcall(SetEntityHeading, me, GetEntityHeading(ped))
             Wait(80)
 
-            ped = findTargetPed()
-            if not ped or ped == 0 or ped == me or not DoesEntityExist(ped) then
+            if rawget(_G, loopKey) == false then
                 restoreSelf()
                 rawset(_G, loopKey, false)
                 return
             end
-            if type(IsPedDeadOrDying) == "function" and IsPedDeadOrDying(ped, true) then
+            if not DoesEntityExist(ped) then
                 restoreSelf()
                 rawset(_G, loopKey, false)
                 return
             end
 
-            -- 114 = CPED_CONFIG_FLAG_ForceScriptControlledKnockout.
-            if type(SetPedConfigFlag) == "function" then
-                pcall(SetPedConfigFlag, ped, 114, true)
+            if type(TaskPlayAnim) ~= "function" then
+                notify("Babayaga: animation unavailable")
+                restoreSelf()
+                rawset(_G, loopKey, false)
+                return
             end
 
-            local function issueTakedown()
-                local killer = PlayerPedId()
-                if killer and killer ~= 0 and DoesEntityExist(killer)
-                    and DoesEntityExist(ped) then
-                    me = killer
-                    local tc = GetEntityCoords(ped)
-                    local fw = GetEntityForwardVector(ped)
-                    pcall(SetEntityCoordsNoOffset, me,
-                        tc.x - fw.x * 1.15, tc.y - fw.y * 1.15, tc.z,
-                        false, false, false)
-                    pcall(SetEntityHeading, me, GetEntityHeading(ped))
-                end
-                if type(ClearPedTasks) == "function" then
-                    pcall(ClearPedTasks, ped)
-                end
-                pulseStealthAttack()
-                if type(TaskStealthKill) == "function" then
-                    pcall(TaskStealthKill, me, ped,
-                        GetHashKey("AR_stealth_kill_a"), 1.0, 0)
-                end
-            end
+            -- The victim clip is routed to the target's own client; the
+            -- attacker clip runs locally. No CLEAR_PED_TASKS is sent.
+            pcall(TaskPlayAnim, ped, dict, victimClip,
+                8.0, -8.0, -1, 0, 0.0, false, false, false)
+            Wait(60)
+            pcall(TaskPlayAnim, me, dict, selfClip,
+                8.0, -8.0, -1, 0, 0.0, false, false, false)
 
-            issueTakedown()
-
-            local started = false
+            local startedAt = GetGameTimer()
+            local hitDone = false
             local cancelled = false
-            local nextAttempt = 12
-            local taskEndedAt = nil
-            local tick = 0
             while true do
                 Wait(50)
-                tick = tick + 1
                 if rawget(_G, loopKey) == false then
                     cancelled = true
                     break
                 end
                 if not DoesEntityExist(ped) then break end
 
-                local performing = false
-                if type(IsPedPerformingStealthKill) == "function"
-                    and IsPedPerformingStealthKill(me) then
-                    performing = true
-                end
-                if type(IsPedBeingStealthKilled) == "function"
-                    and IsPedBeingStealthKilled(ped) then
-                    performing = true
-                end
-                if performing then
-                    started = true
-                    taskEndedAt = nil
+                local now = GetGameTimer()
+                if not hitDone and now - startedAt >= hitAt then
+                    hitDone = true
+                    if type(ApplyDamageToPed) == "function" then
+                        pcall(ApplyDamageToPed, ped, 1000, false, true)
+                    end
                 end
 
                 if type(IsPedDeadOrDying) == "function" and IsPedDeadOrDying(ped, true) then
-                    started = true
                     break
                 end
                 if type(IsPedRagdoll) == "function" and IsPedRagdoll(ped) then
-                    started = true
                     break
                 end
-
-                if not started and tick >= nextAttempt then
-                    -- Re-seat the killer behind the live target, then reissue
-                    -- the native task and the CTRL+attack pulse every 600 ms
-                    -- until the takedown starts.
-                    issueTakedown()
-                    nextAttempt = tick + 12
-                end
-                if attackPulse > 0 then
-                    attackPulse = attackPulse - 1
-                    if attackPulse == 0 then clearAttackPulse() end
-                end
-                if started and not performing then
-                    if not taskEndedAt then taskEndedAt = tick end
-                    if tick - taskEndedAt >= 16 then break end
-                end
+                if now - startedAt >= duration + 350 then break end
             end
 
-            if not cancelled then Wait(350) end
-            if DoesEntityExist(ped) and type(SetPedConfigFlag) == "function" then
-                pcall(SetPedConfigFlag, ped, 114, false)
-            end
-            if armedSelf then restoreSelf() end
+            if not cancelled then Wait(150) end
+            restoreSelf()
             rawset(_G, loopKey, false)
         end)
-    ]], serverId)
+    ]], serverId, mode, cfg.dict, cfg.selfClip, cfg.victimClip, cfg.weapon, cfg.duration, cfg.hitAt, cfg.behind)
     local fn = load(code, "vgd_babayaga_" .. serverId)
     if fn then
         CreateThread(fn)
@@ -17312,6 +17347,7 @@ function Menu.PosCtrlRelease()
     local target = Menu.BabayagaTarget
     Menu.BabayagaTarget = nil
     Menu.BabayagaToken = nil
+    Menu.BabayagaMode = nil
     if target then
         Menu.BabayagaStop(target)
     end
@@ -17370,10 +17406,12 @@ function Menu.ActionBabayaga(enabled)
         return
     end
 
+    local mode = Menu.BabayagaModeFromRow()
     Menu.PosCtrlRelease()
 
     Menu.BabayagaTarget = target
     Menu.BabayagaToken = {}
+    Menu.BabayagaMode = mode
 
     CreateThread(function()
         if type(IsPedInAnyVehicle) == "function" and IsPedInAnyVehicle(ped, false) then
@@ -17397,11 +17435,6 @@ function Menu.ActionBabayaga(enabled)
             return
         end
 
-        -- Place the local ped directly behind the victim and face the same
-        -- heading. TASK_STEALTH_KILL requires the killer to be in the target's
-        -- rear arc; teleporting the local ped is the reliable path. The
-        -- victim is no longer moved by the Attach Player injection, so an
-        -- active Attach Player row on the same target is left untouched.
         local me = PlayerPedId()
         if type(IsPedInAnyVehicle) == "function" and IsPedInAnyVehicle(me, false) then
             local myVeh = 0
@@ -17425,57 +17458,7 @@ function Menu.ActionBabayaga(enabled)
             return
         end
 
-        me = PlayerPedId()
-        local targetCoords = GetEntityCoords(current)
-        local targetForward = GetEntityForwardVector(current)
-        pcall(SetEntityCoordsNoOffset, me,
-            targetCoords.x - targetForward.x * 1.15,
-            targetCoords.y - targetForward.y * 1.15,
-            targetCoords.z, false, false, false)
-        pcall(SetEntityHeading, me, GetEntityHeading(current))
-        Wait(120)
-
         Menu.BabayagaStart(target)
-
-        -- Keep the local session alive through the native animation. The
-        -- target is not moved or held; the loop ends when the victim ragdolls
-        -- or dies, or after the task has been observed and has stopped for
-        -- 800 ms. The toggle remains the explicit stop.
-        local held = 0
-        local sawTask = false
-        local lastTaskAt = 0
-        while true do
-            Wait(50)
-            held = held + 50
-            if Menu.BabayagaTarget ~= target then break end
-            local _, current = Menu.PosCtrlResolve(target)
-            if not current or not DoesEntityExist(current) then break end
-
-            local performing = false
-            local selfPed = PlayerPedId()
-            if DoesEntityExist(selfPed)
-                and type(IsPedPerformingStealthKill) == "function"
-                and IsPedPerformingStealthKill(selfPed) then
-                performing = true
-            end
-            if type(IsPedBeingStealthKilled) == "function"
-                and IsPedBeingStealthKilled(current) then
-                performing = true
-            end
-            if performing then
-                sawTask = true
-                lastTaskAt = held
-            end
-
-            if (type(IsPedDeadOrDying) == "function" and IsPedDeadOrDying(current, true))
-                or (type(IsPedRagdoll) == "function" and IsPedRagdoll(current)) then
-                break
-            end
-            if sawTask and not performing and held - lastTaskAt >= 800 then
-                break
-            end
-        end
-
     end)
 end
 
@@ -26932,11 +26915,11 @@ V.profiles = {
 
     dynasty = profile {
         label = "Dynasty", confidence = "server-specific",
-        vector = "Putin client gate (check.lua) + needs/anticheat/client detector set + DigitProtect server checks",
-        technique = "profile-gated reversible overlay in the Putin VM: check.lua TriggerEvent and GetStateBagValue wrappers, check.lua CreateCam/CreateObject/Delete* wrappers swapped to raw originals, bounded upvalue repair for AC closures reached from _threads/_eventHandlers/_exports and registry tables with forced wrappers that survive tail calls, native read masks for godmode/invisible/noclip/freeze/death/camera plus bounded self-ped velocity and coordinates shadow, and a TriggerServerEvent raw-upvalue filter that maps names through ProtectedEvents and scans the Lua stack; cl_heartbeat and liveness stay alive; outbound Susano choke drops gamemode:stopDetect and PutinAC/DigitProtect report names; disarm restores every wrapper and upvalue; debug-less fallback uses one state global and explicit TriggerEvent/GetStateBagValue/TSE blocks, removed by disarm",
+        vector = "Putin client gate (check.lua) + needs/anticheat detector set + Putin client_check + DigitProtect checks",
+        technique = "profile-gated reversible overlay in the Putin VM: check.lua TriggerEvent and GetStateBagValue wrappers, check.lua CreateCam/CreateObject/Delete* wrappers swapped to raw originals, bounded upvalue repair for AC closures reached from _threads/_eventHandlers/_exports and registry tables with forced wrappers that survive tail calls, native read masks for godmode/invisible/noclip/freeze/death/camera plus bounded self-ped velocity and coordinates shadow, and a TriggerServerEvent raw-upvalue filter plus TriggerLatentServerEvent wrapper that map names through ProtectedEvents and scan the Lua stack across needs/anticheat and putin/client_check.lua; cl_heartbeat and liveness stay alive; outbound Susano choke drops gamemode:stopDetect, nuiguard report names and PutinAC/DigitProtect report names; disarm restores every wrapper and upvalue; debug-less fallback uses one state global and explicit TriggerEvent/GetStateBagValue/TSE blocks, removed by disarm",
         hooks = {}, keys = "none",
-        events = "drops gamemode:stopDetect, PutinAC/DigitProtect detect-report-kick-ban names, and remaining anticheat-source reports except heartbeat names; boutique and normal TSE untouched; heartbeat source and heartbeat-like names pass; disarm restores the raw upvalue and check.lua native wrappers",
-        residual = "server authority untouched; FXAP detector internals unread; detector threads and handlers keep running and still detect locally, their reports are filtered; cl_heartbeat preserved; stack-source masks expect AC frames under needs/anticheat/client or check.lua, and a tail call through a non-AC helper can leave a global-wrapper mask idle; missing debug or a wrapper-shape change needs a Putin restart; pre-cached check.lua wrappers are restored at arm; an out-of-tree or non-Lua reporter is not covered; recon tools rely on the live ProtectedEvents map and the tap adds a temporary timer thread plus global wrapper that disarm cancels",
+        events = "drops gamemode:stopDetect, nuiguard detect-report-kick-ban names, PutinAC/DigitProtect detect-report-kick-ban names, and remaining anticheat-source reports across needs/anticheat and putin/client_check.lua, including TriggerLatentServerEvent, except heartbeat names; boutique and normal TSE untouched; heartbeat source and heartbeat-like names pass; disarm restores raw upvalues, TriggerEvent, GetStateBagValue, TriggerLatentServerEvent and check.lua native wrappers",
+        residual = "server authority untouched; FXAP detector internals unread; detector threads and handlers keep running and still detect locally, their reports are filtered; cl_heartbeat preserved; stack-source masks expect AC frames under needs/anticheat, putin/client_check.lua or check.lua, and a tail call from AC code can leave a global-wrapper mask idle; missing debug needs a Putin restart; the wrapper-shape fallback cannot repair pre-cached TSE locals; pre-cached check.lua native wrappers are restored at arm; an out-of-tree or non-Lua reporter is not covered; recon tools unwrap an active tap and read the live ProtectedEvents map; the tap adds a temporary timer thread plus global wrapper that disarm detaches while the timer expires",
     },
 
     waveshield = profile {
@@ -28800,11 +28783,9 @@ if type(debug) == "table" and type(debug.getupvalue) == "function"
 end
 
 local function blockedName(value)
-    local l = lower(value)
-    if l == "gamemode:stopdetect" then return true end
-    if find(l, "putinac:", 1, true) or find(l, "digitprotect:", 1, true) then
-        return find(l, "detect", 1, true) ~= nil or find(l, "report", 1, true) ~= nil
-            or find(l, "kick", 1, true) ~= nil or find(l, "ban", 1, true) ~= nil
+    local l = lower(value); if l == "gamemode:stopdetect" then return true end
+    if find(l, "putinac:", 1, true) or find(l, "digitprotect:", 1, true) or find(l, "nuiguard:", 1, true) then
+        return find(l, "detect", 1, true) or find(l, "report", 1, true) or find(l, "kick", 1, true) or find(l, "ban", 1, true)
     end
     return false
 end
@@ -28936,18 +28917,31 @@ local function sourceClass(raw)
     local kind = 3
     if source ~= "" then
         local normalized = gsub(lower(source), "\\", "/")
-        if find(normalized, "=[c]", 1, true) then
-            kind = 0
-        elseif find(normalized, "cl_heartbeat.lua", 1, true) then
-            kind = 4
-        elseif find(normalized, "needs/anticheat/client/", 1, true) then
-            kind = 1
-        elseif find(normalized, "putin/check.lua", 1, true) then
-            kind = 2
+        if find(normalized, "=[c]", 1, true) then kind = 0
+        elseif find(normalized, "cl_heartbeat.lua", 1, true) then kind = 4
+        elseif find(normalized, "putin/check.lua", 1, true) then kind = 2
+        elseif find(normalized, "needs/anticheat/", 1, true) or find(normalized, "putin/client_check.lua", 1, true) then kind = 1
         end
     end
     sourceClassCache[source] = kind
     return kind
+end
+
+local function outboundAllowed(startLevel, forced, ...)
+    if not dbg or type(dbg.getinfo) ~= "function" then return true end
+    local sawAc, sawBeat, level = forced == true, false, startLevel or 3
+    while level < 32 do
+        local ok, info = pcall(dbg.getinfo, level, "S")
+        if not ok or type(info) ~= "table" then break end
+        local kind = sourceClass(info.source or info.short_src)
+        if kind == 4 then sawBeat = true elseif kind == 1 then sawAc = true end
+        level = level + 1
+    end
+    if not sawAc or sawBeat then return true end
+    for i = 1, select("#", ...) do
+        local l = lower(tostring(select(i, ...) or "")); if find(l, "heart", 1, true) or find(l, "beat", 1, true) or find(l, "ping", 1, true) or find(l, "pong", 1, true) or find(l, "alive", 1, true) or find(l, ":hb", 1, true) then return true end
+    end
+    return false
 end
 
 local function isAcSource(fn)
@@ -28958,20 +28952,16 @@ local function isAcSource(fn)
     return kind == 1 or kind == 2
 end
 
-local function callerIsAc()
+local function callerIsAc(skipFuncs)
     if not dbg or type(dbg.getinfo) ~= "function" then return false end
-    local level = 3
-    local sawCheck = false
-    while level < 32 do
-        local info = dbg.getinfo(level, "S")
+    local level, sawCheck = 1, false
+    while level < 40 do
+        local info = dbg.getinfo(level, "Sf")
         if type(info) ~= "table" then break end
-        local kind = sourceClass(info.source or info.short_src)
-        if kind == 4 then return false end
-        if kind == 1 then return true end
-        if kind == 2 then
-            sawCheck = true
-        elseif kind == 3 then
-            return false
+        local fn = info.func
+        if fn ~= callerIsAc and not (skipFuncs and type(fn) == "function" and skipFuncs[fn]) then
+            local kind = sourceClass(info.source or info.short_src)
+            if kind == 4 then return false elseif kind == 1 then return true elseif kind == 2 then sawCheck = true elseif kind == 3 then return false end
         end
         level = level + 1
     end
@@ -28980,10 +28970,7 @@ end
 
 local function clientEventBlocked(value)
     if type(value) ~= "string" then return false end
-    local l = lower(value)
-    if l == "bypass:protect" or l == "gamemode:objectcreated" or l == "gamemode:stopdetect" then
-        return true
-    end
+    local l = lower(value); if l == "bypass:protect" or l == "gamemode:objectcreated" or l == "gamemode:stopdetect" then return true end
     return blockedName(value)
 end
 
@@ -28993,8 +28980,8 @@ local function installExplicitLayers(env, layers, strict, isAc, makeForced)
     local function blockedCaller()
         if not strict then return true end
         if type(isAc) == "function" then return isAc() end
-        return callerIsAc()
-    end
+        return callerIsAc(layers.ours)
+    end; layers.ours[blockedCaller] = true
     local trigger = rawget(env, "TriggerEvent")
     if type(trigger) == "function" and not layers.triggerEvent then
         local eventWrapper = function(eventName, ...)
@@ -29032,6 +29019,18 @@ local function installExplicitLayers(env, layers, strict, isAc, makeForced)
         else
             layers.identity[bag] = bagWrapper
         end
+    end
+    local latent = rawget(env, "TriggerLatentServerEvent")
+    if type(latent) == "function" and not layers.latent then
+        local latentWrapper = function(eventName, ...)
+            if type(eventName) == "string"
+                and (blockedName(eventName) or (strict and not outboundAllowed(4, layers.forced == true, eventName))) then return end
+            return latent(eventName, ...)
+        end
+        rawset(env, "TriggerLatentServerEvent", latentWrapper); layers.latent = { original = latent, installed = latentWrapper }; layers.ours[latentWrapper] = true
+        local forced = type(makeForced) == "function" and strict and makeForced(latentWrapper) or nil
+        if type(forced) == "function" then layers.ours[forced] = true; layers.identity[latent] = forced
+        else layers.identity[latent] = latentWrapper end
     end
 end
 
@@ -29176,7 +29175,7 @@ local function repairUpvalues(layers, originals)
     end
 end
 
-local function installDynLayers(originals, filterFn)
+local function installDynLayers(originals, filterFn, holder)
     if type(originals) ~= "table" then return nil end
     local existing = rawget(originals, "__vgd")
     if type(existing) == "table" and existing.active == true then return existing end
@@ -29187,8 +29186,8 @@ local function installDynLayers(originals, filterFn)
     if type(filterFn) == "function" then layers.ours[filterFn] = true end
     local function isAc()
         if layers.forced == true then return true end
-        return callerIsAc()
-    end
+        return callerIsAc(layers.ours)
+    end; layers.ours[isAc] = true
     local pack, unpack = table.pack, table.unpack
     local function makeForced(wrapper)
         local forced = function(...)
@@ -29201,6 +29200,11 @@ local function installDynLayers(originals, filterFn)
         end
         layers.ours[forced] = true
         return forced
+    end
+    if type(holder) == "function" then layers.identity[holder] = makeForced(holder) end
+    for name, rec in pairs(originals) do
+        if type(name) == "string" and type(rec) == "table" and type(rec.original) == "function"
+            and type(rec.installed) == "function" then layers.identity[rec.original] = makeForced(rec.installed) end
     end
     if not dbg then
         installExplicitLayers(env, layers, false)
@@ -29580,29 +29584,14 @@ if dbg and type(wrapper) == "function" and rawIdx and rawFn and mapIdx then
             return
         end
 
-        local sawBeat, sawAc = false, false
-        local level = 3
-        while level < 40 do
-            local ok, info = pcall(dbg.getinfo, level, "S")
-            if not ok or type(info) ~= "table" then break end
-            local kind = sourceClass(info.source or info.short_src)
-            if kind == 4 then sawBeat = true
-            elseif kind == 1 then sawAc = true end
-            level = level + 1
-        end
-        if sawAc and not sawBeat then
-            local l = lower(friendly)
-            local keep = find(l, "heart", 1, true) or find(l, "beat", 1, true)
-                or find(l, "ping", 1, true) or find(l, "pong", 1, true)
-                or find(l, "alive", 1, true) or find(l, ":hb", 1, true)
-            if not keep then return end
-        end
+        local layer = rawget(originals, "__vgd")
+        if not outboundAllowed(4, type(layer) == "table" and layer.forced == true, friendly, eventName) then return end
         return base(eventName, ...)
     end
 
     local installedName = dbg.setupvalue(holder, rawIdx, filtered)
     if installedName ~= nil then
-        installDynLayers(originals, filtered)
+        installDynLayers(originals, filtered, holder)
         return
     end
     restoreOriginals(originals)
@@ -29633,7 +29622,7 @@ if type(fallbackBase) ~= "function" then return end
 local originals = captureOriginals()
 local fallback = function(eventName, ...)
     if type(originals) ~= "table" then return fallbackBase(eventName, ...) end
-    if type(eventName) == "string" and blockedName(eventName) then return end
+    if type(eventName) == "string" and (blockedName(eventName) or not outboundAllowed(4, false, eventName)) then return end
     return fallbackBase(eventName, ...)
 end
 installDynLayers(originals)
@@ -29696,6 +29685,7 @@ local function restoreLayers(originals)
     end
     put("TriggerEvent", layers.triggerEvent)
     put("GetStateBagValue", layers.statebag)
+    put("TriggerLatentServerEvent", layers.latent)
     layers.active = false
     rawset(originals, "__vgd", nil)
 end
@@ -29797,7 +29787,7 @@ end
 
 do
     local EVENT_KEYWORDS = "boutique|shop|vip|aura|case|crate|gift|coin|item|give|buy|grant|inventory|store|dynacoin|roue|wheel|pack"
-    local DYNASTY_CHUNK = "@Putin/needs/anticheat/client/cl_main.lua"
+    local DYNASTY_CHUNK = "@Putin/init/client/main.lua"
 
     local function dynastyReady(notify)
         if Menu.BypassProfile == "dynasty" and V.dynastyArmed == true then return true end
@@ -29846,6 +29836,11 @@ if type(wrapper) ~= "function" then
     print("[VGD] Events: TriggerServerEvent unavailable")
     return
 end
+for _ = 1, 3 do
+    local base, k = nil, 1
+    while true do local n, v = debug.getupvalue(wrapper, k); if n == nil then break end; if n == "base" and type(v) == "function" then base = v; break end; k = k + 1 end
+    if base == nil then break end; wrapper = base
+end
 local map = nil
 local j = 1
 while true do
@@ -29857,7 +29852,7 @@ while true do
     end
     if map == nil and type(value) == "table" and name ~= "_ENV"
         and value.TriggerServerEvent ~= wrapper then
-        map = value
+        for k, v in pairs(value) do if type(k) == "string" and type(v) == "table" and type(v.name) == "string" and type(v.token) == "string" then map = value; break end end
     end
     j = j + 1
 end
@@ -30170,11 +30165,10 @@ end
 local function dynastyOutboundBlocked(name)
     if Menu.BypassProfile ~= "dynasty" then return false end
     if type(name) ~= "string" then return false end
-    local l = name:lower()
-    if l == "gamemode:stopdetect" then return true end
+    local l = name:lower(); if l == "gamemode:stopdetect" then return true end
+    if l:find("nuiguard:", 1, true) then return l:find("report", 1, true) or l:find("detect", 1, true) or l:find("kick", 1, true) or l:find("ban", 1, true) end
     if l:find("putinac:", 1, true) or l:find("digitprotect:", 1, true) then
-        return l:find("detect", 1, true) ~= nil or l:find("report", 1, true) ~= nil
-            or l:find("kick", 1, true) ~= nil or l:find("ban", 1, true) ~= nil
+        return l:find("detect", 1, true) or l:find("report", 1, true) or l:find("kick", 1, true) or l:find("ban", 1, true)
     end
     return false
 end
@@ -43772,14 +43766,16 @@ C.CAR_SHADOW    = 0.85
 C.OUTLINE_RGB = { 255, 70, 70, 255 }
 C.OUTLINE_REFRESH_MS = 900
 C.OUTLINE_HOLD_MS = 600
--- Freecam drop preview: the selected drop row paints where its model lands
--- before the click. One local-only ghost chassis (CreateVehicle networked=false)
--- shows the real spawn model frozen on the aim surface inside a pulsing landing
--- ring, under a dashed fall column up to the +30 m spawn gate, with a two-line
--- label. The guide renders even while the model streams or fails to load.
--- Launch Vehicle gets the sibling aim ring and rising chevrons with no entity.
+-- Freecam placement preview: the selected preview row paints where its object
+-- lands before the click, with a blue zone only (no title, no subtitle). One
+-- local-only ghost entity (CreateVehicle/CreateObject networked=false) sits at
+-- the real spawn point: aim surface for drops/props, the exact view-line spawn
+-- point for Shoot Plane/Boat/Tank and Shoot Vehicle. The zone renders even
+-- while the model streams or fails to load. Launch Vehicle keeps the
+-- entity-less aim ring and rising chevrons.
 C.DP_ALPHA, C.DP_MODEL_MS, C.DP_MAX_TRIES, C.DP_AFTER_MS = 140, 4000, 3, 900
 C.DP_RING_SEGS, C.DP_RADIUS_HELI, C.DP_RADIUS_PLANE, C.DP_RADIUS_VEH = 40, 5.0, 6.6, 3.4
+C.DP_RADIUS_BOAT, C.DP_RADIUS_TANK, C.DP_RADIUS_PROP, C.DP_RADIUS_DESTROY = 4.0, 4.6, 2.4, 5.4
 C.DP_RGB = { 0.235, 0.62, 1.0 }
 -- Limbar Player: one networked chassis blast under the victim's live feet via
 -- the shared launch engine. The completion wait is bounded well past the
@@ -43967,12 +43963,13 @@ FA.tow = 0
 FA.towReq = 0
 FA.towCtrlAt = 0
 FA.towRetake = 0
--- Freecam drop preview (helicopter/plane/vehicle placement): the selected
--- drop row's local-only ghost chassis plus its stream/load bookkeeping.
--- veh = 0 means no ghost; id/kind/model describe what the guide targets;
--- afterUse suppresses the guide for C.DP_AFTER_MS after a click so the real
--- object lands without a translucent copy underneath it.
-FA.dp = { id = nil, kind = nil, model = nil, hash = 0, veh = 0, shown = false, hasPos = false, x = 0.0, y = 0.0, z = 0.0, loaded = false, requested = false, reqAt = 0, failed = false, creates = 0, afterUse = 0 }
+-- Freecam placement preview (drop/cam/prop placement): the selected row's
+-- local-only ghost entity plus its stream/load and tracking bookkeeping.
+-- veh = 0 means no ghost; id/kind/model describe what the zone targets;
+-- ry/rp hold the aligned yaw/pitch of the camera rows; afterUse suppresses
+-- the preview for C.DP_AFTER_MS after a click so the real object lands
+-- without a translucent copy underneath it.
+FA.dp = { id = nil, kind = nil, model = nil, hash = 0, veh = 0, shown = false, hasPos = false, x = 0.0, y = 0.0, z = 0.0, ry = 0.0, rp = 0.0, loaded = false, requested = false, reqAt = 0, failed = false, creates = 0, afterUse = 0 }
 -- Migration pin (H.pinVeh / H.unpinVeh): the one chassis locked against a
 -- server ownership migration, its network id, and who holds the pin ("seat"
 -- handoff, "tow" live link, "hijack" kept seal). 0 / nil = no pin.
@@ -45528,14 +45525,11 @@ H.pollAim = function()
     if status == 1 then return end
     FA.aimHandle = 0
     if status == 2 or status == true then
-        local hitEnt = type(ent) == "number" and ent or 0
-        local ghost = H.dpVeh()
-        if hitEnt ~= 0 and ghost ~= 0 and hitEnt == ghost then
-            -- The probe was in flight when the preview ghost was created.
-            -- Drop the sample instead of targeting the hologram; the next
-            -- probe ignores the ghost handle at the source.
-            return
-        end
+        local hitEnt = type(ent) == "number" and ent or 0; local ghost = H.dpVeh()
+        -- The probe was in flight when the preview ghost was created. Drop the
+        -- sample instead of targeting the hologram; the next probe ignores the
+        -- ghost handle at the source.
+        if hitEnt ~= 0 and hitEnt == ghost then return end
         if coords and type(coords.x) == "number" then
             FA.aimX, FA.aimY, FA.aimZ = coords.x, coords.y, coords.z
         end
@@ -45747,8 +45741,7 @@ end
 
 H.pickVehicle = function()
     local aim, entity = H.rayAim()
-    local ghost = H.dpVeh()
-    if ghost ~= 0 and entity == ghost then entity = 0 end
+    local ghost = H.dpVeh(); if ghost ~= 0 and entity == ghost then entity = 0 end
     if entity ~= 0 and DoesEntityExist(entity) then
         local okType, kind = pcall(GetEntityType, entity)
         if okType and kind == 2 then return entity end
@@ -46939,20 +46932,13 @@ H.pd=function(ped)
     return ok and (d==true or d==1)
 end
 
--- Freecam drop preview handles. One local-only ghost chassis lives at a time;
--- every picker and outline path skips it so a preview can never become the
--- target of a row, and the aim probes ignore it at the source.
+-- Freecam placement preview handles. One local-only ghost entity lives at a
+-- time; every picker and outline path skips it so a preview can never become
+-- the target of a row, and the aim probes ignore it at the source.
 H.dpVeh=function()
-    local dp=FA.dp
-    if ty(dp)=="table" and ty(dp.veh)=="number" and dp.veh~=0 then return dp.veh end
-    return 0
+    local dp=FA.dp; if ty(dp)=="table" and ty(dp.veh)=="number" and dp.veh~=0 then return dp.veh end; return 0
 end
-
-H.aimIgnoreEntity=function()
-    local ghost=H.dpVeh()
-    if ghost~=0 then return ghost end
-    return PlayerPedId()
-end
+H.aimIgnoreEntity=function() local ghost=H.dpVeh(); if ghost~=0 then return ghost end; return PlayerPedId() end
 
 -- Reference fcAimVehicle: a hit vehicle answers itself, a hit ped the car it
 -- sits in, anything else 0.
@@ -46970,8 +46956,7 @@ H.av=function(ent)
 end
 
 H.fv=function(coords,radius)
-    local best,bestD=0,radius
-    local ghost=H.dpVeh()
+    local best,bestD=0,radius; local ghost=H.dpVeh()
     local okPool,pool=pc(GetGamePool,"CVehicle")
     if not okPool or ty(pool)~="table" then return 0 end
     for i=1,#pool do
@@ -47873,44 +47858,66 @@ H.rainVehicle = function(model)
 end
 
 -- ---------------------------------------------------------------------------
--- DROP PREVIEW
+-- PREVIEW
 -- ---------------------------------------------------------------------------
--- The selected drop row shows where its model lands before the click:
---   * Heli Attacker, Helicopter Rain, Plane Rain: one local-only ghost
---     chassis (the real spawn model, heading 0, frozen on the aim surface,
---     collision off, alpha 140) inside a pulsing landing ring, under a dashed
---     fall column up to the +30 m spawn gate, with the row/model/drop label.
---   * Launch Vehicle: the aimed chassis gets the landing ring, rising
---     chevrons and its label; no entity is created.
+-- The selected preview row paints its placement before the click, with a
+-- blue zone only - no text label above it:
+--   * Heli Attacker, Helicopter Rain, Plane Rain (drop): one local-only ghost
+--     chassis on the aim surface inside the pulsing landing ring, under a
+--     dashed fall column up to the +30 m spawn gate.
+--   * Shoot Plane / Boat / Tank (cam): a ghost of the selected model at the
+--     exact H.spawnAtCam point - 6 m down the view line (+0 m / -1 m / +0.5 m)
+--     at camera yaw - tracked every frame as the camera moves and turns.
+--   * Shoot Vehicle (cam): the adder ghost 2 m down the view line, aligned
+--     to the camera rotation (pitch/roll/yaw) exactly like the real spawn.
+--   * Spawn Objects / Destroy Map (prop): a ghost prop on the aim surface,
+--     ground-snapped like H.createProp, deleted through DeleteObject.
+--   * Launch Vehicle: the aimed chassis gets the landing ring and rising
+--     chevrons; no entity is created.
 -- The guide draws even while the model streams in, after a refused spawn, or
--- when CreateVehicle is absent, so placement is always readable.
+-- when the spawn native is absent, so placement is always readable.
 --
--- Nothing replicates: the ghost is CreateVehicle(hash, ..., false, false),
--- mission-owned, never networked, deleted on row change, action use, menu
--- hide, arm salvage and stop. Aim probes ignore its handle, the vehicle
--- pickers and H.av/H.fv skip it, and H.uo never outlines it, so the preview
--- can never become another row's target.
+-- Nothing replicates: vehicle ghosts are CreateVehicle(hash, ..., false, false)
+-- and prop ghosts CreateObject(hash, ..., false, false, false), mission-owned,
+-- frozen, collision off, translucent, deleted on row/model change, action
+-- use, menu hide, arm salvage and stop. Aim probes ignore the ghost handle,
+-- the pickers and H.av/H.fv skip it, and H.uo never outlines it, so the
+-- preview can never become another row's target.
 D.dpFixed = {
-    heli_rain = { id = "heli_rain", kind = "drop", model = "supervolito2", title = "HELICOPTER RAIN", height = 30.0, radius = C.DP_RADIUS_HELI, labelZ = 3.6 },
-    plane_rain = { id = "plane_rain", kind = "drop", model = "vestra", title = "PLANE RAIN", height = 30.0, radius = C.DP_RADIUS_PLANE, labelZ = 4.4 },
-    launch_veh = { id = "launch_veh", kind = "launch", title = "LAUNCH VEHICLE" },
+    heli_rain = { id = "heli_rain", kind = "drop", model = "supervolito2", height = 30.0, radius = C.DP_RADIUS_HELI }, plane_rain = { id = "plane_rain", kind = "drop", model = "vestra", height = 30.0, radius = C.DP_RADIUS_PLANE },
+    launch_veh = { id = "launch_veh", kind = "launch" }, shoot_plane = { id = "shoot_plane", kind = "cam", modelKind = "plane", radius = C.DP_RADIUS_PLANE },
+    shoot_boat = { id = "shoot_boat", kind = "cam", modelKind = "boat", dz = -1.0, radius = C.DP_RADIUS_BOAT }, shoot_tank = { id = "shoot_tank", kind = "cam", modelKind = "tank", dz = 0.5, radius = C.DP_RADIUS_TANK },
+    shoot_vehicle = { id = "shoot_vehicle", kind = "cam", model = "adder", dist = 2.0, rot = true, radius = C.DP_RADIUS_VEH }, spawn_objects = { id = "spawn_objects", kind = "prop", modelKind = "prop", radius = C.DP_RADIUS_PROP },
+    destroy_map = { id = "destroy_map", kind = "prop", modelKind = "destroy", radius = C.DP_RADIUS_DESTROY },
 }
 H.dpSpec = function(id)
-    if id == "heli_attacker" then return { id = "heli_attacker", kind = "drop", model = D.helis[FA.hi] or D.helis[1], title = "HELI ATTACKER", height = 30.0, radius = C.DP_RADIUS_HELI, labelZ = 3.6 } end
+    if id == "heli_attacker" then return { id = "heli_attacker", kind = "drop", model = D.helis[FA.hi] or D.helis[1], height = 30.0, radius = C.DP_RADIUS_HELI } end
     return D.dpFixed[id]
+end
+
+-- Exact spawn point of the cam rows: the H.spawnAtCam view-line offset
+-- (6 m, dz) or the Shoot Vehicle 2 m view-line offset (dist). H.dpPose
+-- mirrors the real spawn alignment: rotation (pitch, 0, yaw) for Shoot
+-- Vehicle, heading yaw for the plane/boat/tank spawns.
+H.dpCamPos = function(spec)
+    local dir = O.rotToDir({ x = FA.pitch, y = 0.0, z = FA.yaw }); local d = spec.dist or 6.0
+    return FA.x + dir.x * d, FA.y + dir.y * d, FA.z + dir.z * d + (spec.dz or 0.0)
+end
+H.dpPose = function(veh, spec, yaw, pitch)
+    if spec.rot then if ty(SetEntityRotation) == "function" then pcall(SetEntityRotation, veh, pitch, 0.0, yaw, 2, true) end elseif ty(SetEntityHeading) == "function" then pcall(SetEntityHeading, veh, yaw) end
 end
 
 H.dpRelease = function()
     local dp = FA.dp; if ty(dp) ~= "table" then return end
-    local veh = dp.veh or 0; dp.veh, dp.shown, dp.hasPos = 0, false, false
-    if ty(veh) ~= "number" or veh == 0 then return end
-    if ty(DeleteVehicle) == "function" then pcall(DeleteVehicle, veh) elseif ty(DeleteEntity) == "function" then pcall(DeleteEntity, veh) end
+    local veh = dp.veh or 0; local kind = dp.kind; dp.veh, dp.shown, dp.hasPos = 0, false, false; if ty(veh) ~= "number" or veh == 0 then return end
+    if kind == "prop" then if ty(DeleteObject) == "function" then pcall(DeleteObject, veh) elseif ty(DeleteEntity) == "function" then pcall(DeleteEntity, veh) end
+    elseif ty(DeleteVehicle) == "function" then pcall(DeleteVehicle, veh) elseif ty(DeleteEntity) == "function" then pcall(DeleteEntity, veh) end
 end
 
 H.dpClear = function()
     H.dpRelease(); local dp = FA.dp; if ty(dp) ~= "table" then return end
     dp.id, dp.kind, dp.model, dp.hash = nil, nil, nil, 0; dp.loaded, dp.requested, dp.reqAt, dp.failed = false, false, 0, false
-    dp.creates, dp.afterUse, dp.x, dp.y, dp.z = 0, 0, 0.0, 0.0, 0.0
+    dp.creates, dp.afterUse, dp.x, dp.y, dp.z, dp.ry, dp.rp = 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0
 end
 
 -- Hide without deleting: the ghost keeps streaming while the menu is open or
@@ -47924,59 +47931,58 @@ H.dpTick = function(now)
     local action, dp = D.actions[FA.action], FA.dp; local spec = action and H.dpSpec(action.id) or nil
     if ty(dp) ~= "table" then return end
     if not spec then if dp.id ~= nil then H.dpClear() end; return end
-    if dp.id ~= spec.id or dp.kind ~= spec.kind or dp.model ~= spec.model then
-        H.dpClear(); dp.id, dp.kind, dp.model = spec.id, spec.kind, spec.model
-        if spec.model ~= nil then local hash = Hk(spec.model); dp.hash = ty(hash) == "number" and hash or 0 end
+    local model = spec.model; if spec.modelKind ~= nil then model = H.selectedModel(spec.modelKind) end
+    if dp.id ~= spec.id or dp.kind ~= spec.kind or dp.model ~= model then
+        H.dpClear(); dp.id, dp.kind, dp.model = spec.id, spec.kind, model; if model ~= nil then local hash = Hk(model); dp.hash = ty(hash) == "number" and hash or 0 end
     end
-    if spec.kind ~= "drop" or dp.hash == 0 or now < (dp.afterUse or 0) then if dp.veh ~= 0 then H.dpRelease() end; return end
+    if spec.kind == "launch" or dp.hash == 0 or now < (dp.afterUse or 0) then if dp.veh ~= 0 then H.dpRelease() end; return end
     if H.menuOpen() then H.dpHide(); return end
+    local cam, prop = spec.kind == "cam", spec.kind == "prop"
     if dp.veh ~= 0 then if not Ex(dp.veh) then H.dpRelease(); return end; dp.creates = 0 end
-    if dp.veh == 0 then
-        if dp.failed then return end
+    if dp.veh == 0 then if dp.failed then return end
         if not dp.loaded then
-            local loaded = true
-            if ty(HasModelLoaded) == "function" then local okL, has = pcall(HasModelLoaded, dp.hash); loaded = okL and (has == true or has == 1) end
+            local loaded = true; if ty(HasModelLoaded) == "function" then local okL, has = pcall(HasModelLoaded, dp.hash); loaded = okL and (has == true or has == 1) end
             if not loaded then
-                if not dp.requested then
-                    if ty(RequestModel) == "function" then pcall(RequestModel, dp.hash); dp.requested, dp.reqAt = true, now else dp.failed = true end
-                elseif now - dp.reqAt > C.DP_MODEL_MS then dp.failed = true end
+                if not dp.requested then if ty(RequestModel) == "function" then pcall(RequestModel, dp.hash); dp.requested, dp.reqAt = true, now else dp.failed = true end elseif now - dp.reqAt > C.DP_MODEL_MS then dp.failed = true end
                 return
             end
             dp.loaded, dp.requested = true, false
         end
-        if not FA.aimHit then return end
-        if dp.creates >= C.DP_MAX_TRIES or ty(CreateVehicle) ~= "function" then dp.failed = true; return end
-        dp.creates = dp.creates + 1; local okC, veh = pcall(CreateVehicle, dp.hash, FA.aimX, FA.aimY, FA.aimZ, 0.0, false, false)
+        if not cam and not FA.aimHit then return end
+        local createFn = prop and CreateObject or CreateVehicle; if dp.creates >= C.DP_MAX_TRIES or ty(createFn) ~= "function" then dp.failed = true; return end
+        dp.creates = dp.creates + 1
+        local gx, gy, gz = FA.aimX, FA.aimY, FA.aimZ; if cam then gx, gy, gz = H.dpCamPos(spec) end
+        local okC, veh; if prop then okC, veh = pcall(createFn, dp.hash, gx, gy, gz, false, false, false) else okC, veh = pcall(createFn, dp.hash, gx, gy, gz, cam and FA.yaw or 0.0, false, false) end
         if not okC or ty(veh) ~= "number" or veh == 0 then dp.loaded = false; if dp.creates >= C.DP_MAX_TRIES then dp.failed = true end; return end
         dp.veh, dp.shown, dp.hasPos = veh, false, false
-        if ty(SetEntityAsMissionEntity) == "function" then pcall(SetEntityAsMissionEntity, veh, true, true) end
-        if ty(SetEntityCollision) == "function" then pcall(SetEntityCollision, veh, false, false) end
-        if ty(FreezeEntityPosition) == "function" then pcall(FreezeEntityPosition, veh, true) end
-        if ty(SetEntityInvincible) == "function" then pcall(SetEntityInvincible, veh, true) end
-        if ty(SetEntityHeading) == "function" then pcall(SetEntityHeading, veh, 0.0) end
+        if ty(SetEntityAsMissionEntity) == "function" then pcall(SetEntityAsMissionEntity, veh, true, true) end; if ty(SetEntityCollision) == "function" then pcall(SetEntityCollision, veh, false, false) end
+        if ty(FreezeEntityPosition) == "function" then pcall(FreezeEntityPosition, veh, true) end; if ty(SetEntityInvincible) == "function" then pcall(SetEntityInvincible, veh, true) end
         if ty(SetModelAsNoLongerNeeded) == "function" then pcall(SetModelAsNoLongerNeeded, dp.hash) end
-        dp.x, dp.y, dp.z, dp.hasPos = FA.aimX, FA.aimY, FA.aimZ, true
+        if prop then if ty(PlaceObjectOnGroundProperly) == "function" then pcall(PlaceObjectOnGroundProperly, veh) end elseif cam then H.dpPose(veh, spec, FA.yaw, FA.pitch); dp.ry, dp.rp = FA.yaw, FA.pitch else if ty(SetEntityHeading) == "function" then pcall(SetEntityHeading, veh, 0.0) end end
+        dp.x, dp.y, dp.z, dp.hasPos = gx, gy, gz, true
     end
-    if not FA.aimHit then H.dpHide(); return end
-    local moved = not dp.hasPos or math.abs(dp.x - FA.aimX) > 0.02 or math.abs(dp.y - FA.aimY) > 0.02 or math.abs(dp.z - FA.aimZ) > 0.02
-    if moved then pcall(SetEntityCoordsNoOffset, dp.veh, FA.aimX, FA.aimY, FA.aimZ, false, false, false); dp.x, dp.y, dp.z, dp.hasPos = FA.aimX, FA.aimY, FA.aimZ, true end
+    if cam then
+        local gx, gy, gz = H.dpCamPos(spec); local moved = not dp.hasPos or math.abs(dp.x - gx) > 0.02 or math.abs(dp.y - gy) > 0.02 or math.abs(dp.z - gz) > 0.02
+        local turned = math.abs((dp.ry or 0.0) - FA.yaw) > 0.05 or (spec.rot and math.abs((dp.rp or 0.0) - FA.pitch) > 0.05)
+        if moved then pcall(SetEntityCoordsNoOffset, dp.veh, gx, gy, gz, false, false, false); dp.x, dp.y, dp.z, dp.hasPos = gx, gy, gz, true end
+        if turned then H.dpPose(dp.veh, spec, FA.yaw, FA.pitch); dp.ry, dp.rp = FA.yaw, FA.pitch end
+    else
+        if not FA.aimHit then H.dpHide(); return end; local moved = not dp.hasPos or math.abs(dp.x - FA.aimX) > 0.02 or math.abs(dp.y - FA.aimY) > 0.02 or math.abs(dp.z - FA.aimZ) > 0.02
+        if moved then pcall(SetEntityCoordsNoOffset, dp.veh, FA.aimX, FA.aimY, FA.aimZ, false, false, false); if prop and ty(PlaceObjectOnGroundProperly) == "function" then pcall(PlaceObjectOnGroundProperly, dp.veh) end; dp.x, dp.y, dp.z, dp.hasPos = FA.aimX, FA.aimY, FA.aimZ, true end
+    end
     if not dp.shown then if ty(SetEntityAlpha) == "function" then pcall(SetEntityAlpha, dp.veh, C.DP_ALPHA, false) end; dp.shown = true end
 end
 
 H.dpProject = function(w, h, x, y, z)
     if ty(Susano) == "table" and ty(Susano.WorldToScreen) == "function" then local ok, v, sx, sy = pcall(Susano.WorldToScreen, x, y, z); if ok and v and ty(sx) == "number" and ty(sy) == "number" then return true, sx, sy end; return false, 0.0, 0.0 end
-    if ty(GetScreenCoordFromWorldCoord) == "function" then local ok, v, nx, ny = pcall(GetScreenCoordFromWorldCoord, x, y, z); if ok and v and ty(nx) == "number" and ty(ny) == "number" then return true, nx * w, ny * h end end
-    return false, 0.0, 0.0
+    if ty(GetScreenCoordFromWorldCoord) == "function" then local ok, v, nx, ny = pcall(GetScreenCoordFromWorldCoord, x, y, z); if ok and v and ty(nx) == "number" and ty(ny) == "number" then return true, nx * w, ny * h end end; return false, 0.0, 0.0
 end
 
-H.dpLine = function(x1, y1, x2, y2, r, g, b, a, th)
-    if ty(Susano) == "table" and ty(Susano.DrawLine) == "function" then pcall(Susano.DrawLine, x1, y1, x2, y2, r, g, b, a, th) end
-end
+H.dpLine = function(x1, y1, x2, y2, r, g, b, a, th) if ty(Susano) == "table" and ty(Susano.DrawLine) == "function" then pcall(Susano.DrawLine, x1, y1, x2, y2, r, g, b, a, th) end end
 
 -- Screen-space dashed stroke: dash rhythm stays identical near and far.
 H.dpDash = function(x1, y1, x2, y2, r, g, b, a, th, dash, gap, phase)
-    local dx, dy = x2 - x1, y2 - y1; local len = math.sqrt(dx * dx + dy * dy); local period = dash + gap
-    if len < 0.001 or period < 0.001 then return end
+    local dx, dy = x2 - x1, y2 - y1; local len = math.sqrt(dx * dx + dy * dy); local period = dash + gap; if len < 0.001 or period < 0.001 then return end
     local ux, uy = dx / len, dy / len; local pos = -((phase or 0.0) % period)
     while pos < len do local s0, s1 = math.max(pos, 0.0), math.min(pos + dash, len); if s1 > s0 then H.dpLine(x1 + ux * s0, y1 + uy * s0, x1 + ux * s1, y1 + uy * s1, r, g, b, a, th) end; pos = pos + period end
 end
@@ -47988,6 +47994,14 @@ H.dpRing = function(w, h, cx, cy, cz, radius, r, g, b, a, th, segs)
     for i = 0, n do local theta = (i / n) * math.pi * 2.0; local ok, sx, sy = H.dpProject(w, h, cx + math.cos(theta) * radius, cy + math.sin(theta) * radius, cz); if ok then if prevOk and i > 0 then H.dpLine(px, py, sx, sy, r, g, b, a, th) end; prevOk, px, py = true, sx, sy else prevOk = false end end
 end
 
+-- Shared blue placement zone for every preview row: solid ground ring, two
+-- expanding pulses and four cardinal ticks. No text, no label.
+H.dpZone = function(now, w, h, ui, cx, cy, cz, radius, R, G, B)
+    local pulse = (now % 1500) / 1500.0; H.dpRing(w, h, cx, cy, cz, radius, R, G, B, 0.92, 2.2 * ui)
+    for k = 0, 1 do local ph = (pulse + k * 0.5) % 1.0; H.dpRing(w, h, cx, cy, cz, radius * (1.0 + 0.42 * ph), R, G, B, 0.5 * (1.0 - ph), 1.6 * ui, 30) end
+    for k = 0, 3 do local theta = k * math.pi * 0.5; local cs, sn = math.cos(theta), math.sin(theta); local okA, x1, y1 = H.dpProject(w, h, cx + cs * radius * 1.12, cy + sn * radius * 1.12, cz); local okB, x2, y2 = H.dpProject(w, h, cx + cs * radius * 1.24, cy + sn * radius * 1.24, cz); if okA and okB then H.dpLine(x1, y1, x2, y2, R, G, B, 0.80, 2.0 * ui) end end
+end
+
 H.dpRender = function(now, w, h, s)
     local action, dp = D.actions[FA.action], FA.dp; local spec = action and H.dpSpec(action.id) or nil
     if not spec or ty(dp) ~= "table" or now < (dp.afterUse or 0) then return end
@@ -47995,28 +48009,23 @@ H.dpRender = function(now, w, h, s)
     if spec.kind == "launch" then
         local veh = H.av(FA.aimEntity); if veh == 0 or veh == H.dpVeh() or not Ex(veh) then return end
         local c = GetEntityCoords(veh); if not c or ty(c.x) ~= "number" then return end
-        H.dpRing(w, h, c.x, c.y, c.z + 0.08, C.DP_RADIUS_VEH, R, G, B, 0.92, 2.2 * ui)
-        for k = 0, 1 do local ph = (pulse + k * 0.5) % 1.0; H.dpRing(w, h, c.x, c.y, c.z + 0.08, C.DP_RADIUS_VEH * (1.0 + 0.5 * ph), R, G, B, 0.5 * (1.0 - ph), 1.6 * ui, 30) end
+        H.dpZone(now, w, h, ui, c.x, c.y, c.z + 0.08, C.DP_RADIUS_VEH, R, G, B)
         local ok, sx, sy = H.dpProject(w, h, c.x, c.y, c.z + 2.8); if not ok or math.abs(sx) > w * 4 or math.abs(sy) > h * 4 then return end
         for k = 0, 2 do local ph = (pulse + k / 3.0) % 1.0; local yy = sy - 6.0 * ui - ph * 30.0 * ui; local a = 0.9 * (1.0 - ph); H.dpLine(sx - 6.0 * ui, yy + 5.0 * ui, sx, yy, 1.0, 1.0, 1.0, a, 2.0 * ui); H.dpLine(sx + 6.0 * ui, yy + 5.0 * ui, sx, yy, 1.0, 1.0, 1.0, a, 2.0 * ui) end
-        H.carRow(spec.title, sx, sy - 74.0 * ui, 12.5 * ui, 235, false); H.carRow("AIMED VEHICLE  |  LAUNCH", sx, sy - 58.0 * ui, 9.5 * ui, 235, true)
         return
     end
+    local radius = spec.radius or C.DP_RADIUS_HELI
+    if spec.kind == "cam" then local cx, cy, cz = H.dpCamPos(spec); H.dpZone(now, w, h, ui, cx, cy, cz + 0.06, radius, R, G, B); return end
     if not FA.aimHit then return end
-    local ax, ay, az = FA.aimX, FA.aimY, FA.aimZ; local radius = spec.radius or C.DP_RADIUS_HELI
-    H.dpRing(w, h, ax, ay, az + 0.06, radius, R, G, B, 0.92, 2.2 * ui)
-    for k = 0, 1 do local ph = (pulse + k * 0.5) % 1.0; H.dpRing(w, h, ax, ay, az + 0.06, radius * (1.0 + 0.42 * ph), R, G, B, 0.5 * (1.0 - ph), 1.6 * ui, 30) end
-    for k = 0, 3 do local theta = k * math.pi * 0.5; local cs, sn = math.cos(theta), math.sin(theta); local okA, x1, y1 = H.dpProject(w, h, ax + cs * radius * 1.12, ay + sn * radius * 1.12, az + 0.06); local okB, x2, y2 = H.dpProject(w, h, ax + cs * radius * 1.24, ay + sn * radius * 1.24, az + 0.06); if okA and okB then H.dpLine(x1, y1, x2, y2, R, G, B, 0.80, 2.0 * ui) end end
+    local ax, ay, az = FA.aimX, FA.aimY, FA.aimZ
+    H.dpZone(now, w, h, ui, ax, ay, az + 0.06, radius, R, G, B)
+    if spec.kind == "prop" then return end
     local gok, gx, gy = H.dpProject(w, h, ax, ay, az); local tok, tx, ty2 = H.dpProject(w, h, ax, ay, az + (spec.height or 30.0))
     if gok and tok and math.abs(tx) < w * 4 and math.abs(ty2) < h * 4 then
         local period = 15.0 * ui; H.dpDash(gx, gy, tx, ty2, R, G, B, 0.86, 2.0 * ui, 9.0 * ui, 6.0 * ui, (now * 0.045) % period)
         H.dpLine(tx - 10.0 * ui, ty2, tx + 10.0 * ui, ty2, 1.0, 1.0, 1.0, 0.95, 2.0 * ui)
         for k = 0, 1 do local yy = ty2 + (6.0 + k * 7.0) * ui; local a = 0.95 - k * 0.32; H.dpLine(tx - 7.0 * ui, yy - 4.5 * ui, tx, yy, 1.0, 1.0, 1.0, a, 2.0 * ui); H.dpLine(tx + 7.0 * ui, yy - 4.5 * ui, tx, yy, 1.0, 1.0, 1.0, a, 2.0 * ui) end
     end
-    local lok, lx, ly = H.dpProject(w, h, ax, ay, az + (spec.labelZ or 3.6))
-    if not lok or math.abs(lx) > w * 3 or math.abs(ly) > h * 3 then if gok then lx, ly = gx, gy - 52.0 * ui else return end end
-    local sub = string.upper(tostring(spec.model or "")) .. "  |  DROP " .. tostring(math.floor((spec.height or 30.0) + 0.5)) .. " M"
-    H.carRow(spec.title, lx, ly - 16.0 * ui, 12.5 * ui, 235, false); H.carRow(sub, lx, ly, 9.5 * ui, 235, true)
 end
 
 D.run = {}
@@ -48654,10 +48663,7 @@ H.useAction = function()
     end
     -- Consume the preview ghost before the real object lands and hold the
     -- guide for C.DP_AFTER_MS so no translucent copy sits under the real one.
-    if H.dpSpec(action.id) then
-        H.dpRelease()
-        FA.dp.afterUse = O.now() + C.DP_AFTER_MS
-    end
+    if H.dpSpec(action.id) then H.dpRelease(); FA.dp.afterUse = O.now() + C.DP_AFTER_MS end
     local ok, err = pcall(fn, action)
     if not ok then
         H.emit("action %s: %s", tostring(action.id), tostring(err))
@@ -73874,7 +73880,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-22-r248"
+local MENU_REV = "2026-12-22-r251"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
