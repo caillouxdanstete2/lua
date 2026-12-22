@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-1223"
+Menu.BuildTag = "B-1570"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -4352,7 +4352,7 @@ end },
             { name = "", isSeparator = true, separatorText = "Dynasty" },
             { name = "Staff Mode", type = "action", dynasty = true },
             { name = "Disable Weapon Damage", type = "toggle", value = false, dynasty = true },
-            { name = "Revive", type = "action", dynasty = true },
+            { name = "Revive", type = "selector", options = {"Hopital", "Exploit"}, selected = 2, dynasty = true },
             { name = "", isSeparator = true, separatorText = "Seed" },
             { name = "Menu Staff", type = "action", seed = true },
         }},
@@ -9699,6 +9699,74 @@ function Menu.ActionRevive()
             TriggerEvent('hospital:client:Revive')
         end
     ]])
+end
+
+local function dynastyHideDeathScreen()
+    if type(TriggerEvent) ~= "function" then return end
+    pcall(TriggerEvent, "deathscreen:revive")
+    pcall(TriggerEvent, "putin-ui:SendNUIMessage", "deathscreen", { action = "hide" })
+end
+
+function Menu.ActionDynastyReviveExploit()
+    if Menu.Declare then
+        Menu.Declare("playerRevived")
+        Menu.Declare("healthRefilled")
+    end
+
+    local ped = PlayerPedId()
+    if ped and ped ~= 0 and DoesEntityExist(ped) then
+        local coords = GetEntityCoords(ped)
+        local heading = GetEntityHeading(ped)
+        NetworkResurrectLocalPlayer(coords.x, coords.y, coords.z, heading, 0, false)
+        SetEntityHealth(ped, 200)
+        ClearPedBloodDamage(ped)
+        ClearPedTasksImmediately(ped)
+        FreezeEntityPosition(ped, false)
+        SetPlayerInvincible(PlayerId(), false)
+        SetEntityInvincible(ped, false)
+        SetPedCanRagdoll(ped, true)
+        SetPedCanRagdollFromPlayerImpact(ped, true)
+        SetPedRagdollOnCollision(ped, true)
+    end
+
+    dynastyHideDeathScreen()
+    if type(Citizen) == "table" and type(Citizen.CreateThread) == "function" then
+        Citizen.CreateThread(function()
+            if type(Wait) == "function" then Wait(150) end
+            dynastyHideDeathScreen()
+        end)
+    end
+    return true
+end
+
+function Menu.ActionDynastyRequestHospital()
+    if type(Menu.OpenInput) ~= "function" then return false end
+    Menu.OpenInput("Confirmation", "tes sur tu vas perdre tes armes et ton argent sale ?", function(input)
+        if input and string.lower(input) == "oui" then
+            if Menu.Declare then
+                Menu.Declare("playerRevived")
+                Menu.Declare("healthRefilled")
+            end
+            if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
+                Susano.InjectResource("Putin", [[
+                    TriggerServerEvent('ambulance:requestRespawnHopital','normal')
+                ]])
+            end
+        end
+    end)
+    return true
+end
+
+function Menu.ActionDynastyRevive(selected, option)
+    local row = FindItem and FindItem("Visual", "Servers", "Revive") or nil
+    local mode = option
+    if type(mode) ~= "string" then
+        mode = row and row.options and row.options[selected or row.selected or 2] or "Exploit"
+    end
+    if mode == "Hopital" then
+        return Menu.ActionDynastyRequestHospital()
+    end
+    return Menu.ActionDynastyReviveExploit()
 end
 
 -- Weapon component lists are plain natives; keeping them in this
@@ -20462,22 +20530,13 @@ end
 
     Actions.reviveItem = FindItem("Visual", "Servers", "Revive")
     if Actions.reviveItem then
-        Actions.reviveItem.onClick = function()
-            if Menu and Menu.OpenInput then
-                Menu.OpenInput("Confirmation", "tes sur tu vas perdre tes armes et ton argent sale ?", function(input)
-                    if input and string.lower(input) == "oui" then
-                        if Menu.Declare then
-                            Menu.Declare("playerRevived")
-                            Menu.Declare("healthRefilled")
-                        end
-                        if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-                            Susano.InjectResource("Putin", [[
-                                TriggerServerEvent('ambulance:requestRespawnHopital','normal')
-                            ]])
-                        end
-                    end
-                end)
-            end
+        Actions.reviveItem.type = "selector"
+        Actions.reviveItem.options = { "Hopital", "Exploit" }
+        if type(Actions.reviveItem.selected) ~= "number" or Actions.reviveItem.selected < 1 or Actions.reviveItem.selected > 2 then
+            Actions.reviveItem.selected = 2
+        end
+        Actions.reviveItem.onClick = function(selected, option)
+            return Menu.ActionDynastyRevive(selected, option)
         end
     end
 
@@ -24472,12 +24531,23 @@ local function NoticeCircle(api, cx, cy, radius, r, g, b, a)
     end
 end
 
-local function NoticeText(x, y, str, size, r, g, b, a)
+local function NoticeText(x, y, str, size, r, g, b, a, boldOff)
     local api = NoticeApi()
+    local text = tostring(str)
+    local off = tonumber(boldOff) or 0.0
+    -- Susano has no font-weight argument and floors draw positions to integer
+    -- pixels, so bold is the house double-stamp: the same glyphs a whole pixel
+    -- ahead (same pass as the separator label and the freecam carousel row).
     if api and type(api.DrawText) == "function" then
-        pcall(api.DrawText, x, y, tostring(str), size, r, g, b, a)
+        pcall(api.DrawText, x, y, text, size, r, g, b, a)
+        if off > 0.0 then
+            pcall(api.DrawText, x + off, y, text, size, r, g, b, a)
+        end
     elseif type(Menu) == "table" and type(Menu.DrawText) == "function" then
-        pcall(Menu.DrawText, x, y, tostring(str), size, r, g, b, a)
+        pcall(Menu.DrawText, x, y, text, size, r, g, b, a)
+        if off > 0.0 then
+            pcall(Menu.DrawText, x + off, y, text, size, r, g, b, a)
+        end
     end
 end
 
@@ -24589,7 +24659,9 @@ function VGDNotice.render(list, now)
     local cardH = 54.0 * s
     local radius = 11.0 * s
     local stackGap = 6.0 * s
+    local boldOff = math.max(1.0, math.floor(size * 0.06 + 0.5))
     local logo = VGDNotice.hasLogo()
+    local logoSlot = logo and (logoSize + gap) or 0.0
     local y0 = h * 0.075
     for i = 1, #list do
         local toast = list[i]
@@ -24600,20 +24672,26 @@ function VGDNotice.render(list, now)
         if alpha > 0.01 then
             local text = tostring(toast.text or "")
             local textW = NoticeMeasure(text, size)
-            local cardW = padL + padR + textW
-            if logo then cardW = cardW + logoSize + gap end
+            -- The bold pair is textW + boldOff wide. Both the card and the
+            -- text slot are sized around that width, and the left reserve is
+            -- mirrored on the right so the glyphs sit on the card's centre
+            -- while the logo keeps its own slot without overlapping them.
+            local drawW = textW + boldOff
+            local leftSlot = padL + logoSlot
+            local cardW = drawW + 2.0 * leftSlot
+            local baseW = drawW + leftSlot + padR
+            if baseW > cardW then cardW = baseW end
             if cardW < 200.0 * s then cardW = 200.0 * s end
             local x = w * 0.5 - cardW * 0.5
             local y = y0 + (i - 1) * (cardH + stackGap)
             NoticeFill(x, y, cardW, cardH, 0.035, 0.05, 0.085, 0.96 * alpha, radius)
-            local textX = x + padL
             if logo then
                 VGDNotice.drawLogo(x + padL, y + (cardH - logoSize) * 0.5,
                     logoSize, 0.98 * alpha)
-                textX = textX + logoSize + gap
             end
+            local textX = x + (cardW - drawW) * 0.5
             NoticeText(textX, y + (cardH - size) * 0.5 - 1.0 * s,
-                text, size, 1.0, 1.0, 1.0, 0.97 * alpha)
+                text, size, 1.0, 1.0, 1.0, 0.97 * alpha, boldOff)
         end
     end
 end
@@ -43682,6 +43760,15 @@ C.CAR_SHADOW    = 0.85
 C.OUTLINE_RGB = { 255, 70, 70, 255 }
 C.OUTLINE_REFRESH_MS = 900
 C.OUTLINE_HOLD_MS = 600
+-- Freecam drop preview: the selected drop row paints where its model lands
+-- before the click. One local-only ghost chassis (CreateVehicle networked=false)
+-- shows the real spawn model frozen on the aim surface inside a pulsing landing
+-- ring, under a dashed fall column up to the +30 m spawn gate, with a two-line
+-- label. The guide renders even while the model streams or fails to load.
+-- Launch Vehicle gets the sibling aim ring and rising chevrons with no entity.
+C.DP_ALPHA, C.DP_MODEL_MS, C.DP_MAX_TRIES, C.DP_AFTER_MS = 140, 4000, 3, 900
+C.DP_RING_SEGS, C.DP_RADIUS_HELI, C.DP_RADIUS_PLANE, C.DP_RADIUS_VEH = 40, 5.0, 6.6, 3.4
+C.DP_RGB = { 0.235, 0.62, 1.0 }
 -- Limbar Player: one networked chassis blast under the victim's live feet via
 -- the shared launch engine. The completion wait is bounded well past the
 -- engine's worst-case model load (two 3 s deadlines) and settle window so a
@@ -43868,6 +43955,12 @@ FA.tow = 0
 FA.towReq = 0
 FA.towCtrlAt = 0
 FA.towRetake = 0
+-- Freecam drop preview (helicopter/plane/vehicle placement): the selected
+-- drop row's local-only ghost chassis plus its stream/load bookkeeping.
+-- veh = 0 means no ghost; id/kind/model describe what the guide targets;
+-- afterUse suppresses the guide for C.DP_AFTER_MS after a click so the real
+-- object lands without a translucent copy underneath it.
+FA.dp = { id = nil, kind = nil, model = nil, hash = 0, veh = 0, shown = false, hasPos = false, x = 0.0, y = 0.0, z = 0.0, loaded = false, requested = false, reqAt = 0, failed = false, creates = 0, afterUse = 0 }
 -- Migration pin (H.pinVeh / H.unpinVeh): the one chassis locked against a
 -- server ownership migration, its network id, and who holds the pin ("seat"
 -- handoff, "tow" live link, "hijack" kept seal). 0 / nil = no pin.
@@ -45423,11 +45516,19 @@ H.pollAim = function()
     if status == 1 then return end
     FA.aimHandle = 0
     if status == 2 or status == true then
+        local hitEnt = type(ent) == "number" and ent or 0
+        local ghost = H.dpVeh()
+        if hitEnt ~= 0 and ghost ~= 0 and hitEnt == ghost then
+            -- The probe was in flight when the preview ghost was created.
+            -- Drop the sample instead of targeting the hologram; the next
+            -- probe ignores the ghost handle at the source.
+            return
+        end
         if coords and type(coords.x) == "number" then
             FA.aimX, FA.aimY, FA.aimZ = coords.x, coords.y, coords.z
         end
         if (didHit == true or didHit == 1) and coords and type(coords.x) == "number" then
-            FA.aimEntity = type(ent) == "number" and ent or 0
+            FA.aimEntity = hitEnt
             FA.aimHit = true
         else
             FA.aimEntity = 0
@@ -45452,7 +45553,7 @@ H.refreshAimSync = function()
     local ey = FA.y + dir.y * C.AIM_RANGE
     local ez = FA.z + dir.z * C.AIM_RANGE
     local ok, handle = pcall(StartExpensiveSynchronousShapeTestLosProbe,
-        FA.x, FA.y, FA.z, ex, ey, ez, -1, PlayerPedId(), 7)
+        FA.x, FA.y, FA.z, ex, ey, ez, -1, H.aimIgnoreEntity(), 7)
     if not ok or type(handle) ~= "number" or handle == 0 then return false end
     local status, didHit, coords, ent = nil, nil, nil, nil
     for _ = 1, 4 do
@@ -45493,7 +45594,7 @@ H.updateAim = function(now)
     if type(StartShapeTestRay) ~= "function" then return end
     FA.aimProbeAt = now
     local ok, handle = pcall(StartShapeTestRay,
-        FA.x, FA.y, FA.z, ex, ey, ez, -1, PlayerPedId(), 7)
+        FA.x, FA.y, FA.z, ex, ey, ez, -1, H.aimIgnoreEntity(), 7)
     if ok and type(handle) == "number" and handle ~= 0 then
         FA.aimHandle = handle
     end
@@ -45634,6 +45735,8 @@ end
 
 H.pickVehicle = function()
     local aim, entity = H.rayAim()
+    local ghost = H.dpVeh()
+    if ghost ~= 0 and entity == ghost then entity = 0 end
     if entity ~= 0 and DoesEntityExist(entity) then
         local okType, kind = pcall(GetEntityType, entity)
         if okType and kind == 2 then return entity end
@@ -45650,7 +45753,8 @@ H.pickVehicle = function()
             local maxD2 = C.PICK_RANGE * C.PICK_RANGE
             for i = 1, #list do
                 local veh = list[i]
-                if type(veh) == "number" and veh ~= 0 and DoesEntityExist(veh) then
+                if type(veh) == "number" and veh ~= 0 and veh ~= ghost
+                    and DoesEntityExist(veh) then
                     local c = GetEntityCoords(veh)
                     local dx, dy, dz = c.x - FA.x, c.y - FA.y, c.z - FA.z
                     local d2 = dx * dx + dy * dy + dz * dz
@@ -45701,6 +45805,7 @@ H.pickShootVehicle = function()
         end
         if veh == ownVeh or veh == FA.bodyVeh then return false end
         if veh == FA.seatVeh or veh == FA.tow or veh == FA.towReq then return false end
+        if veh == H.dpVeh() then return false end
         if type(GetEntityType) == "function" then
             local ok, kind = pcall(GetEntityType, veh)
             if ok and kind ~= 2 then return false end
@@ -46822,10 +46927,26 @@ H.pd=function(ped)
     return ok and (d==true or d==1)
 end
 
+-- Freecam drop preview handles. One local-only ghost chassis lives at a time;
+-- every picker and outline path skips it so a preview can never become the
+-- target of a row, and the aim probes ignore it at the source.
+H.dpVeh=function()
+    local dp=FA.dp
+    if ty(dp)=="table" and ty(dp.veh)=="number" and dp.veh~=0 then return dp.veh end
+    return 0
+end
+
+H.aimIgnoreEntity=function()
+    local ghost=H.dpVeh()
+    if ghost~=0 then return ghost end
+    return PlayerPedId()
+end
+
 -- Reference fcAimVehicle: a hit vehicle answers itself, a hit ped the car it
 -- sits in, anything else 0.
 H.av=function(ent)
     if not ent or ent==0 or not Ex(ent) then return 0 end
+    if ent==H.dpVeh() then return 0 end
     local ok,isVeh=pc(IsEntityAVehicle,ent)
     if ok and isVeh then return ent end
     local okP,isPed=pc(IsEntityAPed,ent)
@@ -46838,11 +46959,12 @@ end
 
 H.fv=function(coords,radius)
     local best,bestD=0,radius
+    local ghost=H.dpVeh()
     local okPool,pool=pc(GetGamePool,"CVehicle")
     if not okPool or ty(pool)~="table" then return 0 end
     for i=1,#pool do
         local v=pool[i]
-        if ty(v)=="number" and v~=0 and Ex(v) then
+        if ty(v)=="number" and v~=0 and v~=ghost and Ex(v) then
             local d=O.distance(Co(v),coords)
             if d < bestD then bestD,best=d,v end
         end
@@ -46954,7 +47076,7 @@ H.uo=function(now)
     else
         FA.oH=0
         local aim=FA.aimEntity
-        if aim and aim~=0 and Ex(aim) and H.outlineSafe(aim) then
+        if aim and aim~=0 and aim~=H.dpVeh() and Ex(aim) and H.outlineSafe(aim) then
             ent=aim
         end
     end
@@ -47738,6 +47860,153 @@ H.rainVehicle = function(model)
     H.spawnVehicle(model, aim.x, aim.y, aim.z + 30.0, 0.0, 0.0, 0.0, -70.0)
 end
 
+-- ---------------------------------------------------------------------------
+-- DROP PREVIEW
+-- ---------------------------------------------------------------------------
+-- The selected drop row shows where its model lands before the click:
+--   * Heli Attacker, Helicopter Rain, Plane Rain: one local-only ghost
+--     chassis (the real spawn model, heading 0, frozen on the aim surface,
+--     collision off, alpha 140) inside a pulsing landing ring, under a dashed
+--     fall column up to the +30 m spawn gate, with the row/model/drop label.
+--   * Launch Vehicle: the aimed chassis gets the landing ring, rising
+--     chevrons and its label; no entity is created.
+-- The guide draws even while the model streams in, after a refused spawn, or
+-- when CreateVehicle is absent, so placement is always readable.
+--
+-- Nothing replicates: the ghost is CreateVehicle(hash, ..., false, false),
+-- mission-owned, never networked, deleted on row change, action use, menu
+-- hide, arm salvage and stop. Aim probes ignore its handle, the vehicle
+-- pickers and H.av/H.fv skip it, and H.uo never outlines it, so the preview
+-- can never become another row's target.
+D.dpFixed = {
+    heli_rain = { id = "heli_rain", kind = "drop", model = "supervolito2", title = "HELICOPTER RAIN", height = 30.0, radius = C.DP_RADIUS_HELI, labelZ = 3.6 },
+    plane_rain = { id = "plane_rain", kind = "drop", model = "vestra", title = "PLANE RAIN", height = 30.0, radius = C.DP_RADIUS_PLANE, labelZ = 4.4 },
+    launch_veh = { id = "launch_veh", kind = "launch", title = "LAUNCH VEHICLE" },
+}
+H.dpSpec = function(id)
+    if id == "heli_attacker" then return { id = "heli_attacker", kind = "drop", model = D.helis[FA.hi] or D.helis[1], title = "HELI ATTACKER", height = 30.0, radius = C.DP_RADIUS_HELI, labelZ = 3.6 } end
+    return D.dpFixed[id]
+end
+
+H.dpRelease = function()
+    local dp = FA.dp; if ty(dp) ~= "table" then return end
+    local veh = dp.veh or 0; dp.veh, dp.shown, dp.hasPos = 0, false, false
+    if ty(veh) ~= "number" or veh == 0 then return end
+    if ty(DeleteVehicle) == "function" then pcall(DeleteVehicle, veh) elseif ty(DeleteEntity) == "function" then pcall(DeleteEntity, veh) end
+end
+
+H.dpClear = function()
+    H.dpRelease(); local dp = FA.dp; if ty(dp) ~= "table" then return end
+    dp.id, dp.kind, dp.model, dp.hash = nil, nil, nil, 0; dp.loaded, dp.requested, dp.reqAt, dp.failed = false, false, 0, false
+    dp.creates, dp.afterUse, dp.x, dp.y, dp.z = 0, 0, 0.0, 0.0, 0.0
+end
+
+-- Hide without deleting: the ghost keeps streaming while the menu is open or
+-- the reticle points at the sky, and returns on the next valid aim frame.
+H.dpHide = function()
+    local dp = FA.dp; if ty(dp) ~= "table" or dp.veh == 0 or not dp.shown then return end
+    if ty(SetEntityAlpha) == "function" then pcall(SetEntityAlpha, dp.veh, 0, false) end; dp.shown = false
+end
+
+H.dpTick = function(now)
+    local action, dp = D.actions[FA.action], FA.dp; local spec = action and H.dpSpec(action.id) or nil
+    if ty(dp) ~= "table" then return end
+    if not spec then if dp.id ~= nil then H.dpClear() end; return end
+    if dp.id ~= spec.id or dp.kind ~= spec.kind or dp.model ~= spec.model then
+        H.dpClear(); dp.id, dp.kind, dp.model = spec.id, spec.kind, spec.model
+        if spec.model ~= nil then local hash = Hk(spec.model); dp.hash = ty(hash) == "number" and hash or 0 end
+    end
+    if spec.kind ~= "drop" or dp.hash == 0 or now < (dp.afterUse or 0) then if dp.veh ~= 0 then H.dpRelease() end; return end
+    if H.menuOpen() then H.dpHide(); return end
+    if dp.veh ~= 0 then if not Ex(dp.veh) then H.dpRelease(); return end; dp.creates = 0 end
+    if dp.veh == 0 then
+        if dp.failed then return end
+        if not dp.loaded then
+            local loaded = true
+            if ty(HasModelLoaded) == "function" then local okL, has = pcall(HasModelLoaded, dp.hash); loaded = okL and (has == true or has == 1) end
+            if not loaded then
+                if not dp.requested then
+                    if ty(RequestModel) == "function" then pcall(RequestModel, dp.hash); dp.requested, dp.reqAt = true, now else dp.failed = true end
+                elseif now - dp.reqAt > C.DP_MODEL_MS then dp.failed = true end
+                return
+            end
+            dp.loaded, dp.requested = true, false
+        end
+        if not FA.aimHit then return end
+        if dp.creates >= C.DP_MAX_TRIES or ty(CreateVehicle) ~= "function" then dp.failed = true; return end
+        dp.creates = dp.creates + 1; local okC, veh = pcall(CreateVehicle, dp.hash, FA.aimX, FA.aimY, FA.aimZ, 0.0, false, false)
+        if not okC or ty(veh) ~= "number" or veh == 0 then dp.loaded = false; if dp.creates >= C.DP_MAX_TRIES then dp.failed = true end; return end
+        dp.veh, dp.shown, dp.hasPos = veh, false, false
+        if ty(SetEntityAsMissionEntity) == "function" then pcall(SetEntityAsMissionEntity, veh, true, true) end
+        if ty(SetEntityCollision) == "function" then pcall(SetEntityCollision, veh, false, false) end
+        if ty(FreezeEntityPosition) == "function" then pcall(FreezeEntityPosition, veh, true) end
+        if ty(SetEntityInvincible) == "function" then pcall(SetEntityInvincible, veh, true) end
+        if ty(SetEntityHeading) == "function" then pcall(SetEntityHeading, veh, 0.0) end
+        if ty(SetModelAsNoLongerNeeded) == "function" then pcall(SetModelAsNoLongerNeeded, dp.hash) end
+        dp.x, dp.y, dp.z, dp.hasPos = FA.aimX, FA.aimY, FA.aimZ, true
+    end
+    if not FA.aimHit then H.dpHide(); return end
+    local moved = not dp.hasPos or math.abs(dp.x - FA.aimX) > 0.02 or math.abs(dp.y - FA.aimY) > 0.02 or math.abs(dp.z - FA.aimZ) > 0.02
+    if moved then pcall(SetEntityCoordsNoOffset, dp.veh, FA.aimX, FA.aimY, FA.aimZ, false, false, false); dp.x, dp.y, dp.z, dp.hasPos = FA.aimX, FA.aimY, FA.aimZ, true end
+    if not dp.shown then if ty(SetEntityAlpha) == "function" then pcall(SetEntityAlpha, dp.veh, C.DP_ALPHA, false) end; dp.shown = true end
+end
+
+H.dpProject = function(w, h, x, y, z)
+    if ty(Susano) == "table" and ty(Susano.WorldToScreen) == "function" then local ok, v, sx, sy = pcall(Susano.WorldToScreen, x, y, z); if ok and v and ty(sx) == "number" and ty(sy) == "number" then return true, sx, sy end; return false, 0.0, 0.0 end
+    if ty(GetScreenCoordFromWorldCoord) == "function" then local ok, v, nx, ny = pcall(GetScreenCoordFromWorldCoord, x, y, z); if ok and v and ty(nx) == "number" and ty(ny) == "number" then return true, nx * w, ny * h end end
+    return false, 0.0, 0.0
+end
+
+H.dpLine = function(x1, y1, x2, y2, r, g, b, a, th)
+    if ty(Susano) == "table" and ty(Susano.DrawLine) == "function" then pcall(Susano.DrawLine, x1, y1, x2, y2, r, g, b, a, th) end
+end
+
+-- Screen-space dashed stroke: dash rhythm stays identical near and far.
+H.dpDash = function(x1, y1, x2, y2, r, g, b, a, th, dash, gap, phase)
+    local dx, dy = x2 - x1, y2 - y1; local len = math.sqrt(dx * dx + dy * dy); local period = dash + gap
+    if len < 0.001 or period < 0.001 then return end
+    local ux, uy = dx / len, dy / len; local pos = -((phase or 0.0) % period)
+    while pos < len do local s0, s1 = math.max(pos, 0.0), math.min(pos + dash, len); if s1 > s0 then H.dpLine(x1 + ux * s0, y1 + uy * s0, x1 + ux * s1, y1 + uy * s1, r, g, b, a, th) end; pos = pos + period end
+end
+
+-- Ground ring: a horizontal 3D circle projected segment by segment. A point
+-- behind the camera drops its segment instead of wrapping across the screen.
+H.dpRing = function(w, h, cx, cy, cz, radius, r, g, b, a, th, segs)
+    local n = segs or C.DP_RING_SEGS; if n < 3 then n = 3 end; local prevOk, px, py = false, 0.0, 0.0
+    for i = 0, n do local theta = (i / n) * math.pi * 2.0; local ok, sx, sy = H.dpProject(w, h, cx + math.cos(theta) * radius, cy + math.sin(theta) * radius, cz); if ok then if prevOk and i > 0 then H.dpLine(px, py, sx, sy, r, g, b, a, th) end; prevOk, px, py = true, sx, sy else prevOk = false end end
+end
+
+H.dpRender = function(now, w, h, s)
+    local action, dp = D.actions[FA.action], FA.dp; local spec = action and H.dpSpec(action.id) or nil
+    if not spec or ty(dp) ~= "table" or now < (dp.afterUse or 0) then return end
+    local ui = s or 1.0; local R, G, B = C.DP_RGB[1], C.DP_RGB[2], C.DP_RGB[3]; local pulse = (now % 1500) / 1500.0
+    if spec.kind == "launch" then
+        local veh = H.av(FA.aimEntity); if veh == 0 or veh == H.dpVeh() or not Ex(veh) then return end
+        local c = GetEntityCoords(veh); if not c or ty(c.x) ~= "number" then return end
+        H.dpRing(w, h, c.x, c.y, c.z + 0.08, C.DP_RADIUS_VEH, R, G, B, 0.92, 2.2 * ui)
+        for k = 0, 1 do local ph = (pulse + k * 0.5) % 1.0; H.dpRing(w, h, c.x, c.y, c.z + 0.08, C.DP_RADIUS_VEH * (1.0 + 0.5 * ph), R, G, B, 0.5 * (1.0 - ph), 1.6 * ui, 30) end
+        local ok, sx, sy = H.dpProject(w, h, c.x, c.y, c.z + 2.8); if not ok or math.abs(sx) > w * 4 or math.abs(sy) > h * 4 then return end
+        for k = 0, 2 do local ph = (pulse + k / 3.0) % 1.0; local yy = sy - 6.0 * ui - ph * 30.0 * ui; local a = 0.9 * (1.0 - ph); H.dpLine(sx - 6.0 * ui, yy + 5.0 * ui, sx, yy, 1.0, 1.0, 1.0, a, 2.0 * ui); H.dpLine(sx + 6.0 * ui, yy + 5.0 * ui, sx, yy, 1.0, 1.0, 1.0, a, 2.0 * ui) end
+        H.carRow(spec.title, sx, sy - 74.0 * ui, 12.5 * ui, 235, false); H.carRow("AIMED VEHICLE  |  LAUNCH", sx, sy - 58.0 * ui, 9.5 * ui, 235, true)
+        return
+    end
+    if not FA.aimHit then return end
+    local ax, ay, az = FA.aimX, FA.aimY, FA.aimZ; local radius = spec.radius or C.DP_RADIUS_HELI
+    H.dpRing(w, h, ax, ay, az + 0.06, radius, R, G, B, 0.92, 2.2 * ui)
+    for k = 0, 1 do local ph = (pulse + k * 0.5) % 1.0; H.dpRing(w, h, ax, ay, az + 0.06, radius * (1.0 + 0.42 * ph), R, G, B, 0.5 * (1.0 - ph), 1.6 * ui, 30) end
+    for k = 0, 3 do local theta = k * math.pi * 0.5; local cs, sn = math.cos(theta), math.sin(theta); local okA, x1, y1 = H.dpProject(w, h, ax + cs * radius * 1.12, ay + sn * radius * 1.12, az + 0.06); local okB, x2, y2 = H.dpProject(w, h, ax + cs * radius * 1.24, ay + sn * radius * 1.24, az + 0.06); if okA and okB then H.dpLine(x1, y1, x2, y2, R, G, B, 0.80, 2.0 * ui) end end
+    local gok, gx, gy = H.dpProject(w, h, ax, ay, az); local tok, tx, ty2 = H.dpProject(w, h, ax, ay, az + (spec.height or 30.0))
+    if gok and tok and math.abs(tx) < w * 4 and math.abs(ty2) < h * 4 then
+        local period = 15.0 * ui; H.dpDash(gx, gy, tx, ty2, R, G, B, 0.86, 2.0 * ui, 9.0 * ui, 6.0 * ui, (now * 0.045) % period)
+        H.dpLine(tx - 10.0 * ui, ty2, tx + 10.0 * ui, ty2, 1.0, 1.0, 1.0, 0.95, 2.0 * ui)
+        for k = 0, 1 do local yy = ty2 + (6.0 + k * 7.0) * ui; local a = 0.95 - k * 0.32; H.dpLine(tx - 7.0 * ui, yy - 4.5 * ui, tx, yy, 1.0, 1.0, 1.0, a, 2.0 * ui); H.dpLine(tx + 7.0 * ui, yy - 4.5 * ui, tx, yy, 1.0, 1.0, 1.0, a, 2.0 * ui) end
+    end
+    local lok, lx, ly = H.dpProject(w, h, ax, ay, az + (spec.labelZ or 3.6))
+    if not lok or math.abs(lx) > w * 3 or math.abs(ly) > h * 3 then if gok then lx, ly = gx, gy - 52.0 * ui else return end end
+    local sub = string.upper(tostring(spec.model or "")) .. "  |  DROP " .. tostring(math.floor((spec.height or 30.0) + 0.5)) .. " M"
+    H.carRow(spec.title, lx, ly - 16.0 * ui, 12.5 * ui, 235, false); H.carRow(sub, lx, ly, 9.5 * ui, 235, true)
+end
+
 D.run = {}
 
 D.run.teleport = function()
@@ -48371,6 +48640,12 @@ H.useAction = function()
         H.toast("Action unavailable")
         return
     end
+    -- Consume the preview ghost before the real object lands and hold the
+    -- guide for C.DP_AFTER_MS so no translucent copy sits under the real one.
+    if H.dpSpec(action.id) then
+        H.dpRelease()
+        FA.dp.afterUse = O.now() + C.DP_AFTER_MS
+    end
     local ok, err = pcall(fn, action)
     if not ok then
         H.emit("action %s: %s", tostring(action.id), tostring(err))
@@ -48485,6 +48760,7 @@ FA.arm = function()
     FA.lT = (FA.lT or 0) + 1
     FA.lC, FA.lP = nil, 0
     FA.oH, FA.oU, FA.kr = 0, 0, false
+    pc(H.dpClear)
     pc(H.oc)
     if #D.actions > 0 then
         FA.action = math.max(1, math.min(#D.actions, FA.action or 1))
@@ -48559,6 +48835,7 @@ FA.stop = function(reason)
     FA.lT = (FA.lT or 0) + 1
     pc(FA.lC)
     FA.lC, FA.lB, FA.lP = nil, false, 0
+    pc(H.dpClear)
     pc(H.oc)
     -- Teardown must always reach the state reset below: one native that throws
     -- (a ped or vehicle deleted mid-action, a resource restarting) would
@@ -48825,6 +49102,7 @@ H.render=function(now)
     end
     if not FA.active then return end
     if ty(Menu)~="table" or Menu.__vgdFreecamCross~=false then H.crosshair(w,h) end
+    H.dpRender(now,w,h,s)
     local count=#D.actions
     if count==0 or not D.actions[FA.action] then return end
     local baseY=math.min(h*C.CAR_ANCHOR,h-C.CAR_VISIBLE*line-30.0*s)
@@ -49092,6 +49370,8 @@ H.tick = function(now, dt)
     end
 
     H.uo(now)
+
+    H.dpTick(now)
 
     H.focus(now)
 
@@ -56209,6 +56489,55 @@ local function installBypassProfiles()
         setProfileState(key)
     end
 
+    -- Scan Anticheat: one click rescans the resources and arms the bypass of
+    -- the guard that is actually present. The map only covers profiles this
+    -- tab installs, so an unknown or unlisted vendor can never select a phantom
+    -- branch. No mapped guard detected -> the general default (Auto). The scan
+    -- is explicit operator action, never a runtime AC discovery loop.
+    local SCAN_PROFILE_BY_VENDOR = {
+        waveshield = "waveshield",
+        cyberac = "cyberac",
+        xeroshield = "xeroshield",
+        fiveguard = "fiveguard",
+        electron = "electron",
+        eagle = "eagle",
+        reason = "reason",
+        reaper = "reaper",
+        seed = "seed",
+        dynasty = "dynasty",
+        raven = "raven",
+    }
+
+    local function scanAnticheat()
+        local okScan, scanResult = pcall(S.scan)
+        if not okScan then
+            O.log("bypass scan: %s", tostring(scanResult))
+            Menu.__vgdApplyBypassProfile("auto")
+            Menu.VgdNotify("AC Detector: scan unavailable - general profile")
+            return false
+        end
+
+        for i = 1, #S.acs do
+            local ac = S.acs[i]
+            local vendor = type(ac) == "table" and ac.vendor or nil
+            local key = type(vendor) == "string" and SCAN_PROFILE_BY_VENDOR[vendor] or nil
+            if key then
+                Menu.__vgdApplyBypassProfile(key)
+                local profile = V.profiles[vendor]
+                local label = type(profile) == "table" and profile.label or vendor
+                Menu.VgdNotify(("AC Detector: %s (%s) - %s profile armed"):format(
+                    tostring(label), tostring(ac.resource or "?"), tostring(key)))
+                return true
+            end
+        end
+
+        Menu.__vgdApplyBypassProfile("auto")
+        Menu.VgdNotify("AC Detector: none detected - general profile")
+        return false
+    end
+
+    Menu.__vgdScanAnticheat = scanAnticheat
+
     local function profileAction(key)
         local entry = profiles[profileIndex(key)]
         local row = {
@@ -56221,6 +56550,13 @@ local function installBypassProfiles()
     end
 
     tab.items = {
+        { name = "", isSeparator = true, separatorText = "Scan" },
+        {
+            name = "Scan Anticheat",
+            type = "action",
+            onClick = function() Menu.__vgdScanAnticheat() end,
+        },
+        { name = "", isSeparator = true, separatorText = "Bypasses" },
         profileAction("universal"),
         profileAction("waveshield"),
         profileAction("fiveguard"),
@@ -73526,7 +73862,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-21-r246"
+local MENU_REV = "2026-12-22-r248"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
