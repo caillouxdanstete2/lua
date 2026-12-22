@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-1876"
+Menu.BuildTag = "B-2011"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -4242,6 +4242,7 @@ Menu.Categories = {
             { name = "TP all vehicle to me", type = "action" },
             { name = "Detach All Entitys", type = "action" },
             { name = "Solo Session", type = "toggle", value = false },
+            { name = "Solo Session V2", type = "toggle", value = false },
             { name = "Throw Vehicle", type = "toggle", value = false },
             { name = "Tiny Player", type = "toggle", value = false },
             { name = "Big Weapon", type = "toggle", value = false },
@@ -9993,7 +9994,154 @@ local SoloSession = (function()
         return state.active
     end
 
-    return { toggle = toggle, noclip = noclip, freecam = freecam }
+    -- Solo Session V2 (ghost): the ped is hidden normally and to the network,
+    -- then made locally visible every frame so the operator still sees their
+    -- body, vehicles, players and ESP while other clients cannot see the ped.
+    -- Hashed natives keep the mechanism independent of Lua visibility wrappers
+    -- such as WaveShield's monitor. The thread re-asserts visibility
+    -- across ped replacement/respawn, restores the previous ped on change,
+    -- and restores the hidden ped when the loader is re-injected (BOOT_GEN).
+    local GHOST_VISIBLE = 0xEA1C610A04DB6BBB
+    local GHOST_NETWORK = 0xF1CA12B18AEF5298
+    local GHOST_LOCAL   = 0x241E289B5C059EDC
+    local ghost = { active = false, owner = nil, ped = 0, netPed = 0, generation = 0 }
+
+    local function ghostNative(hash, ...)
+        local citizen = rawget(_G, "Citizen")
+        if type(citizen) ~= "table" or type(citizen.InvokeNative) ~= "function" then
+            return false
+        end
+        local ok = pcall(citizen.InvokeNative, hash, ...)
+        return ok == true
+    end
+
+    local function livePed()
+        local getter = rawget(_G, "PlayerPedId")
+        if type(getter) ~= "function" then return 0 end
+        local ok, ped = pcall(getter)
+        if ok and type(ped) == "number" and ped ~= 0 then return ped end
+        return 0
+    end
+
+    local function refreshGhostRow()
+        if type(FindItem) ~= "function" then return end
+        local ok, item = pcall(FindItem, "Player", "Self", "Solo Session V2")
+        if ok and type(item) == "table" then
+            item.value = ghost.active and true or false
+        end
+    end
+
+    local function restoreGhostPed(ped)
+        if type(ped) ~= "number" or ped == 0 then return end
+        ghostNative(GHOST_VISIBLE, ped, true, false)
+        ghostNative(GHOST_NETWORK, ped, false)
+    end
+
+    local function stopGhostState()
+        if not ghost.active and ghost.ped == 0 and ghost.netPed == 0 then
+            refreshGhostRow()
+            return false
+        end
+        local ped, netPed = ghost.ped, ghost.netPed
+        ghost.active = false
+        ghost.owner = nil
+        ghost.generation = ghost.generation + 1
+        ghost.ped = 0
+        ghost.netPed = 0
+        restoreGhostPed(netPed)
+        if ped ~= netPed then restoreGhostPed(ped) end
+        refreshGhostRow()
+        return false
+    end
+
+    local function ghostLoop(generation, boot)
+        local ok = pcall(function()
+            local citizen = rawget(_G, "Citizen")
+            local wait = type(citizen) == "table" and citizen.Wait or nil
+            while ghost.active and ghost.generation == generation do
+                if rawget(_G, "BOOT_GEN") ~= boot then
+                    stopGhostState()
+                    return
+                end
+                local ped = livePed()
+                if ped ~= 0 then
+                    if ghost.ped ~= 0 and ghost.ped ~= ped then
+                        restoreGhostPed(ghost.ped)
+                        ghost.ped = 0
+                        ghost.netPed = 0
+                    end
+                    if ghost.netPed ~= ped and ghostNative(GHOST_NETWORK, ped, true) then
+                        ghost.netPed = ped
+                    end
+                    ghostNative(GHOST_VISIBLE, ped, false, false)
+                    ghostNative(GHOST_LOCAL, ped)
+                    ghost.ped = ped
+                end
+                if type(wait) ~= "function" then
+                    stopGhostState()
+                    return
+                end
+                wait(0)
+            end
+        end)
+        if not ok and ghost.active and ghost.generation == generation then
+            stopGhostState()
+        end
+    end
+
+    local function startGhost(owner)
+        if ghost.active then return true end
+        local citizen = rawget(_G, "Citizen")
+        if type(citizen) ~= "table"
+            or type(citizen.InvokeNative) ~= "function"
+            or type(citizen.CreateThread) ~= "function"
+            or type(citizen.Wait) ~= "function" then
+            return false
+        end
+        ghost.active = true
+        ghost.owner = owner or "standalone"
+        ghost.generation = ghost.generation + 1
+        local generation = ghost.generation
+        local boot = rawget(_G, "BOOT_GEN")
+        local ped = livePed()
+        if ped ~= 0 then
+            if ghostNative(GHOST_NETWORK, ped, true) then ghost.netPed = ped end
+            ghostNative(GHOST_VISIBLE, ped, false, false)
+            ghostNative(GHOST_LOCAL, ped)
+            ghost.ped = ped
+        end
+        local ok = pcall(citizen.CreateThread, function() ghostLoop(generation, boot) end)
+        if not ok then
+            stopGhostState()
+            return false
+        end
+        refreshGhostRow()
+        return true
+    end
+
+    local function ghostStandalone(enable)
+        if enable then return startGhost("standalone") end
+        stopGhostState()
+        return false
+    end
+
+    local function ghostNoclip(enable)
+        if enable then
+            if ghost.active then return true end
+            return startGhost("noclip")
+        end
+        if ghost.active and ghost.owner == "noclip" then stopGhostState() end
+        return ghost.active
+    end
+
+    local function stopGhost()
+        return stopGhostState()
+    end
+
+    return {
+        toggle = toggle, noclip = noclip, freecam = freecam,
+        ghost = ghostStandalone, ghostNoclip = ghostNoclip, stopGhost = stopGhost,
+    }
 end)()
 
 
@@ -12580,6 +12728,13 @@ Actions.soloSessionItem = FindItem("Player", "Self", "Solo Session")
 if Actions.soloSessionItem then
     Actions.soloSessionItem.onClick = function(value)
         return SoloSession.toggle(value)
+    end
+end
+
+Actions.soloSessionV2Item = FindItem("Player", "Self", "Solo Session V2")
+if Actions.soloSessionV2Item then
+    Actions.soloSessionV2Item.onClick = function(value)
+        return SoloSession.ghost(value)
     end
 end
 
@@ -17204,17 +17359,26 @@ function Menu.BabayagaStart(serverId)
             return 0
         end
 
+        local function finish()
+            rawset(_G, loopKey, false)
+            if type(Menu) == "table" and Menu.BabayagaTarget == targetServerId then
+                Menu.BabayagaTarget = nil
+                Menu.BabayagaToken = nil
+                Menu.BabayagaMode = nil
+            end
+        end
+
         CreateThread(function()
             local me = PlayerPedId()
-            if not DoesEntityExist(me) then rawset(_G, loopKey, false) return end
+            if not DoesEntityExist(me) then finish() return end
 
             local ped = findTargetPed()
             if not ped or ped == 0 or ped == me or not DoesEntityExist(ped) then
-                rawset(_G, loopKey, false)
+                finish()
                 return
             end
             if type(IsPedDeadOrDying) == "function" and IsPedDeadOrDying(ped, true) then
-                rawset(_G, loopKey, false)
+                finish()
                 return
             end
 
@@ -17268,36 +17432,55 @@ function Menu.BabayagaStart(serverId)
 
             -- Re-seat the local ped behind the live target immediately before
             -- the clip pair starts. No target coordinate is written.
-            local tc = GetEntityCoords(ped)
-            local fw = GetEntityForwardVector(ped)
+            local okPos, tc = pcall(GetEntityCoords, ped)
+            local okFw, fw = pcall(GetEntityForwardVector, ped)
+            if not okPos or not okFw or not tc or not fw
+                or not tc.x or not fw.x then
+                restoreSelf()
+                finish()
+                return
+            end
             pcall(SetEntityCoordsNoOffset, me,
                 tc.x - fw.x * behind, tc.y - fw.y * behind, tc.z,
                 false, false, false)
-            pcall(SetEntityHeading, me, GetEntityHeading(ped))
+            local okHeading, heading = pcall(GetEntityHeading, ped)
+            if okHeading and type(heading) == "number" then
+                pcall(SetEntityHeading, me, heading)
+            end
             Wait(80)
 
             if rawget(_G, loopKey) == false then
                 restoreSelf()
-                rawset(_G, loopKey, false)
+                finish()
                 return
             end
             if not DoesEntityExist(ped) then
                 restoreSelf()
-                rawset(_G, loopKey, false)
+                finish()
                 return
             end
 
             if type(TaskPlayAnim) ~= "function" then
                 notify("Babayaga: animation unavailable")
                 restoreSelf()
-                rawset(_G, loopKey, false)
+                finish()
                 return
             end
 
-            -- The victim clip is routed to the target's own client; the
-            -- attacker clip runs locally. No CLEAR_PED_TASKS is sent.
-            pcall(TaskPlayAnim, ped, dict, victimClip,
-                8.0, -8.0, -1, 0, 0.0, false, false, false)
+            -- The victim clip is routed to the target's own client through a
+            -- started cmg relay when one exists; otherwise the standard
+            -- scripted-task RPC is the fallback. The attacker clip always runs
+            -- locally. No CLEAR_PED_TASKS is sent.
+            local relayed = false
+            if type(Menu) == "table" and type(Menu.__vgdCmgRelay) == "function" then
+                local okRelay, sent = pcall(Menu.__vgdCmgRelay,
+                    targetServerId, dict, selfClip, victimClip, duration)
+                relayed = okRelay and sent == true
+            end
+            if not relayed then
+                pcall(TaskPlayAnim, ped, dict, victimClip,
+                    8.0, -8.0, -1, 0, 0.0, false, false, false)
+            end
             Wait(60)
             pcall(TaskPlayAnim, me, dict, selfClip,
                 8.0, -8.0, -1, 0, 0.0, false, false, false)
@@ -17316,6 +17499,27 @@ function Menu.BabayagaStart(serverId)
                 local now = GetGameTimer()
                 if not hitDone and now - startedAt >= hitAt then
                     hitDone = true
+                    if type(IsPedInAnyVehicle) == "function"
+                        and IsPedInAnyVehicle(ped, false) then
+                        cancelled = true
+                        notify("Babayaga: target entered a vehicle")
+                        break
+                    end
+                    local inRange = false
+                    local meNow = PlayerPedId()
+                    if DoesEntityExist(meNow) and DoesEntityExist(ped) then
+                        local okA, a = pcall(GetEntityCoords, meNow)
+                        local okB, b = pcall(GetEntityCoords, ped)
+                        if okA and okB and a and b and a.x and b.x then
+                            local dx, dy, dz = a.x - b.x, a.y - b.y, a.z - b.z
+                            inRange = (dx * dx + dy * dy + dz * dz) <= 12.25
+                        end
+                    end
+                    if not inRange then
+                        cancelled = true
+                        notify("Babayaga: target moved")
+                        break
+                    end
                     if type(ApplyDamageToPed) == "function" then
                         pcall(ApplyDamageToPed, ped, 1000, false, true)
                     end
@@ -17332,10 +17536,11 @@ function Menu.BabayagaStart(serverId)
 
             if not cancelled then Wait(150) end
             restoreSelf()
-            rawset(_G, loopKey, false)
+            finish()
         end)
     ]], serverId, mode, cfg.dict, cfg.selfClip, cfg.victimClip, cfg.weapon, cfg.duration, cfg.hitAt, cfg.behind)
-    local fn = load(code, "vgd_babayaga_" .. serverId)
+    local fn = load(code, "vgd_babayaga_" .. serverId, "t",
+        setmetatable({ Menu = Menu }, { __index = _G }))
     if fn then
         CreateThread(fn)
     else
@@ -51973,8 +52178,12 @@ local function pickHost()
     return "any", list
 end
 
-local function emit(event, ...)
+local function emitHosted(event, ...)
     if type(event) ~= "string" then return false end
+    if type(Susano) ~= "table"
+        or type(Susano.InjectResource) ~= "function" then
+        return false
+    end
     local parts = { string.format("%q", event) }
     for i = 1, select("#", ...) do
         local value = select(i, ...)
@@ -51987,15 +52196,19 @@ local function emit(event, ...)
         end
     end
     local code = "TriggerServerEvent(" .. table.concat(parts, ", ") .. ")"
-    if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        local host = emitHost or "any"
-        local okHost, sentHost = pcall(Susano.InjectResource, host, code)
-        if okHost and sentHost ~= false then return true end
-        if host ~= "any" then
-            local okAny, sentAny = pcall(Susano.InjectResource, "any", code)
-            if okAny and sentAny ~= false then return true end
-        end
+    local host = emitHost or "any"
+    local okHost, sentHost = pcall(Susano.InjectResource, host, code)
+    if okHost and sentHost ~= false then return true end
+    if host ~= "any" then
+        local okAny, sentAny = pcall(Susano.InjectResource, "any", code)
+        if okAny and sentAny ~= false then return true end
     end
+    return false
+end
+
+local function emit(event, ...)
+    if type(event) ~= "string" then return false end
+    if emitHosted(event, ...) then return true end
     if type(TriggerServerEvent) == "function" then
         local okEvent, sentEvent = pcall(TriggerServerEvent, event, ...)
         return okEvent and sentEvent ~= false
@@ -52040,6 +52253,60 @@ local function cmgSync(rec, attack)
             attack.ms, 180.0, 0, 0, 0)
     end
     return ok
+end
+
+-- Shared one-shot animation relay for single-pair features (Babayaga). The
+-- cmg2/cmg3 handlers forward an arbitrary dict/clip pair to the target's own
+-- client; dpemotes only accepts its fixed emote names, so it is not a valid
+-- relay for a melee takedown pair. Returns true only when a started cmg
+-- provider accepted the event, so the caller can keep the local TaskPlayAnim
+-- fallback for servers without one.
+function Menu.__vgdCmgRelay(serverId, dict, selfClip, victimClip, ms)
+    serverId = tonumber(serverId)
+    if not serverId or serverId <= 0 then return false end
+    if type(dict) ~= "string" or type(selfClip) ~= "string"
+        or type(victimClip) ~= "string" then
+        return false
+    end
+    ms = tonumber(ms)
+    if not ms or ms <= 0 then ms = 3000 end
+
+    local providers = {
+        { name = "cmg3", resource = "cmg3_animations" },
+        { name = "cmg31", resource = "cmg3_animations1" },
+        { name = "cmg2", resource = "cmg2_animations" },
+    }
+    if type(GetResourceState) ~= "function" then return false end
+    if type(Susano) ~= "table"
+        or type(Susano.InjectResource) ~= "function" then
+        return false
+    end
+
+    local host = pickHost()
+    emitHost = host or emitHost
+
+    for i = 1, #providers do
+        local provider = providers[i]
+        local okState, state = pcall(GetResourceState, provider.resource)
+        if okState and state == "started" then
+            local ok
+            if provider.name == "cmg3" then
+                ok = emitHosted("cmg3_animations:sync", serverId, dict, selfClip,
+                    victimClip, RELAY_FRONT, 0.0, 0.0, serverId, ms,
+                    180.0, 0, 0, 0)
+            elseif provider.name == "cmg31" then
+                ok = emitHosted("cmg3_animations1:sync", serverId, dict, selfClip,
+                    victimClip, RELAY_FRONT, 0.0, 0.0, serverId, ms,
+                    180.0, 0, 0, 0, 1)
+            else
+                ok = emitHosted("cmg2_animations:sync", serverId, dict, dict,
+                    selfClip, victimClip, RELAY_FRONT, 0.0, 0.0, serverId, ms,
+                    180.0, 0, 0, 0)
+            end
+            if ok then return true end
+        end
+    end
+    return false
 end
 
 local function cmgStop(rec)
@@ -56002,6 +56269,9 @@ local UI = {}
 function UI.panic()
     SP.disable()
     if type(Menu.__vgdAirNoclipStop) == "function" then pcall(Menu.__vgdAirNoclipStop) end
+    if type(SoloSession) == "table" and type(SoloSession.stopGhost) == "function" then
+        pcall(SoloSession.stopGhost)
+    end
     L.disable()
     VC.disable()
     CU.disable()
@@ -57278,7 +57548,7 @@ local function installMovement()
         end
     end
 
-    local naruto, noclip, includeSolo, shoot, spin
+    local naruto, noclip, includeSolo, includeSoloV2, shoot, spin
     local function refresh()
         local active = N.isActive()
         naruto.value = active and N.mode == "naruto"
@@ -57320,6 +57590,21 @@ local function installMovement()
         end,
     }
 
+    includeSoloV2 = {
+        name = "Include Solo Session V2",
+        type = "toggle",
+        value = false,
+        onClick = function(value)
+            includeSoloV2.value = value and true or false
+            -- Live modifier: only the session this modifier opened is dropped
+            -- on the off edge; a standalone V2 ghost keeps running.
+            if N.isActive() and N.mode == "noclip" then
+                SoloSession.ghostNoclip(includeSoloV2.value)
+            end
+            return includeSoloV2.value
+        end,
+    }
+
     noclip = {
         name = "No Clip",
         type = "toggle_selector",
@@ -57333,6 +57618,9 @@ local function installMovement()
                 if active and includeSolo.value then
                     SoloSession.noclip(true)
                 end
+                if active and includeSoloV2.value then
+                    SoloSession.ghostNoclip(true)
+                end
                 refresh()
                 return active
             end
@@ -57340,6 +57628,7 @@ local function installMovement()
                 N.stop("operator")
             end
             SoloSession.noclip(false)
+            SoloSession.ghostNoclip(false)
             refresh()
             return false
         end,
@@ -57390,6 +57679,7 @@ local function installMovement()
         if active and SP.isActive() then SP.stop("air movement") end
         if not active then
             SoloSession.noclip(false)
+            SoloSession.ghostNoclip(false)
         end
         refresh()
     end
@@ -57407,6 +57697,7 @@ local function installMovement()
             noclip,
             shoot,
             includeSolo,
+            includeSoloV2,
         },
     }
     return true
@@ -73880,7 +74171,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-22-r251"
+local MENU_REV = "2026-12-22-r253"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
