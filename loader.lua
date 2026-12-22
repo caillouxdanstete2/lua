@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-1570"
+Menu.BuildTag = "B-1684"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -24672,24 +24672,23 @@ function VGDNotice.render(list, now)
         if alpha > 0.01 then
             local text = tostring(toast.text or "")
             local textW = NoticeMeasure(text, size)
-            -- The bold pair is textW + boldOff wide. Both the card and the
-            -- text slot are sized around that width, and the left reserve is
-            -- mirrored on the right so the glyphs sit on the card's centre
-            -- while the logo keeps its own slot without overlapping them.
+            -- The bold pair is textW + boldOff wide. The card is sized around
+            -- the whole group (logo slot + bold pair) and the group is centred
+            -- on the card, so the mark, the glyphs and the right border keep
+            -- equal breathing room on both sides.
             local drawW = textW + boldOff
-            local leftSlot = padL + logoSlot
-            local cardW = drawW + 2.0 * leftSlot
-            local baseW = drawW + leftSlot + padR
-            if baseW > cardW then cardW = baseW end
+            local groupW = logoSlot + drawW
+            local cardW = groupW + padL + padR
             if cardW < 200.0 * s then cardW = 200.0 * s end
             local x = w * 0.5 - cardW * 0.5
             local y = y0 + (i - 1) * (cardH + stackGap)
             NoticeFill(x, y, cardW, cardH, 0.035, 0.05, 0.085, 0.96 * alpha, radius)
+            local groupX = x + (cardW - groupW) * 0.5
             if logo then
-                VGDNotice.drawLogo(x + padL, y + (cardH - logoSize) * 0.5,
+                VGDNotice.drawLogo(groupX, y + (cardH - logoSize) * 0.5,
                     logoSize, 0.98 * alpha)
             end
-            local textX = x + (cardW - drawW) * 0.5
+            local textX = groupX + logoSlot
             NoticeText(textX, y + (cardH - size) * 0.5 - 1.0 * s,
                 text, size, 1.0, 1.0, 1.0, 0.97 * alpha, boldOff)
         end
@@ -30105,6 +30104,17 @@ V.dynastyArmed = false
 V.dynastyDisarmPending = false
 V.dynastyLastArmTry = nil
 V.dynastyLastDisarmTry = nil
+V.dynastyAutoReconDone = false
+
+function V.dynastyRunAutoRecon()
+    if V.dynastyAutoReconDone then return true end
+    if Menu.BypassProfile ~= "dynasty" or V.dynastyArmed ~= true then return false end
+    local eventsOk = V.dynastyDumpEvents()
+    local tapOk = V.dynastyTap()
+    V.dynastyAutoReconDone = eventsOk == true and tapOk == true
+    O.log("dynasty: default recon events=%s tap=%s", tostring(eventsOk), tostring(tapOk))
+    return V.dynastyAutoReconDone
+end
 
 function V.applyDynasty()
     local now = O.now()
@@ -30126,12 +30136,14 @@ function V.applyDynasty()
     V.dynastyArmed = true
     V.dynastyDisarmPending = false
     O.log("dynasty: Putin layer queued")
+    V.dynastyRunAutoRecon()
     return true
 end
 
 function V.disarmDynasty()
     local now = O.now()
     V.dynastyLastDisarmTry = now
+    V.dynastyAutoReconDone = false
     if not V.dynastyArmed and not V.dynastyDisarmPending then
         V.dynastyArmed = false
         return true
@@ -79827,6 +79839,7 @@ local function ovTick()
         if V.dynastyArmed and (not okState or state ~= "started") then
             V.dynastyArmed = false
             V.dynastyDisarmPending = false
+            V.dynastyAutoReconDone = false
         end
         local now = type(O.now) == "function" and O.now() or 0
         if not V.dynastyArmed
