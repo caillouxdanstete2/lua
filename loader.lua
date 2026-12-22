@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-2011"
+Menu.BuildTag = "B-2150"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -4271,7 +4271,7 @@ Menu.Categories = {
             { name = "Babayaga", type = "toggle_selector", value = false, options = {"Knife", "Buttstroke", "Punch"}, selected = 1, risk = true, targetBound = true, onClick = function(value)
                 Menu.ActionBabayaga(value)
             end },
-{ name = "Launch Player", type = "selector", options = {"Explosion", "Vehicle", "Attach"}, selected = 1, onClick = function(index, option)
+{ name = "Launch Player", type = "selector", options = {"#1", "#2"}, selected = 1, onClick = function(index, option)
                 Menu.LaunchMethod = index
                 Menu.ActionLaunch(index)
 end },
@@ -19678,8 +19678,12 @@ function Menu.ActionRagdoll()
     end
 end
 
--- Launch Player: the original blast stack, each blast a networked vehicle
--- explosion.
+-- Launch Player exposes two network methods on both rows: [#1] the classic
+-- Menu.NetworkLaunchPed burst (14 networked vehicle blasts at the victim's
+-- live feet) and [#2] Menu.RocketLaunchPed (networked carrier lift, then
+-- network blast fallback). The block below stays the shared network-blast
+-- primitive used by [#1], LF, Limbar and the [#2] fallback: the original
+-- stack, each blast a networked vehicle explosion.
 --
 -- The old row fired Menu.LaunchBlasts ADD_EXPLOSION blasts (14) at the
 -- victim's live feet, Menu.LaunchGapMs apart (25), behind a 900 ms cooldown.
@@ -19981,13 +19985,26 @@ function Menu.ActionLaunch(method)
         end
         return
     end
+    local engine
+    if method == 2 then
+        engine = Menu.RocketLaunchPed
+    else
+        engine = Menu.NetworkLaunchPed
+    end
+    if type(engine) ~= "function" then
+        pcall(Menu.VgdNotify, "Launch failed: Engine unavailable")
+        return
+    end
     local okSpawn = LAUNCH.spawn(function()
         local clientId = GetPlayerFromServerId(selected)
         if not clientId or clientId == -1 then return end
         local targetPed = GetPlayerPed(clientId)
         if not targetPed or targetPed == 0 or not LAUNCH.exists(targetPed) then return end
-        local okLaunch, launched, why = pcall(Menu.NetworkLaunchPed, targetPed)
-        if okLaunch and launched == false and why ~= "Launch busy" then
+        local okLaunch, launched, why = pcall(engine, targetPed)
+        if not okLaunch then
+            print(("[Launch] %s"):format(tostring(launched)))
+            pcall(Menu.VgdNotify, "Launch failed: Internal error")
+        elseif launched == false and why ~= "Launch busy" then
             pcall(Menu.VgdNotify, "Launch failed: " .. tostring(why))
         end
     end)
@@ -20019,6 +20036,229 @@ function Menu.ActionExplosionLoop(enabled)
             Wait(150)
         end
     end)
+end
+
+-- ---------------------------------------------------------------------------
+-- Launch Player [#2] — networked rocket chassis + network blast fallback.
+--
+-- [#1] (Menu.NetworkLaunchPed, freecam H.nl) runs the classic 14-blast stack,
+-- each blast a networked vehicle explosion under the victim's live feet.
+--
+-- [#2] turns the same intent into two network-visible stages:
+--   1. Lift: one networked chassis is spawned under the victim's live feet
+--      (CreateVehicle ... isNetwork true, net id pinned with
+--      EnsureNetworked canMigrate=false). The operator owns it, so its
+--      replicated transform carries the chassis upward at RocketLiftSpeed for
+--      RocketLiftMs while it is kept under the victim. The victim's client
+--      resolves the collision against its own ped, so the rise it produces
+--      replicates back and is the proof read by this thread.
+--   2. Blast fallback: if the victim did not gain RocketMinRise metres (car
+--      refused, collision missed, net id unavailable), the thread fires
+--      RocketFallbackBlasts networked vehicle explosions through
+--      LAUNCH.remoteBlast, the same verified NETWORK_EXPLODE_VEHICLE primitive
+--      used by the legacy engine.
+-- The spawned chassis is deleted at the end (mission flag, then DeleteEntity).
+-- No write ever targets the victim's ped: every force/velocity write is on the
+-- carrier vehicle.
+--
+-- Residual risk: a server that refuses the carrier model (entityCreating)
+-- also refuses the fallback blasts ("Spawn refused"); the carrier is visible
+-- for the 2.6 s lift; collision damage and fall/explosion damage apply to the
+-- victim and anyone in the blast radius; the lift relies on the victim's
+-- client simulating collision with a remote-owned networked vehicle, so a
+-- client that ignores that collision falls back to the blast stack.
+-- ---------------------------------------------------------------------------
+Menu.RocketLiftMs         = 2600
+Menu.RocketLiftSpeed      = 28.0
+Menu.RocketLiftDepth      = 0.6
+Menu.RocketSettleMs       = 350
+Menu.RocketMinRise        = 2.5
+Menu.RocketFallbackBlasts = 4
+Menu.RocketFallbackGapMs  = 120
+
+function LAUNCH.spawnCarrier(x, y, z, heading)
+    local hash, veh = 0, 0
+    for i = 1, #LAUNCH.models do
+        local h = LAUNCH.loadModel(LAUNCH.models[i])
+        if h ~= 0 then
+            local allowed = type(Menu.VgdNetGate) ~= "function"
+                or Menu.VgdNetGate("vehicle", h) == true
+            if allowed then
+                local okSpawn, spawned = pcall(CreateVehicle, h, x, y, z,
+                    tonumber(heading) or 0.0, true, false)
+                if okSpawn and type(spawned) == "number" and spawned ~= 0 then
+                    hash, veh = h, spawned
+                    break
+                end
+            end
+        end
+    end
+    if veh == 0 then return 0, 0, 0 end
+    LAUNCH.probe(SetModelAsNoLongerNeeded, hash)
+    local netId = 0
+    if type(Menu.EnsureNetworked) == "function" then
+        local okNet, got = pcall(Menu.EnsureNetworked, veh,
+            { canMigrate = false, attempts = 6, waitMs = 40 })
+        if okNet and type(got) == "number" then netId = got end
+    end
+    return veh, hash, netId
+end
+
+function LAUNCH.cleanupCarrier(veh)
+    if not veh or veh == 0 then return end
+    if not LAUNCH.exists(veh) then return end
+    pcall(SetEntityAsMissionEntity, veh, true, true)
+    pcall(DeleteEntity, veh)
+    if LAUNCH.exists(veh) then pcall(DeleteVehicle, veh) end
+end
+
+function LAUNCH.carrierControl(veh, waitMs)
+    local state = LAUNCH.probe(NetworkHasControlOfEntity, veh)
+    if state == nil or LAUNCH.truthy(state) then return true end
+    local deadline = (GetGameTimer() or 0) + (tonumber(waitMs) or 400)
+    while (GetGameTimer() or 0) < deadline do
+        if not LAUNCH.exists(veh) then return false end
+        pcall(NetworkRequestControlOfEntity, veh)
+        Wait(10)
+        state = LAUNCH.probe(NetworkHasControlOfEntity, veh)
+        if state == nil or LAUNCH.truthy(state) then return true end
+    end
+    return false
+end
+
+function LAUNCH.carrierLift(ped, veh, opts)
+    opts = type(opts) == "table" and opts or {}
+    local depth = tonumber(opts.depth) or tonumber(Menu.RocketLiftDepth) or 0.6
+    local speed = tonumber(opts.speed) or tonumber(Menu.RocketLiftSpeed) or 28.0
+    local liftMs = math.max(200, math.floor(tonumber(opts.liftMs)
+        or tonumber(Menu.RocketLiftMs) or 2600))
+    local settle = math.max(0, math.floor(tonumber(opts.settle)
+        or tonumber(Menu.RocketSettleMs) or 350))
+    local start = LAUNCH.probe(GetEntityCoords, ped)
+    if not start or not start.x then return false, "Target invalid" end
+    Wait(settle)
+    if not LAUNCH.exists(veh) then return false, "Vehicle lost" end
+    if not LAUNCH.exists(ped) then return false, "Target lost" end
+    if not LAUNCH.carrierControl(veh, 400) then return false, "Control refused" end
+    local live = LAUNCH.probe(GetEntityCoords, ped)
+    if not live or not live.x then return false, "Target invalid" end
+    pcall(SetEntityCollision, veh, true, true)
+    pcall(FreezeEntityPosition, veh, false)
+    pcall(ActivatePhysics, veh)
+    pcall(SetEntityCoordsNoOffset, veh, live.x, live.y, live.z - depth,
+        false, false, false)
+    pcall(SetEntityVelocity, veh, 0.0, 0.0, speed)
+    local deadline = (GetGameTimer() or 0) + liftMs
+    local failure = nil
+    repeat
+        if not LAUNCH.exists(ped) then failure = "Target lost" break end
+        if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
+            failure = "Target died"
+            break
+        end
+        if not LAUNCH.exists(veh) then failure = "Vehicle lost" break end
+        local c = LAUNCH.probe(GetEntityCoords, ped)
+        local vc = LAUNCH.probe(GetEntityCoords, veh)
+        if c and c.x and vc and vc.x then
+            local dx, dy = vc.x - c.x, vc.y - c.y
+            if vc.z < c.z - depth - 4.0
+                or dx > 3.0 or dx < -3.0 or dy > 3.0 or dy < -3.0 then
+                pcall(SetEntityCoordsNoOffset, veh, c.x, c.y, c.z - depth,
+                    false, false, false)
+            end
+        end
+        pcall(ApplyForceToEntity, veh, 1, 0.0, 0.0, speed * 250.0,
+            0.0, 0.0, 0.0, 0, false, true, true, false, true)
+        pcall(SetEntityVelocity, veh, 0.0, 0.0, speed)
+        Wait(16)
+    until (GetGameTimer() or 0) >= deadline
+    if failure then return false, failure end
+    if not LAUNCH.exists(ped) then return false, "Target lost" end
+    if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
+        return false, "Target died"
+    end
+    local finish = LAUNCH.probe(GetEntityCoords, ped)
+    if not finish or not finish.z then return false, "Target lost" end
+    local rise = finish.z - start.z
+    local minRise = tonumber(opts.minRise) or tonumber(Menu.RocketMinRise) or 2.5
+    if rise < minRise then return false, "Lift missed" end
+    return true, "lift", rise
+end
+
+function Menu.RocketLaunchPed(ped, opts)
+    if not LAUNCH.exists(ped) then return false, "Target invalid" end
+    local me = PlayerPedId()
+    if not LAUNCH.exists(me) or ped == me then return false, "Target invalid" end
+    if Menu.LaunchBusy then return false, "Launch busy" end
+    opts = type(opts) == "table" and opts or {}
+    local blasts = math.max(1, math.floor(tonumber(opts.blasts)
+        or tonumber(Menu.RocketFallbackBlasts) or 4))
+    local gap = math.max(0, math.floor(tonumber(opts.gap)
+        or tonumber(Menu.RocketFallbackGapMs) or 120))
+    local depth = tonumber(Menu.RocketLiftDepth) or 0.6
+    local settle = math.max(0, math.floor(tonumber(Menu.RocketSettleMs) or 350))
+    local silent = opts.silent == true
+    local onDone = type(opts.onDone) == "function" and opts.onDone or nil
+    Menu.LaunchBusy = true
+    local okThread = LAUNCH.spawn(function()
+        local sent = 0
+        local failure = "Target lost"
+        local mode = nil
+        local ok, err = pcall(function()
+            local start = LAUNCH.probe(GetEntityCoords, ped)
+            if not start or not start.x then failure = "Target invalid" return end
+            local veh = LAUNCH.spawnCarrier(start.x, start.y, start.z - depth, 0.0)
+            if veh == 0 then
+                failure = "Spawn refused"
+            else
+                local okLift, lifted, why = pcall(LAUNCH.carrierLift, ped, veh, {
+                    depth = depth, settle = settle,
+                })
+                LAUNCH.cleanupCarrier(veh)
+                if not okLift then
+                    failure = "Internal error"
+                    error(lifted)
+                elseif lifted then
+                    sent, failure, mode = 1, nil, "lift"
+                elseif why == "Target lost" or why == "Target died" then
+                    failure = why
+                    return
+                else
+                    failure = why or "Lift missed"
+                end
+            end
+            if sent == 0 then
+                for _ = 1, blasts do
+                    if not LAUNCH.exists(ped) then failure = "Target lost" break end
+                    if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
+                        failure = "Target died"
+                        break
+                    end
+                    local okBlast, why = LAUNCH.remoteBlast(ped, settle, depth)
+                    if not okBlast then failure = why or "Blast refused" break end
+                    sent = sent + 1
+                    mode = "blast"
+                    Wait(gap + math.random(0, 8))
+                end
+            end
+            if sent > 0 then failure = nil end
+        end)
+        Menu.LaunchBusy = false
+        if not ok then
+            print(("[Launch] %s"):format(tostring(err)))
+            failure = "Internal error"
+            if sent == 0 then mode = nil end
+        end
+        if onDone then pcall(onDone, sent, failure, mode) end
+        if sent == 0 and not silent and type(Menu.VgdNotify) == "function" then
+            pcall(Menu.VgdNotify, "Launch failed: " .. tostring(failure))
+        end
+    end)
+    if not okThread then
+        Menu.LaunchBusy = false
+        return false, "Thread refused"
+    end
+    return true
 end
 
 function Menu.ActionPedArmed()
@@ -24860,23 +25100,23 @@ function VGDNotice.render(list, now)
         if alpha > 0.01 then
             local text = tostring(toast.text or "")
             local textW = NoticeMeasure(text, size)
-            -- The bold pair is textW + boldOff wide. The card is sized around
-            -- the whole group (logo slot + bold pair) and the group is centred
-            -- on the card, so the mark, the glyphs and the right border keep
-            -- equal breathing room on both sides.
+            -- The bold pair is textW + boldOff wide. The logo stays anchored
+            -- to the left padding; the card is sized around the logo slot plus
+            -- the bold pair plus the right padding, and the glyphs are centred
+            -- in the free slot between the mark and the right border.
             local drawW = textW + boldOff
-            local groupW = logoSlot + drawW
-            local cardW = groupW + padL + padR
+            local leftSlot = padL + logoSlot
+            local cardW = leftSlot + drawW + padR
             if cardW < 200.0 * s then cardW = 200.0 * s end
             local x = w * 0.5 - cardW * 0.5
             local y = y0 + (i - 1) * (cardH + stackGap)
             NoticeFill(x, y, cardW, cardH, 0.035, 0.05, 0.085, 0.96 * alpha, radius)
-            local groupX = x + (cardW - groupW) * 0.5
             if logo then
-                VGDNotice.drawLogo(groupX, y + (cardH - logoSize) * 0.5,
+                VGDNotice.drawLogo(x + padL, y + (cardH - logoSize) * 0.5,
                     logoSize, 0.98 * alpha)
             end
-            local textX = groupX + logoSlot
+            local slotW = cardW - leftSlot - padR
+            local textX = x + leftSlot + (slotW - drawW) * 0.5
             NoticeText(textX, y + (cardH - size) * 0.5 - 1.0 * s,
                 text, size, 1.0, 1.0, 1.0, 0.97 * alpha, boldOff)
         end
@@ -43753,14 +43993,16 @@ local FA = (function(O,S,B)
 --   and throw actions use the game's projectile path because the visible
 --   effect is the feature; the explosion rate limit on a commercial guard is
 --   a named residual. Spawn actions create local mission vehicles/props,
---   never a networked entity. Launch Player follows the reference
---   freecamLaunchPlayer + launchPlayer1: a seated target gets its own car
---   shoved upward ten times (95 N, 52 m/s); a target on foot ragdolls, takes
---   70 N and 46 m/s, then the closest car within 35 m (an adder spawned under
---   the body when the street is empty) is held under the target for 2.8 s and
---   fired straight up with a 140000 N impulse and 90 m/s plus a 35 N shove on
---   the ped. The target outline is one red entity draw flag on an aimed
---   vehicle only, re-armed every 900 ms and held 600 ms after a vehicle row.
+--   never a networked entity. Launch Player offers two network-visible
+--   methods: [#1] runs the classic Menu.NetworkLaunchPed burst (14 networked
+--   vehicle blasts at the victim's live feet, each CreateVehicle isNetwork ->
+--   EnsureNetworked -> settle -> snap -> NetworkExplodeVehicle) through
+--   H.nl; [#2] runs Menu.RocketLaunchPed through H.rl (one networked carrier
+--   chassis lifts the victim, with four networked blast fallbacks when the
+--   lift misses). Both engines own their threads; no force or velocity write
+--   ever targets the victim ped. The target outline is one red entity draw
+--   flag on an aimed vehicle only, re-armed every 900 ms and held 600 ms
+--   after a vehicle row.
 --   Peds are never outlined: the stock CFX outline native is unstable on ped
 --   entities and crashes the client when aiming at a player even without a click.
 --
@@ -43839,8 +44081,8 @@ local FA = (function(O,S,B)
 --     seat grant or resync the pilot's own ped on its client.
 --   * Spawn rows create local mission vehicles/props, never a networked
 --     entity; nearby clients do not see them.
---   * Launch Player runs the old blast stack on the network: each blast of
---     the stack spawns one networked vehicle (CreateVehicle, base-game
+--   * Launch Player [#1] runs the old blast stack on the network: each blast
+--     of the stack spawns one networked vehicle (CreateVehicle, base-game
 --     chassis) under the victim's live feet, lets it settle for replication
 --     and detonates it with NetworkExplodeVehicle, so the victim's own client
 --     applies the impulse and the launch replicates. The event carries the
@@ -43848,7 +44090,11 @@ local FA = (function(O,S,B)
 --     Cyber/Electron only punish on silent, invisible or damage-scale-tampered
 --     blasts - the flags sent are audible and visible at native scale. A
 --     server that cancels type 7 routing costs the movement, never a ban. The
---     blasts deal real damage now; the operator is not exempt.
+--     blasts deal real damage now; the operator is not exempt. Launch
+--     Player [#2] adds one visible networked carrier for ~2.6 s and falls
+--     back to four of those network blasts when the lift misses; real
+--     collision, fall and explosion damage apply, and a server that refuses
+--     carrier spawns (entityCreating) refuses the fallback too.
 --   * Limbar Player sends the same single networked blast under the victim's
 --     live feet and stops there: it creates one networked chassis, deals real
 --     explosion damage (the old local 10 N shove was cosmetic) and toasts only
@@ -47395,104 +47641,7 @@ H.nd=function(veh,speed,gen)
     end)
 end
 
--- Reference freecamLaunchPlayer + launchPlayer1. The operator body never
--- moves. An aimed player inside a vehicle gets the car itself shoved upward
--- ten times (95 N, 52 m/s). On foot, the target ragdolls, takes 70 N and 46
--- m/s, then the closest car within 35 m (an adder spawned under the target
--- when the street is empty) is held 1.4 to 0.9 m beneath the body for 2.8 s
--- and fired straight up with a 140000 N impulse at 90 m/s plus a 35 N shove
--- on the ped. Token and cleanup cancel and remove a spawned adder when the
--- freecam closes mid-launch.
-H.lp=function(ped)
-    if FA.lB then Ts("Launch busy") return end
-    if not ped or ped==0 or not Ex(ped) then Ts("Launch unavailable") return end
-    FA.lB,FA.lP=true,ped
-    FA.lT=(FA.lT or 0)+1
-    local token,veh,created=FA.lT,0,false
-    local function finish()
-        if created and veh~=0 and Ex(veh) then
-            pc(Me,veh,true,true)
-            pc(De,veh)
-        end
-        veh,created=0,false
-        if FA.lT==token then
-            FA.lC,FA.lB,FA.lP=nil,false,0
-        end
-    end
-    local function stop(msg)
-        finish()
-        if msg then Ts(msg) end
-    end
-    local function alive(gen) return FA.lT==token and Al(gen) and Ex(ped) end
-    local function push(ent,f,v)
-        pc(Af,ent,1,0.0,0.0,f,0.0,0.0,0.0,0,false,true,true,false,true)
-        pc(Vl,ent,0.0,0.0,v)
-    end
-    local function snap(z)
-        local p=Co(ped)
-        pc(Cs,veh,p.x,p.y,p.z-z,false,false,false,false)
-        pc(Rr,veh,180.0,0.0,Hd(ped),2,true)
-    end
-    FA.lC=finish
-    if not Jb(function(gen)
-        local pv=H.pv(ped)
-        if pv~=0 and Ex(pv) then
-            H.rc(pv,10,gen)
-            pc(On,pv,true,true,false)
-            for _=1,10 do
-                if not Ex(pv) then break end
-                push(pv,95.0,52.0)
-                Wt(0)
-            end
-            Ts("Launch sent")
-            finish()
-            return
-        end
-        pc(Rc,ped)
-        pc(SetPedCanRagdoll,ped,true)
-        pc(SetPedToRagdoll,ped,4000,4000,0,false,false,false)
-        Wt(20)
-        if Ex(ped) then push(ped,70.0,46.0) end
-        Wt(80)
-        if not alive(gen) or H.pd(ped) then stop() return end
-        local c=Co(ped)
-        veh=H.fv(c,35.0)
-        if veh==0 then
-            local hash=Hk("adder")
-            if not Lm(hash,5000,gen) then stop("Launch unavailable") return end
-            local net=H.vnet(hash)
-            local ok,spawned=pc(Cv,hash,c.x,c.y,c.z-2.5,Hd(ped),net,true)
-            pc(Sn,hash)
-            veh=(ok and ty(spawned)=="number") and spawned or 0
-            created=true
-            if veh==0 then stop("Launch unavailable") return end
-        end
-        if not alive(gen) then stop() return end
-        pc(Rc,veh)
-        pc(Me,veh,true,true)
-        pc(Se,veh,true,false)
-        pc(SetEntityCollision,veh,true,true)
-        pc(ActivatePhysics,veh)
-        pc(Fz,veh,true)
-        snap(1.4)
-        local untilAt=Tm()+2800
-        while Tm() < untilAt do
-            if not alive(gen) or not Ex(veh) then stop() return end
-            snap(1.2)
-            Wt(0)
-        end
-        pc(Fz,veh,false)
-        if not alive(gen) or not Ex(veh) then stop() return end
-        snap(0.9)
-        pc(Rc,veh)
-        push(veh,140000.0,90.0)
-        pc(Af,ped,1,0.0,0.0,35.0,0.0,0.0,0.0,0,false,true,true,false,true)
-        Ts("Launch sent")
-        Wt(4500)
-        finish()
-    end) then stop("Launch unavailable") end
-end
-
+-- Freeze and Disable are the original timed effects. Freeze holds the car for
 -- Freeze and Disable are the original timed effects. Freeze holds the car for
 -- two seconds; the freeze write and the body return share one frame (ownership
 -- survives the return), the hold runs from the job, then the previous state is
@@ -47985,7 +48134,7 @@ D.actions={
     {"teleport","Teleport"},
     {"tp_to","TP to",choices={"Ocean","Maze Bank","Sandy Shores"}},
     {"punch_player","Punch Player"},
-    {"launch_player","Launch Player"},
+    {"launch_player","Launch Player",choices={"#1","#2"}},
     {"limbar_player","Limbar Player"},
     {"bring_player","Bring Player"},
     {"copy_outfit","Copy Outfit"},
@@ -48274,14 +48423,71 @@ D.run.tp_to = function(action)
     end
 end
 
--- Launch Player: reference freecamLaunchPlayer + launchPlayer1 through H.lp.
--- A seated target gets the car itself shoved skyward; a target on foot
--- ragdolls and takes the street adder fired off under the body.
+-- Launch Player [#1]/[#2] both launch over the network: [#1] runs the classic
+-- network blast stack (Menu.NetworkLaunchPed) through H.nl, [#2] runs the
+-- rocket carrier lift + blast fallback (Menu.RocketLaunchPed) through H.rl.
+-- Both engines own their threads so closing the freecam never cancels a burst
+-- already in flight; this shared wrapper only keeps the row busy and reports
+-- the engine's real outcome.
+H.netLaunch = function(job, engineName, target, blasts, timeoutMs)
+    if type(Menu) ~= "table" or type(Menu[engineName]) ~= "function" then
+        Ts("Launch unavailable")
+        return
+    end
+    local ped = target
+    if not ped or ped == 0 or not Ex(ped) then Ts("Launch unavailable") return end
+    H.bj(job, function(gen)
+        local done, sent, why = false, 0, nil
+        local opts = {
+            silent = true,
+            onDone = function(count, failure)
+                sent = tonumber(count) or 0
+                why, done = failure, true
+            end,
+        }
+        if blasts then opts.blasts = blasts end
+        local ok, started, reason = pc(Menu[engineName], ped, opts)
+        if not ok then
+            H.emit("%s: %s", job, tostring(started))
+            started, reason = false, "Internal error"
+        end
+        if started == false then
+            if not Al(gen) then return end
+            if reason == "Launch busy" then Ts("Busy")
+            else Ts("Launch failed: " .. tostring(reason or "unavailable")) end
+            return
+        end
+        local deadline = Tm() + (timeoutMs or 16000)
+        while not done and Tm() < deadline do
+            if not Al(gen) then return end
+            Wt(20)
+        end
+        if not Al(gen) then return end
+        if not done then Ts("Launch failed: Timeout")
+        elseif sent > 0 then Ts("Launch sent")
+        else Ts("Launch failed: " .. tostring(why or "unavailable")) end
+    end)
+end
+H.nl = function(target)
+    H.netLaunch("nl", "NetworkLaunchPed", target, nil, 30000)
+end
+H.rl = function(target)
+    H.netLaunch("rl", "RocketLaunchPed", target, nil, 16000)
+end
+
+-- Launch Player: both methods are network-visible. [#1] NetworkLaunchPed via
+-- H.nl (14 networked vehicle blasts), [#2] RocketLaunchPed via H.rl (carrier
+-- lift + blast fallback). Neither path writes the victim ped locally.
 D.run.launch_player=function()
     local ped=H.qp()
     if not ped then return end
     H.oh(ped)
-    H.lp(ped)
+    local choice=H.selectedChoice(D.actions[FA.action])
+    if choice=="#2" then
+        H.rl(ped)
+    else
+        H.nl(ped)
+    end
 end
 
 -- Limbar Player: aimed player (ray first, cone rescue), then the single-blast
@@ -74171,7 +74377,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-22-r253"
+local MENU_REV = "2026-12-22-r254"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
