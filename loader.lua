@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-2150"
+Menu.BuildTag = "B-2259"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -9994,33 +9994,258 @@ local SoloSession = (function()
         return state.active
     end
 
-    -- Solo Session V2 (ghost): the ped is hidden normally and to the network,
-    -- then made locally visible every frame so the operator still sees their
-    -- body, vehicles, players and ESP while other clients cannot see the ped.
-    -- Hashed natives keep the mechanism independent of Lua visibility wrappers
-    -- such as WaveShield's monitor. The thread re-asserts visibility
-    -- across ped replacement/respawn, restores the previous ped on change,
-    -- and restores the hidden ped when the loader is re-injected (BOOT_GEN).
-    local GHOST_VISIBLE = 0xEA1C610A04DB6BBB
-    local GHOST_NETWORK = 0xF1CA12B18AEF5298
-    local GHOST_LOCAL   = 0x241E289B5C059EDC
-    local ghost = { active = false, owner = nil, ped = 0, netPed = 0, generation = 0 }
+    -- Solo Session V2 (ghost): outgoing-player sector spoof.
+    --
+    -- The PLAYER sync tree sends the ped's network position in two nodes:
+    -- CSectorDataNode (index 28) and CPlayerSectorPosNode (index 29). A single
+    -- WriteNode detour swaps those fields to a deep-ocean cell while the
+    -- original serializer runs, then restores the exact bytes. The local ped
+    -- never moves, so its camera, streaming, vehicles and ESP stay untouched;
+    -- remote clients receive the ocean cell, cull the ped, and keep the net id
+    -- alive. The cache-control pair (flags |= 1, pad4 = 0) is the same pair
+    -- YimMenu uses to keep these shared static nodes serialized.
+    --
+    -- Every address is resolved at runtime and nothing touches memory before
+    -- the row is armed: WriteNode from the game module, CPedFactory** and
+    -- CNetworkObjectMgr** from their RIP slots, GetSyncTreeForType from the
+    -- RCS block. A missing pattern, wrong tree shape, unknown object type,
+    -- missing Susano primitive or refused hook fails closed with the row off.
+    local GHOST_WRITE_NODE_PATTERN =
+        "49 89 43 C8 E8 ?? ?? ?? ?? 84 C0 0F 95 C0 48 83 C4 ?? C3 4C 8B DC"
+    local GHOST_WRITE_NODE_BACK = 0x49
+    local GHOST_WRITE_NODE_SIG = "b:piippipipp"
+    local GHOST_PED_FACTORY_PATTERN =
+        "48 8B 05 ?? ?? ?? ?? 48 8B 48 08 48 85 C9 74 52 8B 81"
+    local GHOST_NETWORK_MGR_PATTERN =
+        "48 8B 0D ?? ?? ?? ?? 45 33 C0 E8 ?? ?? ?? ?? 33 FF 4C 8B F0"
+    local GHOST_SYNC_BLOCK_PATTERN =
+        "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 41 54 41 55 41 56 41 57 48 83 EC 40 4C 8B EA"
+    local GHOST_GET_SYNC_TREE_RIP = 0x30
 
-    local function ghostNative(hash, ...)
-        local citizen = rawget(_G, "Citizen")
-        if type(citizen) ~= "table" or type(citizen.InvokeNative) ~= "function" then
+    local GHOST_PLAYER_TYPE = 11
+    local GHOST_PLAYER_TREE_NODES = 35
+    local GHOST_SECTOR_INDEX = 28
+    local GHOST_SECTOR_POS_INDEX = 29
+    local GHOST_TARGET_X, GHOST_TARGET_Y, GHOST_TARGET_Z = 4200.0, 7500.0, 10.0
+    local GHOST_SECTOR_X = math.floor(GHOST_TARGET_X / 54.0 + 512.0)
+    local GHOST_SECTOR_Y = math.floor(GHOST_TARGET_Y / 54.0 + 512.0)
+    local GHOST_SECTOR_Z = math.floor((GHOST_TARGET_Z + 1700.0) / 69.0)
+    local GHOST_POS_X = GHOST_TARGET_X - (GHOST_SECTOR_X - 512.0) * 54.0
+    local GHOST_POS_Y = GHOST_TARGET_Y - (GHOST_SECTOR_Y - 512.0) * 54.0
+    local GHOST_POS_Z = GHOST_TARGET_Z - (GHOST_SECTOR_Z * 69.0 - 1700.0)
+
+    local GHOST_OFF_PED_LOCAL = 0x8
+    local GHOST_OFF_PED_NET_OBJECT = 0xD0
+    local GHOST_OFF_NET_TYPE = 0x8
+    local GHOST_OFF_NET_REMOTE = 0x4B
+    local GHOST_OFF_TREE_COUNT = 0x20
+    local GHOST_OFF_TREE_CHILDREN = 0x30
+    local GHOST_OFF_NODE_FLAGS = 0x40
+    local GHOST_OFF_NODE_CACHE = 0x48
+    local GHOST_OFF_SECTOR_DATA = 0xC0
+    local GHOST_RELOAD_MS = 100
+
+    local ghost = {
+        active = false, owner = nil, generation = 0, netObject = 0,
+        writeNode = 0, pedFactorySlot = 0, networkMgrSlot = 0,
+        getSyncTree = 0, sectorNode = 0, sectorPosNode = 0, hookId = nil,
+    }
+    local gCall, gAdd, gValid, gHook, gUnhook
+    local gReadPtr, gReadU8, gReadU16, gReadU32, gReadU64, gReadF32
+    local gWriteU8, gWriteU16, gWriteU32, gWriteU64, gWriteF32
+
+    local function ghostResolveMemory()
+        if ghost.writeNode ~= 0 then return true end
+        local susano = rawget(_G, "Susano")
+        local memory = type(susano) == "table" and susano.Memory or nil
+        if type(memory) ~= "table" then return false end
+        local required = {
+            "Scan", "Call", "Add", "Valid", "Hook", "Unhook",
+            "ReadPtr", "ReadU8", "ReadU16", "ReadU32", "ReadU64", "ReadF32",
+            "WriteU8", "WriteU16", "WriteU32", "WriteU64", "WriteF32",
+        }
+        for i = 1, #required do
+            if type(memory[required[i]]) ~= "function" then return false end
+        end
+
+        local function scan(pattern, ripOffset)
+            local ok, found
+            if ripOffset then
+                ok, found = pcall(memory.Scan, pattern, nil, ripOffset)
+            else
+                ok, found = pcall(memory.Scan, pattern)
+            end
+            if ok and type(found) == "number" and found ~= 0 then return found end
+            return 0
+        end
+
+        local wnHit = scan(GHOST_WRITE_NODE_PATTERN)
+        local pedFactorySlot = scan(GHOST_PED_FACTORY_PATTERN, 3)
+        local networkMgrSlot = scan(GHOST_NETWORK_MGR_PATTERN, 3)
+        local getSyncTree = scan(GHOST_SYNC_BLOCK_PATTERN, GHOST_GET_SYNC_TREE_RIP)
+        if wnHit <= GHOST_WRITE_NODE_BACK
+            or pedFactorySlot == 0 or networkMgrSlot == 0 or getSyncTree == 0 then
             return false
         end
-        local ok = pcall(citizen.InvokeNative, hash, ...)
-        return ok == true
+
+        ghost.writeNode = wnHit - GHOST_WRITE_NODE_BACK
+        ghost.pedFactorySlot = pedFactorySlot
+        ghost.networkMgrSlot = networkMgrSlot
+        ghost.getSyncTree = getSyncTree
+        gCall, gAdd, gValid = memory.Call, memory.Add, memory.Valid
+        gHook, gUnhook = memory.Hook, memory.Unhook
+        gReadPtr = memory.ReadPtr
+        gReadU8, gReadU16, gReadU32, gReadU64, gReadF32 =
+            memory.ReadU8, memory.ReadU16, memory.ReadU32, memory.ReadU64, memory.ReadF32
+        gWriteU8, gWriteU16, gWriteU32, gWriteU64, gWriteF32 =
+            memory.WriteU8, memory.WriteU16, memory.WriteU32, memory.WriteU64, memory.WriteF32
+        return true
     end
 
-    local function livePed()
-        local getter = rawget(_G, "PlayerPedId")
-        if type(getter) ~= "function" then return 0 end
-        local ok, ped = pcall(getter)
-        if ok and type(ped) == "number" and ped ~= 0 then return ped end
+    local function ghostResolveNodes()
+        ghost.sectorNode, ghost.sectorPosNode = 0, 0
+        local ok, resolved = pcall(function()
+            local manager = gReadPtr(ghost.networkMgrSlot)
+            if type(manager) ~= "number" or manager == 0 or not gValid(manager) then
+                return false
+            end
+            local callOk, tree = pcall(gCall, ghost.getSyncTree, "p:pi", manager, GHOST_PLAYER_TYPE)
+            if not callOk or type(tree) ~= "number" or tree == 0 or not gValid(tree) then
+                return false
+            end
+            if gReadU32(gAdd(tree, GHOST_OFF_TREE_COUNT)) ~= GHOST_PLAYER_TREE_NODES then
+                return false
+            end
+            local children = gAdd(tree, GHOST_OFF_TREE_CHILDREN)
+            local sector = gReadPtr(gAdd(children, GHOST_SECTOR_INDEX * 8))
+            local sectorPos = gReadPtr(gAdd(children, GHOST_SECTOR_POS_INDEX * 8))
+            if type(sector) ~= "number" or sector == 0 or not gValid(sector)
+                or type(sectorPos) ~= "number" or sectorPos == 0 or not gValid(sectorPos) then
+                return false
+            end
+            ghost.sectorNode, ghost.sectorPosNode = sector, sectorPos
+            return true
+        end)
+        return ok and resolved == true
+    end
+
+    local function ghostLocalNetObject()
+        local ok, value = pcall(function()
+            local factory = gReadPtr(ghost.pedFactorySlot)
+            if type(factory) ~= "number" or factory == 0 or not gValid(factory) then
+                return 0
+            end
+            local ped = gReadPtr(gAdd(factory, GHOST_OFF_PED_LOCAL))
+            if type(ped) ~= "number" or ped == 0 or not gValid(ped) then
+                return 0
+            end
+            local net = gReadPtr(gAdd(ped, GHOST_OFF_PED_NET_OBJECT))
+            if type(net) ~= "number" or net == 0 or not gValid(net) then
+                return 0
+            end
+            if gReadU16(gAdd(net, GHOST_OFF_NET_TYPE)) ~= GHOST_PLAYER_TYPE then
+                return 0
+            end
+            if gReadU8(gAdd(net, GHOST_OFF_NET_REMOTE)) ~= 0 then
+                return 0
+            end
+            return net
+        end)
+        if ok and type(value) == "number" and value ~= 0 then return value end
         return 0
+    end
+
+    local function ghostWriteNodeHook(get, _set, call)
+        if not ghost.active then return nil end
+        local node = get(1)
+        if type(node) ~= "number" then return nil end
+        local sector, sectorPos = ghost.sectorNode, ghost.sectorPosNode
+        local localNode = node == sector or node == sectorPos
+        if not localNode then return nil end
+        local object = get(4)
+        if type(object) ~= "number" or object == 0 then return nil end
+        local localObject = ghost.netObject
+        if localObject == 0 or object ~= localObject then
+            -- Resolve on the first write for a new/respawned ped instead of
+            -- waiting for a poll: the first outgoing sync of the new object
+            -- already carries the ocean cell, with no visibility window.
+            localObject = ghostLocalNetObject()
+            ghost.netObject = localObject
+            if localObject == 0 or object ~= localObject then return nil end
+        end
+
+        local flagsAddr = gAdd(node, GHOST_OFF_NODE_FLAGS)
+        local cacheAddr = gAdd(node, GHOST_OFF_NODE_CACHE)
+        local oldFlags = gReadU32(flagsAddr)
+        local oldCache = gReadU64(cacheAddr)
+        if type(oldFlags) ~= "number" or type(oldCache) ~= "number" then return nil end
+        local base = gAdd(node, GHOST_OFF_SECTOR_DATA)
+        local isSector = node == sector
+        local oldX, oldY, oldZ, oldStanding, writeOk
+        if isSector then
+            oldX = gReadU16(base)
+            oldY = gReadU16(gAdd(base, 2))
+            oldZ = gReadU16(gAdd(base, 4))
+            if type(oldX) ~= "number" or type(oldY) ~= "number" or type(oldZ) ~= "number" then
+                return nil
+            end
+            writeOk = gWriteU16(base, GHOST_SECTOR_X)
+            if writeOk then writeOk = gWriteU16(gAdd(base, 2), GHOST_SECTOR_Y) end
+            if writeOk then writeOk = gWriteU16(gAdd(base, 4), GHOST_SECTOR_Z) end
+        else
+            oldX = gReadF32(base)
+            oldY = gReadF32(gAdd(base, 4))
+            oldZ = gReadF32(gAdd(base, 8))
+            oldStanding = gReadU8(gAdd(base, 12))
+            if type(oldX) ~= "number" or type(oldY) ~= "number" or type(oldZ) ~= "number"
+                or type(oldStanding) ~= "number" then
+                return nil
+            end
+            writeOk = gWriteF32(base, GHOST_POS_X)
+            if writeOk then writeOk = gWriteF32(gAdd(base, 4), GHOST_POS_Y) end
+            if writeOk then writeOk = gWriteF32(gAdd(base, 8), GHOST_POS_Z) end
+            if writeOk then writeOk = gWriteU8(gAdd(base, 12), 0) end
+        end
+        if writeOk then writeOk = gWriteU32(flagsAddr, oldFlags | 1) end
+        if writeOk then writeOk = gWriteU64(cacheAddr, 0) end
+        if not writeOk then
+            if isSector then
+                gWriteU16(base, oldX)
+                gWriteU16(gAdd(base, 2), oldY)
+                gWriteU16(gAdd(base, 4), oldZ)
+            else
+                gWriteF32(base, oldX)
+                gWriteF32(gAdd(base, 4), oldY)
+                gWriteF32(gAdd(base, 8), oldZ)
+                gWriteU8(gAdd(base, 12), oldStanding)
+            end
+            gWriteU32(flagsAddr, oldFlags)
+            gWriteU64(cacheAddr, oldCache)
+            return false
+        end
+
+        local ok, result = pcall(call)
+        if isSector then
+            gWriteU16(base, oldX)
+            gWriteU16(gAdd(base, 2), oldY)
+            gWriteU16(gAdd(base, 4), oldZ)
+        else
+            gWriteF32(base, oldX)
+            gWriteF32(gAdd(base, 4), oldY)
+            gWriteF32(gAdd(base, 8), oldZ)
+            gWriteU8(gAdd(base, 12), oldStanding)
+        end
+        if oldCache ~= 0 then gWriteU64(cacheAddr, oldCache) end
+        if not ok then return false end
+        return result
+    end
+
+    local function ghostInvalidateNode(node)
+        if node == 0 or not gValid(node) then return end
+        local flagsAddr = gAdd(node, GHOST_OFF_NODE_FLAGS)
+        local flags = gReadU32(flagsAddr)
+        if type(flags) == "number" then gWriteU32(flagsAddr, flags | 1) end
+        gWriteU64(gAdd(node, GHOST_OFF_NODE_CACHE), 0)
     end
 
     local function refreshGhostRow()
@@ -10031,25 +10256,30 @@ local SoloSession = (function()
         end
     end
 
-    local function restoreGhostPed(ped)
-        if type(ped) ~= "number" or ped == 0 then return end
-        ghostNative(GHOST_VISIBLE, ped, true, false)
-        ghostNative(GHOST_NETWORK, ped, false)
-    end
-
     local function stopGhostState()
-        if not ghost.active and ghost.ped == 0 and ghost.netPed == 0 then
+        local sector, sectorPos = ghost.sectorNode, ghost.sectorPosNode
+        if not ghost.active and ghost.hookId == nil and ghost.netObject == 0
+            and sector == 0 and sectorPos == 0 then
             refreshGhostRow()
             return false
         end
-        local ped, netPed = ghost.ped, ghost.netPed
         ghost.active = false
         ghost.owner = nil
         ghost.generation = ghost.generation + 1
-        ghost.ped = 0
-        ghost.netPed = 0
-        restoreGhostPed(netPed)
-        if ped ~= netPed then restoreGhostPed(ped) end
+        ghost.netObject = 0
+        ghost.sectorNode, ghost.sectorPosNode = 0, 0
+
+        local hookId = ghost.hookId
+        if hookId ~= nil then
+            -- true removes the slot; false says the slot is already gone.
+            -- Only an API error leaves the slot's liveness unknown.
+            local ok = pcall(gUnhook, hookId)
+            if ok then ghost.hookId = nil end
+        end
+        if gReadU32 ~= nil then
+            pcall(ghostInvalidateNode, sector)
+            pcall(ghostInvalidateNode, sectorPos)
+        end
         refreshGhostRow()
         return false
     end
@@ -10058,30 +10288,16 @@ local SoloSession = (function()
         local ok = pcall(function()
             local citizen = rawget(_G, "Citizen")
             local wait = type(citizen) == "table" and citizen.Wait or nil
+            if type(wait) ~= "function" then
+                stopGhostState()
+                return
+            end
             while ghost.active and ghost.generation == generation do
                 if rawget(_G, "BOOT_GEN") ~= boot then
                     stopGhostState()
                     return
                 end
-                local ped = livePed()
-                if ped ~= 0 then
-                    if ghost.ped ~= 0 and ghost.ped ~= ped then
-                        restoreGhostPed(ghost.ped)
-                        ghost.ped = 0
-                        ghost.netPed = 0
-                    end
-                    if ghost.netPed ~= ped and ghostNative(GHOST_NETWORK, ped, true) then
-                        ghost.netPed = ped
-                    end
-                    ghostNative(GHOST_VISIBLE, ped, false, false)
-                    ghostNative(GHOST_LOCAL, ped)
-                    ghost.ped = ped
-                end
-                if type(wait) ~= "function" then
-                    stopGhostState()
-                    return
-                end
-                wait(0)
+                wait(GHOST_RELOAD_MS)
             end
         end)
         if not ok and ghost.active and ghost.generation == generation then
@@ -10093,23 +10309,35 @@ local SoloSession = (function()
         if ghost.active then return true end
         local citizen = rawget(_G, "Citizen")
         if type(citizen) ~= "table"
-            or type(citizen.InvokeNative) ~= "function"
             or type(citizen.CreateThread) ~= "function"
             or type(citizen.Wait) ~= "function" then
             return false
         end
+        local ready = false
+        pcall(function()
+            ready = ghostResolveMemory() and ghostResolveNodes()
+        end)
+        if not ready then
+            refreshGhostRow()
+            return false
+        end
+
         ghost.active = true
         ghost.owner = owner or "standalone"
         ghost.generation = ghost.generation + 1
         local generation = ghost.generation
         local boot = rawget(_G, "BOOT_GEN")
-        local ped = livePed()
-        if ped ~= 0 then
-            if ghostNative(GHOST_NETWORK, ped, true) then ghost.netPed = ped end
-            ghostNative(GHOST_VISIBLE, ped, false, false)
-            ghostNative(GHOST_LOCAL, ped)
-            ghost.ped = ped
+        ghost.netObject = ghostLocalNetObject()
+
+        if ghost.hookId == nil then
+            local ok, hookId = pcall(gHook, ghost.writeNode, GHOST_WRITE_NODE_SIG, ghostWriteNodeHook)
+            if not ok or type(hookId) ~= "number" or hookId < 0 or hookId > 31 then
+                stopGhostState()
+                return false
+            end
+            ghost.hookId = hookId
         end
+
         local ok = pcall(citizen.CreateThread, function() ghostLoop(generation, boot) end)
         if not ok then
             stopGhostState()
@@ -74377,7 +74605,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-22-r254"
+local MENU_REV = "2026-12-22-r256"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
