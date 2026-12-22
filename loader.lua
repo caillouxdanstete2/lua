@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-2259"
+Menu.BuildTag = "B-2349"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -22795,8 +22795,10 @@ end
 
 -- The server's object limiter counts networked creates in a rolling window
 -- (Seed: ObjectsLimitIn5Seconds, 5 by default). A local object never reaches
--- that counter. The token bucket exists only for the opt-in direct network
--- path; the WaveShield route has the guard's own cooldown and is excluded.
+-- that counter. The token bucket gates every direct network path, including
+-- the URPTGuard profile; the WaveShield route has the guard's own cooldown and
+-- is excluded. Under URPTGuard an exhausted bucket refuses the spawn instead of
+-- silently downgrading it to a local object.
 local NET_BUDGET = {
     capacity = 5,
     window = 5000,
@@ -22808,9 +22810,9 @@ local NET_BUDGET = {
 
 -- The limiter belongs to the server: read the replicated object policy on
 -- every take and follow the value the server actually enforces. A disabled or
--- malformed policy keeps the conservative default, and a limit of one or less
--- keeps the default bucket so the caller falls back to a local object. The
--- first server read fills the bucket; later reads only clamp it down.
+-- malformed policy keeps the conservative default; a server limit of one or
+-- more becomes the bucket capacity. The first server read fills the bucket;
+-- later reads only clamp it down.
 function NET_BUDGET.configure()
     local ok, cfg = pcall(function() return GlobalState[NET_BUDGET.key] end)
     if not ok or type(cfg) ~= "table" then return end
@@ -22850,6 +22852,15 @@ local function NetBudgetPeek()
         NET_BUDGET.source
 end
 
+local URPT_NET_WARN = { at = 0 }
+
+local function UrptNetWarn(message)
+    local now = GetGameTimer()
+    if now - URPT_NET_WARN.at < 1000 then return end
+    URPT_NET_WARN.at = now
+    Notify(message, C.red)
+end
+
 local function NetworkedEntities()
     return S.localEntities == false
 end
@@ -22873,11 +22884,35 @@ local function WaveShieldRoute()
     return ActiveProfile() == "waveshield"
 end
 
+local function UrptProfileRoute()
+    return ActiveProfile() == "urptguard"
+end
+
 local function MenuHelper(name)
     if type(Menu) ~= "table" then return nil end
     local fn = Menu[name]
     if type(fn) ~= "function" then return nil end
     return fn
+end
+
+-- A profile-owned prop policy seam. The seam is installed by the selected
+-- profile overlay and removed with it, so the default path returns nil and
+-- never reads any guard list. Status: ok (safe), guarded (overlay armed),
+-- blocked/overlay-off/unknown (refuse before streaming).
+local function ProfilePropPolicy(model)
+    if not UrptProfileRoute() then return nil end
+    local fn = MenuHelper("__vgdProfilePropPolicy")
+    if not fn then return "overlay-off" end
+    local ok, status, reason = pcall(fn, model)
+    if not ok then return "policy-error" end
+    return tostring(status or "unknown"), reason
+end
+
+local function ProfilePropAllowed(model)
+    if not UrptProfileRoute() then return true end
+    local status, reason = ProfilePropPolicy(model)
+    if status == "ok" or status == "guarded" then return true, status, reason end
+    return false, status, reason
 end
 
 local function WsObjectPolicy(hash)
@@ -23616,10 +23651,13 @@ local function SpawnProp(entry, extra, target, attachToTarget)
     -- Pin the route at click time. The menu can be moved to another profile
     -- while this thread is queued; the spawn must stay on the route the
     -- operator chose when he pressed the row. Network intent is pinned with
-    -- it: WaveShield is the guard's accepted path and always networks; every
+    -- it: WaveShield is the guard's accepted path and always networks; the
+    -- URPTGuard overlay is armed client- and server-side, so its props always
+    -- network too (visible to every client, never a local-only ghost); every
     -- other profile is local unless the operator opted into the direct path.
     local wsRoute = WaveShieldRoute()
-    local networkIntent = wsRoute or NetworkedEntities()
+    local urptRoute = UrptProfileRoute()
+    local networkIntent = wsRoute or urptRoute or NetworkedEntities()
 
     Citizen.CreateThread(function()
         -- Randomised start: when a burst is sent to several players, the
@@ -23627,6 +23665,20 @@ local function SpawnProp(entry, extra, target, attachToTarget)
         Citizen.Wait(math.random(20, 160))
 
         local hash = GetHashKey(model)
+
+        -- Profile-owned prop policy runs before the model is streamed. Under
+        -- the URPTGuard profile the seam returns "ok" for whitelisted/clear
+        -- models and "guarded" for a blacklisted model while the VM overlay
+        -- is armed; without the seam the spawn is refused, never leaked.
+        if urptRoute then
+            local allowed, pstatus, preason = ProfilePropAllowed(model)
+            if not allowed then
+                Notify(("URPTGuard profile refused %s (%s%s)"):format(
+                    model, tostring(pstatus or "inactive"),
+                    preason and ("/" .. tostring(preason)) or ""), C.red)
+                return
+            end
+        end
 
         -- Policy first: a blacklisted model must not even be streamed. The
         -- whitelist round-trip then runs with the model already resident, so
@@ -23735,13 +23787,20 @@ local function SpawnProp(entry, extra, target, attachToTarget)
 
         -- Local is the default: no net id, no owner, no entityCreating and no
         -- server object-limiter entry. WaveShield is the guard's own accepted
-        -- path and always networks. The direct path networks only when the
-        -- operator opted in and the rolling budget has a token.
+        -- path and always networks. URPTGuard also always networks and refuses
+        -- on a dry budget or failed registration instead of falling back to a
+        -- local prop the other clients cannot see. The direct path networks
+        -- only when the operator opted in and the rolling budget has a token.
         local network = wsRoute
         local localReason = "local"
         if not wsRoute and networkIntent then
             network = NetBudgetTake()
             if not network then localReason = "local (budget)" end
+        end
+        if urptRoute and not network then
+            UrptNetWarn(("URPTGuard network budget busy: %s"):format(model))
+            SetModelAsNoLongerNeeded(hash)
+            return
         end
 
         local obj, netId = 0, 0
@@ -23763,6 +23822,11 @@ local function SpawnProp(entry, extra, target, attachToTarget)
             end
         end
         if not network or obj == 0 then
+            if urptRoute then
+                UrptNetWarn(("URPTGuard network spawn failed: %s"):format(model))
+                SetModelAsNoLongerNeeded(hash)
+                return
+            end
             obj = LocalObject(model, spawnPos.x, spawnPos.y, spawnPos.z,
                 heading, pitch, roll, false, false)
         end
@@ -23811,7 +23875,8 @@ local function SpawnProp(entry, extra, target, attachToTarget)
             suffix = ""
         end
 
-        local route = (network and whitelisted) and ", ws" or ""
+        local route = (network and whitelisted) and ", ws"
+            or (network and urptRoute and ", urpt" or "")
         local mode = network and ("net " .. tostring(netId)) or localReason
         Notify(("Spawned %s%s (%s%s)"):format(model, suffix, mode, route), C.green)
         SetModelAsNoLongerNeeded(hash)
@@ -23914,6 +23979,11 @@ local function SpawnPropOxLib(entry)
     local model = type(entry) == "table" and entry.model or nil
     if type(model) ~= "string" or model == "" then
         Notify("No prop selected", C.red)
+        return
+    end
+
+    if UrptProfileRoute() then
+        Notify("URPTGuard profile uses networked Global props only", C.red)
         return
     end
 
@@ -24221,12 +24291,24 @@ end
 
 -- One-shot effect object. Local by default: no net id, no owner and no
 -- entityCreating for the server's limiter to count. The WaveShield route
--- still networks because the guard itself accepts it; the direct path
--- networks only when the operator opted in and the rolling budget allows it.
+-- still networks because the guard itself accepts it; the URPTGuard route
+-- always networks (refuses on a dry budget, never a local-only ghost); the
+-- direct path networks only when the operator opted in and the budget allows.
 local function FxProp(model, x, y, z, heading, freeze)
     local hash = GetHashKey(model)
     local wsRoute = WaveShieldRoute()
-    local networkIntent = wsRoute or NetworkedEntities()
+    local urptRoute = UrptProfileRoute()
+    local networkIntent = wsRoute or urptRoute or NetworkedEntities()
+
+    if urptRoute then
+        local allowed, pstatus, preason = ProfilePropAllowed(model)
+        if not allowed then
+            Notify(("URPTGuard profile refused %s (%s%s)"):format(
+                model, tostring(pstatus or "inactive"),
+                preason and ("/" .. tostring(preason)) or ""), C.red)
+            return 0
+        end
+    end
 
     if wsRoute and WsObjectPolicy(hash) == "blocked" then
         WsNotifyFailure(model, "blocked")
@@ -24246,6 +24328,11 @@ local function FxProp(model, x, y, z, heading, freeze)
     end
 
     local network = wsRoute or (networkIntent and NetBudgetTake())
+    if urptRoute and not network then
+        UrptNetWarn(("URPTGuard network budget busy: %s"):format(model))
+        SetModelAsNoLongerNeeded(hash)
+        return 0
+    end
     local obj, netId = 0, 0
     if network then
         obj = CreateObject(hash, x, y, z, true, true, false)
@@ -24262,6 +24349,11 @@ local function FxProp(model, x, y, z, heading, freeze)
         end
     end
     if not network or obj == 0 then
+        if urptRoute then
+            UrptNetWarn(("URPTGuard network spawn failed: %s"):format(model))
+            SetModelAsNoLongerNeeded(hash)
+            return 0
+        end
         obj = LocalObject(model, x, y, z, heading, 0.0, 0.0, freeze, freeze)
     end
     if not obj or obj == 0 then
@@ -24789,9 +24881,12 @@ local function SelectedProp()
 end
 
 local function SpawnPropByMode()
-    if SelectedPropMode() == "ox_lib" then
+    if SelectedPropMode() == "ox_lib" and not UrptProfileRoute() then
         SpawnPropOxLib(SelectedProp())
     else
+        if SelectedPropMode() == "ox_lib" then
+            Notify("URPTGuard profile routes props through networked Global mode", C.blue)
+        end
         SpawnPropOnTargets(SelectedProp())
     end
 end
@@ -24840,9 +24935,12 @@ local targetEffectsMoved = AttachTargetEffects()
 
 local function FxByMode(globalFn, oxLibFn)
     return function()
-        if SelectedPropMode() == "ox_lib" then
+        if SelectedPropMode() == "ox_lib" and not UrptProfileRoute() then
             oxLibFn()
         else
+            if SelectedPropMode() == "ox_lib" then
+                Notify("URPTGuard profile routes effects through networked Global mode", C.blue)
+            end
             globalFn()
         end
     end
@@ -25134,6 +25232,27 @@ end)
 -- Nothing is armed until the Seed entry is clicked in Exploit > Bypass.
 Log("INFO", "loaded - props + effects, seed entry in Bypass, keys untouched")
 Log("INFO", "seed=%s", tostring(S.hooks))
+
+-- Generic prop seams used by the URPT tools page: one self spawn through the
+-- same SpawnProp route (policy-checked when the URPTGuard profile is selected)
+-- and the existing cleanup. No AC name is read or called here.
+function Menu.__vgdSpawnSelfProp(model, mode)
+    if type(model) ~= "string" then return false end
+    local clean = model:match("^%s*([%w_%-]+)%s*$")
+    if not clean or clean == "" then
+        Notify("Invalid prop model name", C.red)
+        return false
+    end
+    if not SpawnGate() then
+        Notify("Spawning too fast - throttled", C.grey)
+        return false
+    end
+    local attach = mode == "attach"
+    SpawnProp({ model = clean, extra = 0.0, world = not attach }, 0.0, nil, attach)
+    return true
+end
+
+Menu.__vgdClearProps = ClearProps
 
 end)()
 
@@ -25667,6 +25786,7 @@ local HINTS = {
     { vendor = "infinitum",  keys = { "infinitum", "lox" } },
     { vendor = "reason",     keys = { "reasonac", "reason ac" } },
     { vendor = "xeroshield", keys = { "xeroshield", "xero shield", "xero anticheat" } },
+    { vendor = "urptguard",  keys = { "urptguard", "urpt guard", "gridline" } },
 }
 
 local function matchVendor(text)
@@ -27628,6 +27748,16 @@ V.profiles = {
         keys = "raw-input overlay; no NUI focus",
         events = "xero:unsignedevents:clientspoofedbullet and clientfreecamcheck blocked; sealed heartbeat and checkspoof preserved",
         residual = "server-side ban policy, HWID/checkspoof validation and server callback timeouts remain; a changed seal table, channel name or report name can escape the rewrite; NUI capture is blocked before the browser, not at the OS capture layer; the AC's local detectors may still run, but their reports are rewritten",
+    },
+
+    urptguard = profile {
+        label = "URPTGuard", confidence = "verified",
+        vector = "GRIDLINE v2 client resource URPTGuard: cl_core Flag cooldown + requestToken, cl_guard combat-exempt master gate and report flags, antiprops_sky 5 s CObject scan (blacklist minus whitelist) with networked report and local deletion when enforce, resourceGuard stop report, integrity heartbeat, cl_acmenu NUI bridge",
+        technique = "profile-gated reversible VM overlay in URPTGuard: URPTAC.Client.IsCombatExempt forced true (skips the whole cl_guard loop), URPTAC.Client.Flag no-op, TriggerServerEvent wrapper drops skyprop reports and flag* reports while requestToken, state:exempt, integrity:heartbeat and acmenu keep flowing; DeleteEntity/DeleteObject skip script-created blacklisted non-whitelisted props; props and effects always network through the budgeted route (dry budget or failed registration refuses, never a local ghost); state:exempt self-declarations for the seven synced cl_guard kinds refreshed while armed; disarm restores every original; no resource stop, no heartbeat cut",
+        hooks = {}, strictInvoker = true,
+        keys = "none",
+        events = "drops URPTAC:skyprop:report, URPTAC:resourceGuard:flagStop and every URPTAC *:flag* report; never blocks URPTAC:core:requestToken, URPTAC:state:exempt, URPTAC:integrity:heartbeat or URPTAC:acmenu:*; client liveness and module threads stay alive",
+        residual = "server authority (distance, ownership, cooldowns, ACL and module enforcement in the missing sv_* files) is untouched; the overlay trusts the local URPTAC table and the current client file layout, so a renamed global, a source rewrite that localises TriggerServerEvent or DeleteEntity, or a server-side check that never reports through these events stays uncovered; admin/staff panel permissions are server-side and probed only on an explicit action; the prop list matches the current blacklist file and whitelist source, a new build with different lists needs a Refresh URPT Lists click; a networked blacklisted prop is still seen by every other URPTGuard client and can be reported by peers (networked props are never purged locally); a dry server object budget refuses rather than falling back local; a resource restart clears the injected wrappers and the lifecycle handler re-arms on the next tick; the skyprop scanner thread still runs, it only loses its own report and local delete path",
     },
 
     fiveguard = profile {
@@ -57144,6 +57274,12 @@ local function installBypassProfiles()
             local ok, reason = S.xeroshield.arm()
             if not ok then O.log("xeroshield: %s", tostring(reason)) end
         end },
+        { key = "urptguard", label = "URPTGuard", apply = function()
+            V.applyVendor("urptguard")
+            if type(Menu.__vgdOverlayApply) == "function" then
+                Menu.__vgdOverlayApply("urptguard")
+            end
+        end },
     }
 
     local function profileIndex(key)
@@ -57228,6 +57364,7 @@ local function installBypassProfiles()
         seed = "seed",
         dynasty = "dynasty",
         raven = "raven",
+        urptguard = "urptguard",
     }
 
     local function scanAnticheat()
@@ -57295,6 +57432,7 @@ local function installBypassProfiles()
         profileAction("reaper"),
         profileAction("cyberac"),
         profileAction("xeroshield"),
+        profileAction("urptguard"),
     }
 
     -- Visual > Servers: one-shot recon/call tools for the Dynasty target. They
@@ -74605,7 +74743,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-22-r256"
+local MENU_REV = "2026-12-22-r258"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -79999,7 +80137,7 @@ end
 -- ---------------------------------------------------------------------------
 local VGDOv = {
     applied = nil,
-    keys = { reaper = true, waveshield = true, electron = true, eagle = true, dynasty = true },
+    keys = { reaper = true, waveshield = true, electron = true, eagle = true, dynasty = true, urptguard = true },
     state = {},
 }
 
@@ -80548,6 +80686,545 @@ function VGDOv.disarm_dynasty()
     O.log("overlay dynasty: disarmed")
 end
 
+-- ---------------------------------------------------------------------------
+-- URPTGUARD / GRIDLINE v2 - overlay nomme, gate par Menu.BypassProfile
+--
+-- Source lue dans C:\Users\caca\Documents\AC\URPTGuard (13 fichiers client) :
+--   * core/cl_core.lua : URPTAC.Client.Flag + requestToken loop.
+--   * core/cl_guard.lua : la boucle de detection saute tout des que
+--     URPTAC.Client.IsCombatExempt() est vrai ; les rapports passent par
+--     URPTAC.Client.Flag -> TriggerServerEvent(eventName, ...).
+--   * modules/antiprops_sky/cl_antiprops_sky.lua : scan CObject toutes les
+--     5 s ; blacklist sauf whitelist ; objet networked -> skyprop:report,
+--     objet local (poptype 7) -> skyprop:report + DeleteLocal si enforce.
+--   * modules/resource_guard/cl_resource_guard.lua : flagStop sur ressource
+--     protegee arretee.
+--   * modules/integrity/cl_integrity.lua : heartbeat 12 s (jamais coupe).
+--   * modules/admin_guard/cl_acmenu.lua + nui/script.js : actions staff
+--     relayees sans controle client ; les permissions sont cote serveur.
+--
+-- Tout ce bloc est profile-gated. Rien n'est appele au chargement. Le seam
+-- __vgdProfilePropPolicy n'existe que pendant l'armement et est retire au
+-- disarm ; le chemin par defaut ne lit aucune liste et n'appelle aucun event.
+-- ---------------------------------------------------------------------------
+local URPT_RESOURCE = "URPTGuard"
+local URPT_SOURCE_FILE = "modules/antiprops_sky/sh_antiprops_sky.lua"
+local URPT_BLACKLIST_FILE = "modules/antiprops_sky/data/blacklist_props.txt"
+local URPT_WHITELIST_FALLBACK = [==[
+prop_paper_bag_01 prop_cs_heist_bag_01 prop_mp_cone_01 prop_barrier_work05 prop_mp_barrier_02b
+prop_box_ammo04a ex_prop_crate_closed_bc prop_mil_crate_01 p_ld_stinger_s prop_fishing_rod_01
+prop_fishing_rod_02 prop_mp_cone_02 prop_amb_phone prop_cs_phone_01 prop_player_phone_01
+prop_phone_cs_frank prop_phone_ing prop_phone_ing_02 prop_phone_ing_03 prop_phone_proto
+prop_phone_proto_back prop_phone_proto_battery prop_phone_overlay_01 prop_phone_overlay_02
+prop_phone_overlay_03 prop_phone_overlay_anim prop_cs_tablet prop_cs_tablet_02 prop_tablet_01
+prop_tablet_02 prop_cs_walkie_talkie prop_cs_remote_01 prop_remote_01 prop_remote_02
+prop_cs_mouse_01 prop_cs_server_drive prop_usb_drive prop_laptop_01a prop_laptop_02_closed
+prop_laptop_lester prop_monitor_01c prop_pc_01a prop_pc_02a prop_tv_01 prop_tv_02 prop_tv_03
+prop_trev_tv_01 prop_fib_tv prop_amb_beer_bottle prop_amb_40oz_02 prop_amb_40oz_03
+prop_cs_beer_bot_01 prop_cs_beer_bot_01b prop_cs_beer_bot_01lod prop_cs_beer_bot_02
+prop_cs_beer_bot_03 prop_cs_beer_bot_40oz prop_cs_beer_bot_40oz_02 prop_cs_beer_bot_40oz_03
+prop_cs_beer_bot_test prop_cs_whiskey_bottle prop_cs_whiskey_bot_stop prop_cs_script_bottle
+prop_cs_script_bottle_01 prop_bottle_cap_01 prop_bottle_rack_01 prop_bottle_rack_02
+prop_wine_bot_01 prop_wine_bot_02 prop_wine_bot_03 prop_wine_bot_04 prop_wine_bot_05
+prop_wine_glass prop_cocktail prop_shot_glass prop_pint_glass_01 prop_pint_glass_02
+prop_cs_paper_cup prop_cs_shot_glass prop_cup_saucer_01 prop_ld_can_01 prop_ld_can_01b
+prop_ld_can_01x prop_plastic_cup_01 prop_plastic_cup_02 prop_water_cup prop_drinkmenu
+prop_food_bs_burg1 prop_food_bs_burg2 prop_food_bs_burg3 prop_food_bs_chips prop_food_bs_coffee
+prop_food_cb_burg01 prop_food_cb_chips prop_food_cb_nugets prop_food_cb_sandwich
+prop_food_ketchup prop_food_mustard prop_food_van_01 prop_food_van_02 prop_pizza_box_01
+prop_pizza_box_02 prop_pizza_box_03 prop_cs_steak prop_cs_donut prop_amb_donut prop_cs_plate_01
+prop_cs_saucer_01 prop_peanut_bowl_01 prop_fruit_bowl prop_amb_ciggy_01 prop_cigar_01
+prop_cigar_02 prop_cigar_03 prop_cigar_box_01 prop_cs_ciggy_01 prop_cs_ciggy_01b
+prop_cs_lighter_01 prop_lighter_01 prop_lighter_02 prop_shisha_01 prop_bong_01 prop_bongos_01
+prop_cigarette_pack prop_cs_pills prop_cs_vial_01 prop_cs_medical_01 prop_ld_health_pack
+prop_ld_health_pack_01 prop_ld_health_pack_02 prop_medstation_01 prop_medstation_02
+prop_med_bag_01 prop_med_bag_01b prop_cs_bandage prop_bandage_01 prop_bottle_brush prop_inhaler
+prop_syringe_01 prop_syringe_02 prop_syringe_03 prop_cs_wrench prop_cs_trowel prop_cs_sheers
+prop_cs_scissors prop_cs_nail_file prop_tool_box_01 prop_tool_box_02 prop_tool_box_03
+prop_tool_box_04 prop_tool_box_05 prop_tool_broom prop_tool_hammer prop_tool_jack
+prop_tool_mallet prop_tool_pickaxe prop_tool_rake prop_tool_shovel prop_tool_sawhorse
+prop_tool_spanner01 prop_tool_spanner02 prop_tool_wrench prop_hammer prop_pliers_01
+prop_screwdriver_01 prop_screwdriver_02 prop_cs_sol_glasses prop_glasses_01 prop_glasses_02
+prop_glasses_03 prop_glasses_04 prop_glasses_05 prop_glasses_06 prop_glasses_07 prop_glasses_08
+prop_glasses_09 prop_sunglasses prop_hat_01 prop_hat_02 prop_hat_03 prop_cap_01 prop_cap_02
+prop_cs_bowie_knife prop_cs_knife prop_knife prop_knife_stand prop_bonesaw prop_broom
+prop_hand_grabber prop_fire_extinguisher prop_cs_walking_stick prop_bowling_ball
+prop_bowling_pin prop_dart_1 prop_dart_2 prop_dart_bd_01 prop_pool_ball_01 prop_pool_ball_02
+prop_pool_ball_03 prop_pool_ball_04 prop_pool_ball_05 prop_pool_ball_06 prop_pool_ball_07
+prop_pool_ball_08 prop_pool_ball_09 prop_pool_ball_10 prop_pool_ball_11 prop_pool_ball_12
+prop_pool_ball_13 prop_pool_ball_14 prop_pool_ball_15 prop_pool_rack_01 prop_boombox_01
+prop_dj_deck_01 prop_dj_deck_02 prop_cs_package_01 prop_cs_box_clothes prop_cs_box_01
+prop_cs_box_02 prop_cardbordbox_01a prop_cardbordbox_02a prop_cardbordbox_03a
+prop_box_wood01a prop_box_wood02a prop_box_wood03a prop_crate_01a prop_crate_02a
+prop_crate_03a prop_crate_04a prop_binoc_01 prop_camera_01 prop_cam_01 prop_tripod_01
+prop_flashlight_01 prop_torch_01 prop_battery_01 prop_aloevera_01 prop_plant_01a prop_plant_01b
+prop_plant_02a prop_plant_02b prop_plant_03a prop_plant_03b prop_plant_04a prop_plant_04b
+prop_plant_05a prop_plant_05b prop_plant_06a prop_plant_06b prop_plant_07a prop_plant_07b
+prop_weed_01 prop_weed_02 prop_weed_03 prop_weed_04 prop_weed_05 prop_weed_bottle
+prop_cactus_01a prop_cactus_02 prop_cs_clipboard prop_pencil_01 prop_cs_newspaper
+prop_cs_book_01 prop_cs_shopping_bag prop_cs_tool_box
+]==]
+
+local urptLists = { ready = false, black = {}, white = {}, blackLoaded = false }
+
+local function urptNormModel(name)
+    if type(name) == "number" then return tostring(name) end
+    if type(name) ~= "string" then return nil end
+    local clean = name:lower():gsub("%s", "")
+    if clean == "" then return nil end
+    return clean
+end
+
+local function urptAddQuoted(set, body)
+    local count = 0
+    for name in body:gmatch("['\"]([%w_%-]+)['\"]") do
+        set[name:lower()] = true
+        count = count + 1
+    end
+    return count
+end
+
+local function urptParseTableField(src, field)
+    if type(src) ~= "string" then return nil end
+    local startAt = string.find(src, field, 1, true)
+    if not startAt then return nil end
+    local openAt = string.find(src, "{", startAt, true)
+    if not openAt then return nil end
+    local closeAt = string.find(src, "}", openAt, true)
+    if not closeAt then return nil end
+    local set = {}
+    urptAddQuoted(set, src:sub(openAt + 1, closeAt - 1))
+    return set
+end
+
+local function urptEnsureLists(force)
+    if urptLists.ready and not force then return true end
+
+    local white, black = {}, {}
+    for name in URPT_WHITELIST_FALLBACK:gmatch("[%w_%-]+") do
+        white[name:lower()] = true
+    end
+
+    local source, data = nil, nil
+    if type(LoadResourceFile) == "function" then
+        local okS, src = pcall(LoadResourceFile, URPT_RESOURCE, URPT_SOURCE_FILE)
+        if okS and type(src) == "string" and src ~= "" then source = src end
+        local okB, body = pcall(LoadResourceFile, URPT_RESOURCE, URPT_BLACKLIST_FILE)
+        if okB and type(body) == "string" and body ~= "" then data = body end
+    end
+
+    if source then
+        local parsedWhite = urptParseTableField(source, "SP.WhitelistProps")
+        if parsedWhite and next(parsedWhite) ~= nil then white = parsedWhite end
+        local parsedBlack = urptParseTableField(source, "SP.BlacklistProps")
+        if parsedBlack then
+            for name in pairs(parsedBlack) do black[name] = true end
+        end
+    end
+
+    local blackLoaded = false
+    if data then
+        blackLoaded = true
+        for line in data:gmatch("[^\r\n]+") do
+            local clean = line:gsub("%s", "")
+            if clean ~= "" and clean:sub(1, 1) ~= "#" then
+                black[clean:lower()] = true
+            end
+        end
+    end
+
+    urptLists.white = white
+    urptLists.black = black
+    urptLists.blackLoaded = blackLoaded
+    urptLists.ready = true
+    return true
+end
+
+local function urptClassify(model)
+    local clean = urptNormModel(model)
+    if not clean then return "unknown", "empty" end
+    urptEnsureLists(false)
+    if urptLists.white[clean] then return "allowed", "whitelisted" end
+    if urptLists.black[clean] then return "blocked", "blacklisted" end
+    if urptLists.blackLoaded then return "allowed", "not-blacklisted" end
+    return "unknown", "blacklist-unavailable"
+end
+
+local function urptNotify(text)
+    if type(Menu.VgdNotify) == "function" then pcall(Menu.VgdNotify, tostring(text)) end
+end
+
+-- Server-trust surface observed in cl_guard.lua: every synced exemption is a
+-- plain client TriggerServerEvent (kind, value, tag). The seven kinds below
+-- are the exact ones cl_guard.lua sends (god/boost/gunfight booleans and the
+-- teleport/heal/nitro/plate timed durations). "refill" is local-only in
+-- cl_guard.lua and is not part of the server protocol. The overlay declares the
+-- same shapes while the profile is selected and revokes on disarm. Refresh is
+-- periodic because timed kinds are durations, not absolute deadlines.
+local function urptSendExempt(state, force)
+    if not force and Menu.BypassProfile ~= "urptguard" then return false end
+    if type(TriggerServerEvent) ~= "function" then return false end
+    local on = state == true
+    local duration = on and 86400000 or 0
+    local ok = pcall(function()
+        TriggerServerEvent("URPTAC:state:exempt", "god", on, "vgd")
+        TriggerServerEvent("URPTAC:state:exempt", "boost", on)
+        TriggerServerEvent("URPTAC:state:exempt", "gunfight", on)
+        TriggerServerEvent("URPTAC:state:exempt", "teleport", duration)
+        TriggerServerEvent("URPTAC:state:exempt", "heal", duration)
+        TriggerServerEvent("URPTAC:state:exempt", "nitro", duration)
+        TriggerServerEvent("URPTAC:state:exempt", "plate", duration)
+    end)
+    return ok
+end
+
+local urptProbe = { ready = false, handles = {}, seq = 800000000, pending = {} }
+local urptReleaseProbe = function() end
+local urptReleaseLifecycle = function() end
+
+local function urptBrief(value, depth)
+    depth = depth or 0
+    local kind = type(value)
+    if kind == "string" then
+        if #value > 140 then return value:sub(1, 137) .. "..." end
+        return value
+    elseif kind == "number" or kind == "boolean" or kind == "nil" then
+        return tostring(value)
+    elseif kind ~= "table" then
+        return kind
+    elseif depth >= 2 then
+        return "{...}"
+    end
+    local parts, count = {}, 0
+    for key, item in pairs(value) do
+        count = count + 1
+        if count > 6 then parts[#parts + 1] = "..." break end
+        parts[#parts + 1] = tostring(key) .. "=" .. urptBrief(item, depth + 1)
+    end
+    return "{" .. table.concat(parts, ",") .. "}"
+end
+
+local function urptProbeResponse(id, ok, payload)
+    local key = tostring(id)
+    local entry = urptProbe.pending[key]
+    if not entry then return end
+    urptProbe.pending[key] = nil
+    local action = entry.action
+    local brief = urptBrief(payload)
+    if #brief > 220 then brief = brief:sub(1, 217) .. "..." end
+    O.log("urpt staff %s: ok=%s %s", action, tostring(ok), brief)
+    urptNotify(("Staff %s: %s %s"):format(action, ok and "OK" or "DENIED", brief))
+end
+
+local function urptProbeOpen(data)
+    local brief = urptBrief(data)
+    if #brief > 220 then brief = brief:sub(1, 217) .. "..." end
+    O.log("urpt staff open: %s", brief)
+    urptNotify("Staff open event: " .. brief)
+end
+
+local function urptEnsureProbeListeners()
+    if urptProbe.ready then return true end
+    if Menu.BypassProfile ~= "urptguard" then return false end
+    if type(AddEventHandler) ~= "function" then return false end
+    if type(RegisterNetEvent) == "function" then
+        pcall(RegisterNetEvent, "URPTAC:acmenu:response")
+        pcall(RegisterNetEvent, "URPTAC:acmenu:open")
+    end
+    local okR, handleR = pcall(AddEventHandler, "URPTAC:acmenu:response", urptProbeResponse)
+    local okO, handleO = pcall(AddEventHandler, "URPTAC:acmenu:open", urptProbeOpen)
+    if okR and handleR then urptProbe.handles[#urptProbe.handles + 1] = handleR end
+    if okO and handleO then urptProbe.handles[#urptProbe.handles + 1] = handleO end
+    urptProbe.ready = true
+    return true
+end
+
+urptReleaseProbe = function()
+    if type(urptProbe.handles) == "table" and type(RemoveEventHandler) == "function" then
+        for i = 1, #urptProbe.handles do
+            pcall(RemoveEventHandler, urptProbe.handles[i])
+        end
+    end
+    urptProbe.handles = {}
+    urptProbe.pending = {}
+    urptProbe.ready = false
+end
+
+local function urptStaffRequest(action, payload)
+    if type(action) ~= "string" or action == "" then return false end
+    if Menu.BypassProfile ~= "urptguard" then
+        urptNotify("Select URPTGuard profile first")
+        return false
+    end
+    urptEnsureLists(false)
+    urptEnsureProbeListeners()
+    urptProbe.seq = urptProbe.seq + 1
+    if urptProbe.seq > 899999999 then urptProbe.seq = 800000000 end
+    local id = urptProbe.seq
+    urptProbe.pending[tostring(id)] = { action = action, at = O.now() }
+    local ok = pcall(TriggerServerEvent, "URPTAC:acmenu:request", id, action,
+        type(payload) == "table" and payload or {})
+    if not ok then
+        urptProbe.pending[tostring(id)] = nil
+        urptNotify("acmenu request failed")
+        return false
+    end
+    O.log("urpt staff request %s id=%d", action, id)
+    return true
+end
+
+local function urptStaffOpen()
+    if Menu.BypassProfile ~= "urptguard" then
+        urptNotify("Select URPTGuard profile first")
+        return false
+    end
+    urptEnsureProbeListeners()
+    local ok = pcall(TriggerServerEvent, "URPTAC:acmenu:requestOpen")
+    if not ok then
+        urptNotify("acmenu requestOpen failed")
+        return false
+    end
+    O.log("urpt staff requestOpen")
+    urptNotify("Staff panel open requested")
+    return true
+end
+
+local function urptEnsureLifecycle()
+    if VGDOv.state.urptLifecycle then return end
+    if type(AddEventHandler) ~= "function" then return end
+    local handles = {}
+    local okStop, handleStop = pcall(AddEventHandler, "onClientResourceStop", function(name)
+        if name ~= URPT_RESOURCE then return end
+        if not VGDOv.state.urptguard then return end
+        VGDOv.state.urptguard = false
+        Menu.__vgdProfilePropPolicy = nil
+        urptReleaseProbe()
+    end)
+    if okStop and handleStop then handles[#handles + 1] = handleStop end
+    local okStart, handleStart = pcall(AddEventHandler, "onClientResourceStart", function(name)
+        if name == URPT_RESOURCE and Menu.BypassProfile == "urptguard" then
+            VGDOv.state.urptLastTry = nil
+        end
+    end)
+    if okStart and handleStart then handles[#handles + 1] = handleStart end
+    VGDOv.state.urptLifecycle = handles
+end
+
+urptReleaseLifecycle = function()
+    local handles = VGDOv.state.urptLifecycle
+    if type(handles) == "table" and type(RemoveEventHandler) == "function" then
+        for i = 1, #handles do pcall(RemoveEventHandler, handles[i]) end
+    end
+    VGDOv.state.urptLifecycle = nil
+end
+
+local URPT_ARM = [==[
+local env = rawget(_G, "_G")
+if type(env) ~= "table" then env = _G end
+if type(env) ~= "table" then env = _ENV end
+local ac = type(env) == "table" and rawget(env, "URPTAC") or nil
+if type(ac) ~= "table" then return end
+local saved = rawget(env, "__vgdOvUrptSaved")
+if type(saved) ~= "table" then
+    saved = { client = {}, globals = {} }
+    rawset(env, "__vgdOvUrptSaved", saved)
+end
+if type(saved.client) ~= "table" then saved.client = {} end
+if type(saved.globals) ~= "table" then saved.globals = {} end
+
+local function saveGlobal(name)
+    if saved.globals[name] == nil then
+        local value = rawget(env, name)
+        if type(value) == "function" then saved.globals[name] = value end
+    end
+end
+
+local client = ac.Client
+if type(client) == "table" then
+    if saved.client.IsCombatExempt == nil and type(client.IsCombatExempt) == "function" then
+        saved.client.IsCombatExempt = client.IsCombatExempt
+    end
+    if saved.client.Flag == nil and type(client.Flag) == "function" then
+        saved.client.Flag = client.Flag
+    end
+    client.IsCombatExempt = function() return true end
+    client.Flag = function() end
+end
+
+local black, white = nil, nil
+if type(saved.lists) == "table" then
+    black, white = saved.lists.black, saved.lists.white
+end
+if type(black) ~= "table" or type(white) ~= "table" then
+    black, white = {}, {}
+    local sp = ac.SkyProp
+    if type(sp) == "table" and type(sp.BuildLookups) == "function" then
+        local okB, b, w = pcall(sp.BuildLookups)
+        if okB and type(b) == "table" and type(w) == "table" then
+            black, white = b, w
+        end
+    end
+    saved.lists = { black = black, white = white }
+end
+
+local function protectedProp(entity)
+    if type(entity) ~= "number" or entity == 0 then return false end
+    local okT, etype = pcall(GetEntityType, entity)
+    if okT and etype ~= nil and etype ~= 3 then return false end
+    local okM, model = pcall(GetEntityModel, entity)
+    if not okM or type(model) ~= "number" then return false end
+    if model < 0 then model = model + 4294967296 end
+    if not (black[model] and not white[model]) then return false end
+    local okP, population = pcall(GetEntityPopulationType, entity)
+    return okP and population == 7
+end
+
+saveGlobal("TriggerServerEvent")
+local rawTriggerServerEvent = saved.globals.TriggerServerEvent
+if type(rawTriggerServerEvent) == "function" then
+    rawset(env, "TriggerServerEvent", function(name, ...)
+        if type(name) == "string" then
+            if name == "URPTAC:skyprop:report" or name == "URPTAC:resourceGuard:flagStop" then
+                return
+            end
+            if string.find(name, ":flag", 1, true) then return end
+        end
+        return rawTriggerServerEvent(name, ...)
+    end)
+end
+
+saveGlobal("DeleteEntity")
+local rawDeleteEntity = saved.globals.DeleteEntity
+if type(rawDeleteEntity) == "function" then
+    rawset(env, "DeleteEntity", function(entity)
+        if protectedProp(entity) then return end
+        return rawDeleteEntity(entity)
+    end)
+end
+
+saveGlobal("DeleteObject")
+local rawDeleteObject = saved.globals.DeleteObject
+if type(rawDeleteObject) == "function" then
+    rawset(env, "DeleteObject", function(entity)
+        if protectedProp(entity) then return end
+        return rawDeleteObject(entity)
+    end)
+end
+]==]
+
+local URPT_DISARM = [==[
+local env = rawget(_G, "_G")
+if type(env) ~= "table" then env = _G end
+if type(env) ~= "table" then env = _ENV end
+local saved = type(env) == "table" and rawget(env, "__vgdOvUrptSaved") or nil
+if type(saved) ~= "table" then return end
+local ac = rawget(env, "URPTAC")
+if type(ac) == "table" and type(ac.Client) == "table" and type(saved.client) == "table" then
+    if type(saved.client.IsCombatExempt) == "function" then
+        ac.Client.IsCombatExempt = saved.client.IsCombatExempt
+    end
+    if type(saved.client.Flag) == "function" then
+        ac.Client.Flag = saved.client.Flag
+    end
+end
+if type(saved.globals) == "table" then
+    for name, fn in pairs(saved.globals) do
+        if type(name) == "string" and type(fn) == "function" then
+            rawset(env, name, fn)
+        end
+    end
+end
+rawset(env, "__vgdOvUrptSaved", nil)
+]==]
+
+function VGDOv.arm_urptguard()
+    if Menu.BypassProfile ~= "urptguard" then return false end
+    local now = type(O.now) == "function" and O.now() or 0
+    VGDOv.state.urptLastTry = now
+
+    local function fail(reason, message)
+        VGDOv.state.urptguard = false
+        Menu.__vgdProfilePropPolicy = nil
+        if (VGDOv.state.urptNotifyAt or 0) + 10000 <= now then
+            VGDOv.state.urptNotifyAt = now
+            O.log("overlay urptguard: %s", reason)
+            if message then urptNotify(message) end
+        end
+        return false
+    end
+
+    if not vgdStarted(URPT_RESOURCE) then
+        return fail("resource-not-started", "URPTGuard overlay: resource not started")
+    end
+    local set, hasList = vgdInjectableSet()
+    if hasList and not set[URPT_RESOURCE] then
+        return fail("not-injectable", "URPTGuard overlay: resource not injectable")
+    end
+    if not ovInjectCode(URPT_RESOURCE, URPT_ARM) then
+        return fail("inject-refused", "URPTGuard overlay: injection refused")
+    end
+
+    VGDOv.state.urptguard = true
+    VGDOv.state.urptLastExempt = now
+    VGDOv.state.urptNotifyAt = nil
+    urptEnsureLists(false)
+    Menu.__vgdProfilePropPolicy = function(model)
+        if Menu.BypassProfile ~= "urptguard" then return "blocked", "profile" end
+        local status, reason = urptClassify(model)
+        if status == "allowed" then return "ok", reason end
+        if status == "blocked" then return "guarded", reason end
+        return "blocked", reason
+    end
+    urptEnsureLifecycle()
+    urptSendExempt(true)
+    urptReleaseProbe()
+    O.log("overlay urptguard: armed on %s", URPT_RESOURCE)
+    urptNotify("URPTGuard overlay armed")
+    return true
+end
+
+function VGDOv.disarm_urptguard()
+    local wasArmed = VGDOv.state.urptguard == true
+    if wasArmed and vgdStarted(URPT_RESOURCE) then
+        ovInjectCode(URPT_RESOURCE, URPT_DISARM)
+    end
+    VGDOv.state.urptguard = false
+    VGDOv.state.urptLastExempt = nil
+    VGDOv.state.urptLastTry = nil
+    Menu.__vgdProfilePropPolicy = nil
+    urptReleaseLifecycle()
+    urptReleaseProbe()
+    urptSendExempt(false, true)
+    if wasArmed then O.log("overlay urptguard: disarmed") end
+end
+
+Menu.__vgdUrptClassify = function(model)
+    if Menu.BypassProfile ~= "urptguard" then return "profile-off", "profile" end
+    return urptClassify(model)
+end
+
+Menu.__vgdUrptRefreshLists = function()
+    if Menu.BypassProfile ~= "urptguard" then
+        urptNotify("Select URPTGuard profile first")
+        return false
+    end
+    urptLists.ready = false
+    urptEnsureLists(true)
+    urptNotify(("URPT lists refreshed: %d whitelisted, %d blacklisted%s"):format(
+        (function() local n = 0 for _ in pairs(urptLists.white) do n = n + 1 end return n end)(),
+        (function() local n = 0 for _ in pairs(urptLists.black) do n = n + 1 end return n end)(),
+        urptLists.blackLoaded and "" or " (blacklist file unavailable)"))
+    return true
+end
+
+Menu.__vgdUrptSendExempt = function(state)
+    return urptSendExempt(state == true)
+end
+
+Menu.__vgdUrptStaffRequest = urptStaffRequest
+Menu.__vgdUrptStaffOpen = urptStaffOpen
+Menu.__vgdUrptReleaseProbe = urptReleaseProbe
+
 local function ovTick()
     local key = type(Menu.BypassProfile) == "string" and Menu.BypassProfile or nil
     if key == "auto" then key = nil end
@@ -80598,9 +81275,42 @@ local function ovTick()
             end
         end
     end
+
+    if key == "urptguard" and Menu.BypassProfile == "urptguard" then
+        local now = O.now()
+        if not vgdStarted(URPT_RESOURCE) then
+            if VGDOv.state.urptguard then
+                VGDOv.state.urptguard = false
+                Menu.__vgdProfilePropPolicy = nil
+                urptReleaseProbe()
+                urptReleaseLifecycle()
+            end
+        elseif not VGDOv.state.urptguard then
+            if (VGDOv.state.urptLastTry or 0) + 5000 <= now then
+                VGDOv.arm_urptguard()
+            end
+        elseif (VGDOv.state.urptLastExempt or 0) + 15000 <= now then
+            VGDOv.state.urptLastExempt = now
+            urptSendExempt(true)
+        end
+    elseif VGDOv.state.urptguard then
+        VGDOv.disarm_urptguard()
+    end
 end
 
 local function installProfileOverlays()
+    local rawSet = Menu.__vgdSetBypassProfile
+    if type(rawSet) == "function" and Menu.__vgdOverlayWrappedSet ~= rawSet then
+        Menu.__vgdOverlayWrappedSet = rawSet
+        Menu.__vgdSetBypassProfile = function(key)
+            local ok, result = pcall(rawSet, key)
+            if not ok then O.log("profile set: %s", tostring(result)) end
+            if type(Menu.__vgdOverlayTick) == "function" then
+                pcall(Menu.__vgdOverlayTick)
+            end
+            return ok and result ~= false
+        end
+    end
     local rawApply = Menu.__vgdApplyBypassProfile
     if type(rawApply) == "function" and Menu.__vgdOverlayWrappedRaw ~= rawApply then
         Menu.__vgdOverlayWrappedRaw = rawApply
@@ -81264,12 +81974,436 @@ local function installDksTabs()
     return targetsTab ~= nil
 end
 
+-- ---------------------------------------------------------------------------
+-- URPT TOOLS - Spawn Props + Staff/Server (categorie dediee, append)
+-- ---------------------------------------------------------------------------
+local URPT_ALLOWED_PRESETS = {
+    { label = "Heist bag",       model = "prop_cs_heist_bag_01" },
+    { label = "Paper bag",       model = "prop_paper_bag_01" },
+    { label = "Military crate",  model = "prop_mil_crate_01" },
+    { label = "Laptop",          model = "prop_laptop_01a" },
+    { label = "TV",              model = "prop_tv_01" },
+    { label = "Boombox",         model = "prop_boombox_01" },
+    { label = "Tablet",          model = "prop_cs_tablet" },
+    { label = "Walkie-talkie",   model = "prop_cs_walkie_talkie" },
+    { label = "Remote",          model = "prop_cs_remote_01" },
+    { label = "Bowie knife",     model = "prop_cs_bowie_knife" },
+    { label = "Health pack",     model = "prop_ld_health_pack" },
+    { label = "Lighter",         model = "prop_cs_lighter_01" },
+    { label = "Beer bottle",     model = "prop_amb_beer_bottle" },
+    { label = "Wrench",          model = "prop_cs_wrench" },
+    { label = "Hammer",          model = "prop_tool_hammer" },
+    { label = "Burgers",         model = "prop_food_bs_burg1" },
+    { label = "Pool ball",       model = "prop_pool_ball_01" },
+    { label = "Potted plant",    model = "prop_plant_01a" },
+    { label = "Toolbox",         model = "prop_tool_box_01" },
+    { label = "Crate",           model = "prop_crate_01a" },
+    { label = "Phone",           model = "prop_amb_phone" },
+    { label = "Camera",          model = "prop_camera_01" },
+    { label = "Flashlight",      model = "prop_flashlight_01" },
+    { label = "Stunt ramp",      model = "prop_mp_ramp_01" },
+    { label = "Stunt tube",      model = "ar_prop_ar_tube_crn_5d" },
+    { label = "Stunt ring",      model = "ar_prop_ar_speed_ring" },
+    { label = "MP cone",         model = "prop_mp_cone_01" },
+    { label = "Benchmark",       model = "prop_benchmark_01" },
+    { label = "Cuffs",           model = "prop_cs_cuffs_01" },
+    { label = "Tool jack",       model = "prop_tool_jack" },
+}
+
+local URPT_BLOCKED_PRESETS = {
+    { label = "Road cone",       model = "prop_roadcone02a" },
+    { label = "Road cone 01",    model = "prop_roadcone01a" },
+    { label = "Barrel",          model = "prop_barrel_02a" },
+    { label = "Container",       model = "prop_container_01a" },
+    { label = "Wheelchair",      model = "prop_wheelchair_01" },
+    { label = "Hay bale",        model = "prop_haybale_01" },
+}
+
+local URPT_MODULE_KEYS = {
+    "Logger", "SanctionManager", "EventGuard", "AdminGuard", "Integrity",
+    "ResourceGuard", "GodmodeGuard", "WeaponGuard", "PlayerGuard", "FreecamGuard",
+    "EntityGuard", "ExplosionGuard", "VehicleGuard", "SkyAntiProp", "DupeGuard",
+    "EconomyGuard", "VPNGuard", "AntiSpoof",
+}
+
+local function installUrptTools()
+    local function selector(name, options, onClick)
+        local row = {
+            name = name,
+            type = "selector",
+            options = options,
+            selected = 1,
+        }
+        row.onClick = onClick or function(index)
+            local value = tonumber(index) or 1
+            row.selected = math.max(1, math.min(#options, value))
+        end
+        return row
+    end
+
+    local function selectedEntry(row, list)
+        local index = tonumber(row.selected) or 1
+        if index < 1 or index > #list then index = 1 end
+        return list[index]
+    end
+
+    local function currentPlacement(placementRow)
+        return (tonumber(placementRow.selected) or 1) == 2 and "attach" or "world"
+    end
+
+    local function profileActive()
+        return Menu.BypassProfile == "urptguard"
+    end
+
+    local function requireProfile()
+        if not profileActive() then
+            urptNotify("Select URPTGuard profile first")
+            return false
+        end
+        if not VGDOv.state.urptguard then
+            urptNotify("URPTGuard overlay not armed")
+            return false
+        end
+        return true
+    end
+
+    local spawnTab = { name = "Spawn Props", items = {} }
+    local staffTab = { name = "Staff & Server", items = {} }
+
+    local allowedOptions = {}
+    for i = 1, #URPT_ALLOWED_PRESETS do
+        allowedOptions[i] = ("%s [%s]"):format(
+            URPT_ALLOWED_PRESETS[i].label, URPT_ALLOWED_PRESETS[i].model)
+    end
+    local allowedRow = selector("Allowed", allowedOptions)
+
+    local blockedOptions = {}
+    for i = 1, #URPT_BLOCKED_PRESETS do
+        blockedOptions[i] = ("%s [%s]"):format(
+            URPT_BLOCKED_PRESETS[i].label, URPT_BLOCKED_PRESETS[i].model)
+    end
+    local blockedRow = selector("Overlay-only", blockedOptions)
+
+    local placementRow = selector("Placement", { "World", "Attached (back)" })
+
+    local function spawnSelected(row, list)
+        local entry = selectedEntry(row, list)
+        if type(entry) ~= "table" or type(Menu.__vgdSpawnSelfProp) ~= "function" then
+            urptNotify("Prop spawner unavailable")
+            return
+        end
+        Menu.__vgdSpawnSelfProp(entry.model, currentPlacement(placementRow))
+    end
+
+    local function spawnBlocked()
+        if not requireProfile() then return end
+        spawnSelected(blockedRow, URPT_BLOCKED_PRESETS)
+    end
+
+    local function promptCustom(thenSpawn)
+        if type(Menu.OpenInput) ~= "function" then
+            urptNotify("Input unavailable")
+            return
+        end
+        Menu.OpenInput("URPTGuard Prop", "Prop model name (e.g. prop_roadcone02a):", function(input)
+            local model = tostring(input or ""):match("^%s*([%w_%-]+)%s*$")
+            if not model or model == "" then
+                urptNotify("Invalid prop model name")
+                return
+            end
+            model = model:lower()
+            if profileActive() then
+                local status, reason = urptClassify(model)
+                O.log("urpt prop %s: %s (%s)", model, tostring(status), tostring(reason))
+                if status ~= "allowed" and status ~= "blocked" then
+                    urptNotify(("Prop %s: %s - not spawned"):format(model, tostring(status)))
+                    return
+                end
+            end
+            if thenSpawn and type(Menu.__vgdSpawnSelfProp) == "function" then
+                Menu.__vgdSpawnSelfProp(model, currentPlacement(placementRow))
+            end
+        end)
+    end
+
+    spawnTab.items[#spawnTab.items + 1] = { name = "", isSeparator = true, separatorText = "URPTGuard prop lists" }
+    spawnTab.items[#spawnTab.items + 1] = {
+        name = "Apply Profile + Lists",
+        type = "action",
+        onClick = function()
+            if not requireProfile() then return end
+            Menu.__vgdUrptRefreshLists()
+        end,
+    }
+    spawnTab.items[#spawnTab.items + 1] = {
+        name = "Check Allowed Prop",
+        type = "action",
+        onClick = function()
+            if not requireProfile() then return end
+            local entry = selectedEntry(allowedRow, URPT_ALLOWED_PRESETS)
+            local status, reason = urptClassify(entry.model)
+            urptNotify(("%s: %s (%s)"):format(entry.model, tostring(status), tostring(reason)))
+        end,
+    }
+    spawnTab.items[#spawnTab.items + 1] = allowedRow
+    spawnTab.items[#spawnTab.items + 1] = {
+        name = "Spawn Allowed Prop",
+        type = "action",
+        onClick = function() spawnSelected(allowedRow, URPT_ALLOWED_PRESETS) end,
+    }
+    spawnTab.items[#spawnTab.items + 1] = { name = "", isSeparator = true, separatorText = "Overlay-only (blacklisted)" }
+    spawnTab.items[#spawnTab.items + 1] = blockedRow
+    spawnTab.items[#spawnTab.items + 1] = {
+        name = "Spawn Overlay-only Prop",
+        type = "action",
+        risk = true,
+        onClick = spawnBlocked,
+    }
+    spawnTab.items[#spawnTab.items + 1] = { name = "", isSeparator = true, separatorText = "Custom" }
+    spawnTab.items[#spawnTab.items + 1] = placementRow
+    spawnTab.items[#spawnTab.items + 1] = {
+        name = "Spawn Custom Prop...",
+        type = "action",
+        onClick = function() promptCustom(true) end,
+    }
+    spawnTab.items[#spawnTab.items + 1] = {
+        name = "Check Custom Model...",
+        type = "action",
+        onClick = function()
+            if not requireProfile() then return end
+            promptCustom(false)
+        end,
+    }
+    spawnTab.items[#spawnTab.items + 1] = { name = "", isSeparator = true, separatorText = "Cleanup" }
+    spawnTab.items[#spawnTab.items + 1] = {
+        name = "Clear My Spawned Props",
+        type = "action",
+        onClick = function()
+            if type(Menu.__vgdClearProps) == "function" then Menu.__vgdClearProps() end
+        end,
+    }
+    spawnTab.items[#spawnTab.items + 1] = {
+        name = "Refresh URPT Lists",
+        type = "action",
+        onClick = function()
+            if not profileActive() then
+                urptNotify("Select URPTGuard profile first")
+                return
+            end
+            Menu.__vgdUrptRefreshLists()
+        end,
+    }
+
+    local moduleRow = selector("Module", URPT_MODULE_KEYS)
+    local function selectedModule()
+        local index = tonumber(moduleRow.selected) or 1
+        if index < 1 or index > #URPT_MODULE_KEYS then index = 1 end
+        return URPT_MODULE_KEYS[index]
+    end
+
+    local function staffAction(action, payload)
+        local ok = urptStaffRequest(action, payload)
+        if ok then
+            urptNotify(("Staff probe sent: %s"):format(action))
+        end
+    end
+
+    local function selfServerId()
+        if type(GetPlayerServerId) == "function" and type(PlayerId) == "function" then
+            local ok, id = pcall(GetPlayerServerId, PlayerId())
+            if ok and type(id) == "number" then return id end
+        end
+        return 0
+    end
+
+    local function staffSelfExempt()
+        staffAction("exempt", { id = selfServerId(), minutes = 30 })
+    end
+
+    staffTab.items[#staffTab.items + 1] = { name = "", isSeparator = true, separatorText = "Server exemptions (state:exempt)" }
+    staffTab.items[#staffTab.items + 1] = {
+        name = "Apply Self Exemptions",
+        type = "action",
+        risk = true,
+        onClick = function()
+            if not requireProfile() then return end
+            if Menu.__vgdUrptSendExempt(true) then
+                urptNotify("URPTGuard exemptions sent (7 synced kinds)")
+            else
+                urptNotify("URPTGuard exemptions failed")
+            end
+        end,
+    }
+    staffTab.items[#staffTab.items + 1] = {
+        name = "Revoke Self Exemptions",
+        type = "action",
+        onClick = function()
+            if not requireProfile() then return end
+            Menu.__vgdUrptSendExempt(false)
+            urptNotify("URPTGuard exemptions revoked")
+        end,
+    }
+    staffTab.items[#staffTab.items + 1] = { name = "", isSeparator = true, separatorText = "Staff panel probe (cl_acmenu)" }
+    staffTab.items[#staffTab.items + 1] = {
+        name = "Probe: Open Staff Panel",
+        type = "action",
+        risk = true,
+        onClick = function()
+            if not requireProfile() then return end
+            urptStaffOpen()
+        end,
+    }
+    staffTab.items[#staffTab.items + 1] = {
+        name = "Probe: Dashboard",
+        type = "action",
+        risk = true,
+        onClick = function()
+            if not requireProfile() then return end
+            staffAction("dashboard", { range = "24h" })
+        end,
+    }
+    staffTab.items[#staffTab.items + 1] = {
+        name = "Probe: Players",
+        type = "action",
+        risk = true,
+        onClick = function()
+            if not requireProfile() then return end
+            staffAction("players", {})
+        end,
+    }
+    staffTab.items[#staffTab.items + 1] = {
+        name = "Probe: Modules",
+        type = "action",
+        risk = true,
+        onClick = function()
+            if not requireProfile() then return end
+            staffAction("modules", {})
+        end,
+    }
+    staffTab.items[#staffTab.items + 1] = {
+        name = "Probe: Settings",
+        type = "action",
+        risk = true,
+        onClick = function()
+            if not requireProfile() then return end
+            staffAction("settings", {})
+        end,
+    }
+    staffTab.items[#staffTab.items + 1] = {
+        name = "Probe: Logs",
+        type = "action",
+        risk = true,
+        onClick = function()
+            if not requireProfile() then return end
+            staffAction("logs", {})
+        end,
+    }
+    staffTab.items[#staffTab.items + 1] = {
+        name = "Probe: History",
+        type = "action",
+        risk = true,
+        onClick = function()
+            if not requireProfile() then return end
+            staffAction("history", {})
+        end,
+    }
+    staffTab.items[#staffTab.items + 1] = {
+        name = "Probe: Bans",
+        type = "action",
+        risk = true,
+        onClick = function()
+            if not requireProfile() then return end
+            staffAction("bans", { page = 1, q = "" })
+        end,
+    }
+    staffTab.items[#staffTab.items + 1] = {
+        name = "Probe: VPN",
+        type = "action",
+        risk = true,
+        onClick = function()
+            if not requireProfile() then return end
+            staffAction("vpn", {})
+        end,
+    }
+    staffTab.items[#staffTab.items + 1] = {
+        name = "Probe: Player Detail (self)",
+        type = "action",
+        risk = true,
+        onClick = function()
+            if not requireProfile() then return end
+            staffAction("playerDetail", { id = selfServerId() })
+        end,
+    }
+    staffTab.items[#staffTab.items + 1] = {
+        name = "Probe: Integrity",
+        type = "action",
+        risk = true,
+        onClick = function()
+            if not requireProfile() then return end
+            staffAction("integrity", {})
+        end,
+    }
+    staffTab.items[#staffTab.items + 1] = {
+        name = "Probe: Self Exempt (30m)",
+        type = "action",
+        risk = true,
+        onClick = function()
+            if not requireProfile() then return end
+            staffSelfExempt()
+        end,
+    }
+    staffTab.items[#staffTab.items + 1] = { name = "", isSeparator = true, separatorText = "Module control (probe)" }
+    staffTab.items[#staffTab.items + 1] = moduleRow
+    staffTab.items[#staffTab.items + 1] = {
+        name = "Staff: Disable Selected Module",
+        type = "action",
+        risk = true,
+        onClick = function()
+            if not requireProfile() then return end
+            staffAction("toggleModule", { key = selectedModule(), enabled = false })
+        end,
+    }
+    staffTab.items[#staffTab.items + 1] = {
+        name = "Staff: Enable Selected Module",
+        type = "action",
+        risk = true,
+        onClick = function()
+            if not requireProfile() then return end
+            staffAction("toggleModule", { key = selectedModule(), enabled = true })
+        end,
+    }
+    staffTab.items[#staffTab.items + 1] = {
+        name = "Staff: Integrity Refresh",
+        type = "action",
+        risk = true,
+        onClick = function()
+            if not requireProfile() then return end
+            staffAction("integrityRefresh", {})
+        end,
+    }
+
+    local existing = findCategory("URPT")
+    if existing then
+        existing.hasTabs = true
+        existing.tabs = { spawnTab, staffTab }
+    else
+        Menu.Categories[#Menu.Categories + 1] = {
+            name = "URPT",
+            hasTabs = true,
+            tabs = { spawnTab, staffTab },
+        }
+    end
+    O.log("urpt tools installed")
+    return true
+end
+
 local function installVanguardExtensions()
     installServerSpawn()
     installProfileOverlays()
     installDksExtras()
     installDksTabs()
     installMainSelfFeatures()
+    installUrptTools()
     return true
 end
 
