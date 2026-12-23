@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-2792"
+Menu.BuildTag = "B-2996"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -5736,7 +5736,7 @@ local function ToggleThrowVehicle(enable)
         local ANIM_NAME = "hands_up_idle_a_player_one"
         local CARRYBOX_ANIM_DICT = "anim@heists@box_carry@"
         local CARRYBOX_ANIM_NAME = "idle"
-        local CARRYBOX_ANIM_FLAG = 49
+        local CARRYBOX_ANIM_FLAG = 50
         local HANDSUP_ANIM_FLAG = 50
         local CARRYBOX_EMOTE_INDEX = 2
         local GRAB_KEY = 38 -- E
@@ -5857,6 +5857,247 @@ local function ToggleThrowVehicle(enable)
             return 1
         end
 
+        -- Carry emote driver. The executor sandbox cannot reliably stream the
+        -- Heists box-carry dictionary: RequestAnimDict from this VM either
+        -- blocks or never exposes HasAnimDictLoaded, which leaves the ped
+        -- empty-handed under the car. The loader's attach-animation module
+        -- solved the same problem by running the streaming wait and the task
+        -- in a normal resource VM through Susano.InjectResource. This driver
+        -- follows that route: the executor owns the carry state and stamps a
+        -- per-session entity-decor token; the host thread streams the dict,
+        -- clears once, plays the task, and re-lays it only when it is gone.
+        -- A token change or token 0 ends the host loop. When no injectable
+        -- host or decor channel exists, the local executor path below remains
+        -- the fallback and does not depend on this driver.
+        local CARRY_ANIM_HOSTS = {
+            "ox_lib", "ox_inventory", "qb-core", "qbx_core", "es_extended",
+            "esx_legacy", "chat", "pma-voice", "interact", "ox_target",
+            "qb-target", "screenshot-basic",
+        }
+        local CARRY_ANIM_HOST_BLOCK = {
+            "wave", "shield", "anticheat", "anti_cheat", "anti-cheat", "guard",
+            "eagle", "phoenix", "electron", "raven", "reaper", "safire",
+            "infinitum", "reason", "fiveguard", "monitor", "main",
+        }
+        local CARRY_ANIM_HOST_MS = 600000
+        local CARRY_ANIM_HOST_CONFIRM_MS = 1500
+        local carryAnimDecorKey = nil
+        local carryAnimReadyKey = nil
+        local carryAnimToken = 0
+        local carryAnimHostQueued = false
+        local carryAnimHostConfirmed = false
+        local carryAnimHostAt = 0
+
+        local function carryAnimHostAllowed(name)
+            if type(name) ~= "string" or name == "" then return false end
+            local lower = string.lower(name)
+            for i = 1, #CARRY_ANIM_HOST_BLOCK do
+                if string.find(lower, CARRY_ANIM_HOST_BLOCK[i], 1, true) then
+                    return false
+                end
+            end
+            return true
+        end
+
+        local function carryAnimHostResource()
+            local api = rawget(_G, "Susano")
+            if type(api) ~= "table" or type(api.InjectResource) ~= "function" then
+                return nil
+            end
+            if type(api.GetInjectableResources) == "function" then
+                local ok, list = pcall(api.GetInjectableResources)
+                if ok and type(list) == "table" then
+                    local available = {}
+                    for i = 1, #list do
+                        if type(list[i]) == "string" then available[list[i]] = true end
+                    end
+                    for i = 1, #CARRY_ANIM_HOSTS do
+                        local name = CARRY_ANIM_HOSTS[i]
+                        if available[name] and carryAnimHostAllowed(name) then
+                            return name
+                        end
+                    end
+                    for i = 1, #list do
+                        local name = list[i]
+                        if carryAnimHostAllowed(name) then return name end
+                    end
+                end
+                return nil
+            end
+            if type(GetResourceState) == "function" then
+                for i = 1, #CARRY_ANIM_HOSTS do
+                    local name = CARRY_ANIM_HOSTS[i]
+                    if carryAnimHostAllowed(name) then
+                        local ok, state = pcall(GetResourceState, name)
+                        if ok and state == "started" then return name end
+                    end
+                end
+            end
+            return "any"
+        end
+
+        local function carryAnimKeys()
+            if not carryAnimDecorKey then
+                local suffix = string.format("%08x",
+                    math.floor(math.random(0, 2147483647)))
+                carryAnimDecorKey = "__vgta_" .. suffix
+                carryAnimReadyKey = carryAnimDecorKey .. "_r"
+                if type(DecorRegister) == "function" then
+                    pcall(DecorRegister, carryAnimDecorKey, 3)
+                    pcall(DecorRegister, carryAnimReadyKey, 3)
+                end
+            end
+            return carryAnimDecorKey, carryAnimReadyKey
+        end
+
+        local function stampCarryAnimToken(token, ready)
+            local ped = PlayerPedId()
+            if not ped or ped == 0 or not DoesEntityExist(ped) then return false end
+            if type(DecorSetInt) ~= "function" or type(DecorGetInt) ~= "function" then
+                return false
+            end
+            local key, readyKey = carryAnimKeys()
+            local ok = pcall(DecorSetInt, ped, key, token or 0)
+            if ok and ready ~= nil then
+                pcall(DecorSetInt, ped, readyKey, ready)
+            end
+            return ok
+        end
+
+        local function carryAnimHostReady(token)
+            local ped = PlayerPedId()
+            if not ped or ped == 0 or not DoesEntityExist(ped) then return false end
+            if type(DecorGetInt) ~= "function" then return false end
+            local _, readyKey = carryAnimKeys()
+            local ok, value = pcall(DecorGetInt, ped, readyKey)
+            return ok and value == token
+        end
+
+        local function carryAnimHostCode(dict, clip, flag, token, key, readyKey)
+            return string.format([==[
+local token = %d
+local key = %q
+local readyKey = %q
+local dict = %q
+local clip = %q
+local flag = %d
+local untilAt = GetGameTimer() + %d
+
+if type(DecorRegister) == "function" then
+    pcall(DecorRegister, key, 3)
+    pcall(DecorRegister, readyKey, 3)
+end
+
+local function currentToken()
+    if type(DecorGetInt) ~= "function" then return token end
+    local ok, value = pcall(DecorGetInt, PlayerPedId(), key)
+    if ok and type(value) == "number" then return value end
+    return token
+end
+
+if currentToken() ~= token then return end
+
+-- Arrival handshake: the executor only trusts the host task once this chunk
+-- has actually run in the target resource VM. A queue that never dispatches
+-- is caught by the executor and falls back to its local path.
+if type(DecorSetInt) == "function" then
+    pcall(DecorSetInt, PlayerPedId(), readyKey, token)
+end
+
+CreateThread(function()
+    local started = false
+    while GetGameTimer() < untilAt do
+        if currentToken() ~= token then return end
+        local ped = PlayerPedId()
+        if not ped or ped == 0 or not DoesEntityExist(ped) then return end
+        local loaded = false
+        if type(HasAnimDictLoaded) == "function" then
+            local okLoaded, value = pcall(HasAnimDictLoaded, dict)
+            loaded = okLoaded and value == true
+        end
+        if not loaded then
+            if type(RequestAnimDict) == "function" then
+                pcall(RequestAnimDict, dict)
+            end
+            Wait(100)
+        else
+            local playing = false
+            if type(IsEntityPlayingAnim) == "function" then
+                local okPlay, value =
+                    pcall(IsEntityPlayingAnim, ped, dict, clip, 3)
+                playing = okPlay and value == true
+            end
+            if not playing then
+                if not started then
+                    started = true
+                    pcall(ClearPedTasks, ped)
+                    Wait(0)
+                    if currentToken() ~= token then return end
+                    ped = PlayerPedId()
+                    if not ped or ped == 0 or not DoesEntityExist(ped) then
+                        return
+                    end
+                end
+                pcall(TaskPlayAnim, ped, dict, clip,
+                    8.0, -8.0, -1, flag, 0, false, false, false)
+            end
+            Wait(100)
+        end
+    end
+end)
+]==], token, key, readyKey, dict, clip, flag, CARRY_ANIM_HOST_MS)
+        end
+
+        local function stopCarryAnimDriver()
+            if not carryAnimHostQueued then return end
+            carryAnimToken = carryAnimToken + 1
+            if carryAnimToken > 1000000000 then carryAnimToken = 1 end
+            stampCarryAnimToken(0, 0)
+            carryAnimHostQueued = false
+            carryAnimHostConfirmed = false
+            carryAnimHostAt = 0
+        end
+
+        local function startCarryAnimDriver()
+            local host = carryAnimHostResource()
+            if not host then return false end
+            if type(DecorSetInt) ~= "function" or type(DecorGetInt) ~= "function" then
+                return false
+            end
+            local api = rawget(_G, "Susano")
+            if type(api) ~= "table" or type(api.InjectResource) ~= "function" then
+                return false
+            end
+            local key, readyKey = carryAnimKeys()
+            carryAnimToken = carryAnimToken + 1
+            if carryAnimToken > 1000000000 then carryAnimToken = 1 end
+            local token = carryAnimToken
+            if not stampCarryAnimToken(token, 0) then return false end
+            local flag = animEmote == CARRYBOX_EMOTE_INDEX
+                and CARRYBOX_ANIM_FLAG or HANDSUP_ANIM_FLAG
+            local code = carryAnimHostCode(animDict, animName, flag, token, key, readyKey)
+            local injectionType = api.InjectionType
+            local ok, result
+            if type(injectionType) == "table"
+                and injectionType.NEW_THREAD ~= nil then
+                ok, result = pcall(api.InjectResource, host, code,
+                    injectionType.NEW_THREAD)
+            else
+                ok, result = pcall(api.InjectResource, host, code)
+            end
+            if not ok or result == false then
+                stampCarryAnimToken(0, 0)
+                carryAnimHostQueued = false
+                carryAnimHostConfirmed = false
+                carryAnimHostAt = 0
+                return false
+            end
+            carryAnimHostQueued = true
+            carryAnimHostConfirmed = false
+            carryAnimHostAt = 0
+            return true
+        end
+
         -- Restart the pose only when the row option actually changes, so the
         -- streamer load and the 500 ms re-task cadence run unchanged for either
         -- clip. A switch mid-carry clears the old task once and plays the new
@@ -5873,6 +6114,11 @@ local function ToggleThrowVehicle(enable)
             animReady = false
             lastAnimTaskAt = 0
             animCleared = false
+            if holdingEntity then
+                if not startCarryAnimDriver() then
+                    stopCarryAnimDriver()
+                end
+            end
         end
 
         local function nowMs()
@@ -6010,15 +6256,13 @@ local function ToggleThrowVehicle(enable)
             carryOffsetZ = CARRY_Z
             carryMinZ = -0.6
             invalidatePreview()
+            stopCarryAnimDriver()
             pcall(ClearPedTasks, ped)
         end
 
-        -- Both clips share the same blend and full-body task. Hands-up keeps
-        -- the proven flag 50 (hold last frame + upper body + secondary).
-        -- Box-carry is a looping idle: flag 49 (loop + upper body + secondary)
-        -- lets the clip repeat instead of stopping on its last frame like the
-        -- old flag-50 path did for that clip. The clip is whichever the row's
-        -- emote option chose.
+        -- Both clips share the reference's proven call: 8.0 blend in, -8.0
+        -- blend out, -1 duration, flag 50 (hold last frame + upper body +
+        -- secondary). The clip is whichever the row's emote option chose.
         local function playCarryAnim(ped)
             local flag = animEmote == CARRYBOX_EMOTE_INDEX
                 and CARRYBOX_ANIM_FLAG or HANDSUP_ANIM_FLAG
@@ -6048,6 +6292,20 @@ local function ToggleThrowVehicle(enable)
         local function updateCarryAnim(ped)
             local now = nowMs()
             syncCarryEmote()
+            if carryAnimHostQueued then
+                if carryAnimHostConfirmed or carryAnimHostReady(carryAnimToken) then
+                    carryAnimHostConfirmed = true
+                    return
+                end
+                if carryAnimHostAt == 0 then carryAnimHostAt = now end
+                if now == 0
+                    or now - carryAnimHostAt < CARRY_ANIM_HOST_CONFIRM_MS then
+                    return
+                end
+                -- The host queue never dispatched: cancel it and let the local
+                -- path below carry the pose instead of waiting silently.
+                stopCarryAnimDriver()
+            end
             if not animReady then
                 if type(HasAnimDictLoaded) ~= "function" then
                     animReady = true
@@ -6865,6 +7123,8 @@ local function ToggleThrowVehicle(enable)
             holdingEntity = true
             heldEntity = entity
             nextControlRequestAt = 0
+            stopCarryAnimDriver()
+            animEmote = nil
             syncCarryEmote()
             animReady = false
             lastAnimTaskAt = 0
@@ -7070,6 +7330,7 @@ local function ToggleThrowVehicle(enable)
             -- releaseHeld already set this pair; repeat it after the impulse
             -- in case a build clears the pair when the entity starts moving.
             pcall(SetEntityNoCollisionEntity, entity, ped, false)
+            stopCarryAnimDriver()
             pcall(ClearPedTasks, ped)
             -- The impulse is applied on this frame. Anchor the recording at
             -- the belly's position right here, then sample its real path on the
@@ -7285,6 +7546,7 @@ local function ToggleThrowVehicle(enable)
         heldEntity = nil
         nextControlRequestAt = 0
         invalidatePreview()
+        stopCarryAnimDriver()
         pcall(ClearPedTasks, PlayerPedId())
     end)
 end
@@ -17513,9 +17775,10 @@ end
 -- ---------------------------------------------------------------------------
 -- One click on a selected player. The local ped is placed behind the victim,
 -- the selected melee clip pair is played with TaskPlayAnim (local attacker,
--- remote victim), and the killing damage is applied through ApplyDamageToPed
--- at the clip's impact frame. The victim is never moved by this action and an
--- active Attach Player row on the same target is left untouched.
+-- remote victim), and the killing damage is delivered at the impact frame by
+-- ShootSingleBulletBetweenCoords with the ignored WEAPON_SNOWBALL carrier.
+-- The victim is never moved by this action and an active Attach Player row on
+-- the same target is left untouched.
 --
 -- Modes (Babayaga toggle_selector):
 --   Knife      melee@knife@streamed_core / plyr_knife_stealth_kill
@@ -17523,9 +17786,11 @@ end
 --   Punch      melee@unarmed@streamed_core / plyr_stealth_kill_unarmed_a
 --
 -- No TASK_STEALTH_KILL and no remote CLEAR_PED_TASKS: both are the WaveShield
--- clearPedTasksEvent / weaponDamageEvent surfaces. ApplyDamageToPed carries
--- weaponType 0, which weaponDamageEvent ignores. The victim clip is routed to
--- the target's own client through the standard scripted-task RPC.
+-- clearPedTasksEvent / weaponDamageEvent surfaces. The bullet carrier is a
+-- snowball hash, which weaponDamageEvent ignores outright, so the server
+-- applies the hit without the spoofed-bullet or super-punch branches firing.
+-- The victim clip is routed to the target's own client through the standard
+-- scripted-task RPC.
 --
 -- If the target is in a vehicle, both the victim and the local ped are asked
 -- to leave first. Self state is restored on every exit; the target is never
@@ -17759,6 +18024,32 @@ function Menu.BabayagaStart(serverId)
                 pcall(SetCurrentPedWeapon, me, weaponHash, true)
             end
 
+            local damageWeaponHash = 126349499
+            if type(GetHashKey) == "function" then
+                local hashOk, resolvedHash = pcall(GetHashKey, "WEAPON_SNOWBALL")
+                if hashOk and type(resolvedHash) == "number" and resolvedHash ~= 0 then
+                    damageWeaponHash = resolvedHash
+                end
+            end
+            if type(RequestWeaponAsset) == "function" then
+                local assetLoaded = false
+                if type(HasWeaponAssetLoaded) == "function" then
+                    local okLoaded, loaded = pcall(HasWeaponAssetLoaded, damageWeaponHash)
+                    assetLoaded = okLoaded and (loaded == true or loaded == 1)
+                end
+                if not assetLoaded then
+                    pcall(RequestWeaponAsset, damageWeaponHash, 31, 0)
+                    if type(HasWeaponAssetLoaded) == "function" then
+                        local weaponDeadline = GetGameTimer() + 1500
+                        while GetGameTimer() < weaponDeadline do
+                            local okCheck, isLoaded = pcall(HasWeaponAssetLoaded, damageWeaponHash)
+                            if okCheck and (isLoaded == true or isLoaded == 1) then break end
+                            Wait(25)
+                        end
+                    end
+                end
+            end
+
             local function restoreSelf()
                 local selfPed = PlayerPedId()
                 if not DoesEntityExist(selfPed) then return end
@@ -17777,6 +18068,39 @@ function Menu.BabayagaStart(serverId)
                 if gaveWeapon and weaponHash ~= 0 and type(RemoveWeaponFromPed) == "function" then
                     pcall(RemoveWeaponFromPed, selfPed, weaponHash)
                 end
+            end
+
+            local function dealDamage()
+                local hit = nil
+                if type(GetPedBoneCoords) == "function" then
+                    local okBone, bone = pcall(GetPedBoneCoords, ped, 24818, 0.0, 0.0, 0.0)
+                    if okBone and bone and bone.x and bone.y and bone.z then
+                        hit = bone
+                    end
+                end
+                if not hit then
+                    local okCoords, coords = pcall(GetEntityCoords, ped)
+                    if not okCoords or not coords or not coords.x then return false end
+                    hit = { x = coords.x, y = coords.y, z = coords.z + 0.25 }
+                end
+                local shooter = PlayerPedId()
+                if not DoesEntityExist(shooter) then return false end
+                local okSrc, src = pcall(GetEntityCoords, shooter)
+                if not okSrc or not src or not src.x then return false end
+                local ox, oy, oz = src.x, src.y, src.z + 0.55
+                if type(GetOffsetFromEntityInWorldCoords) == "function" then
+                    local okOff, off = pcall(GetOffsetFromEntityInWorldCoords,
+                        shooter, 0.25, 0.45, 0.55)
+                    if okOff and off and off.x and off.y and off.z then
+                        ox, oy, oz = off.x, off.y, off.z
+                    end
+                end
+                if type(ShootSingleBulletBetweenCoords) ~= "function" then return false end
+                return pcall(ShootSingleBulletBetweenCoords,
+                    ox, oy, oz,
+                    hit.x, hit.y, hit.z,
+                    1000, true, damageWeaponHash, shooter,
+                    false, true, 1000.0)
             end
 
             -- Re-seat the local ped behind the live target immediately before
@@ -17869,15 +18193,12 @@ function Menu.BabayagaStart(serverId)
                         notify("Babayaga: target moved")
                         break
                     end
-                    if type(ApplyDamageToPed) == "function" then
-                        pcall(ApplyDamageToPed, ped, 1000, false, true)
+                    if not dealDamage() then
+                        notify("Babayaga: damage unavailable")
                     end
                 end
 
                 if type(IsPedDeadOrDying) == "function" and IsPedDeadOrDying(ped, true) then
-                    break
-                end
-                if type(IsPedRagdoll) == "function" and IsPedRagdoll(ped) then
                     break
                 end
                 if now - startedAt >= duration + 350 then break end
@@ -20418,19 +20739,22 @@ end
 -- Launch Player [#2] - networked rocket chassis.
 --
 -- Reference behaviour: a sports car is spawned under the target, flipped
--- upside down, held for 2.8 s, then fired straight up. Direct ped writes do
--- not replicate, so this engine keeps the part that does: the car is created
--- as a networked mission vehicle (isNetwork=true, netMissionEntity=true),
--- its network id is pinned to this client (EnsureNetworked canMigrate=false),
--- and only the car's transform is driven. The car's rise replicates; the
--- target's own client resolves collision against its ped and throws it.
+-- upside down and fired straight up. Direct ped writes do not replicate, so
+-- this engine keeps the part that does: the car is created as a networked
+-- mission vehicle (isNetwork=true, netMissionEntity=true), its network id is
+-- pinned to this client (EnsureNetworked canMigrate=false), and only the car's
+-- transform is driven. The car's rise replicates; the target's own client
+-- resolves collision against its ped and throws it.
 --
--- Placement re-anchors after model load and mirrors the reference: spawn at
--- z-2.5, place at z-1.4 with pitch 180 and the live target heading, hold at
--- z-1.2 while tracking the live target every frame for RocketHoldMs, then
--- unfreeze, snap to z-0.9, apply the upward impulse and set the upward
--- velocity. The spawned car stays alive for RocketLifeMs after release before
--- mission-flagged cleanup.
+-- Instant launch is the default: after the settle yield (RocketSettleMs=0),
+-- the carrier is snapped straight to z-0.9 with pitch 180 and the live target
+-- heading, then receives the upward impulse and velocity on the same pass.
+-- There is no place/hold dwell by default, so a moving target cannot walk out
+-- before the launch fires. Setting RocketHoldMs > 0 restores the optional
+-- reference hold: place at z-1.4, hold at z-1.2 while tracking the live target
+-- every frame, then unfreeze and snap to z-0.9 before release. Placement
+-- re-anchors after model load; spawn stays at z-2.5. The spawned car stays
+-- alive for RocketLifeMs after release before mission-flagged cleanup.
 --
 -- There is no blast fallback: a refused spawn, lost target, refused control
 -- or missed lift returns a named failure and never fires the other method.
@@ -20446,17 +20770,20 @@ end
 -- entityCreating; a receiving client that ignores collision against the
 -- networked car sees no lift; collision, fall and landing damage apply to the
 -- victim; the server still observes the entity, its transform and velocity
--- syncs, and deletion even while players do not render the carrier.
+-- syncs, and deletion even while players do not render the carrier. The
+-- instant default writes the 90 m/s launch velocity in the early post-spawn
+-- window, so a velocity probe sampling +100..+300 ms is no longer avoided by a
+-- hold; RocketHoldMs > 0 restores that dwell at the cost of launch latency.
 -- ---------------------------------------------------------------------------
 LAUNCH.rocketModels        = { "adder", "zentorno" }
-Menu.RocketHoldMs          = 2800
+Menu.RocketHoldMs          = 0
 Menu.RocketSpawnDepth      = 2.5
 Menu.RocketPlaceDepth      = 1.4
 Menu.RocketHoldDepth       = 1.2
 Menu.RocketLaunchDepth     = 0.9
 Menu.RocketForce           = 140000.0
 Menu.RocketSpeed           = 90.0
-Menu.RocketSettleMs        = 50
+Menu.RocketSettleMs        = 0
 Menu.RocketVerifyMs        = 1200
 Menu.RocketLifeMs          = 4500
 Menu.RocketMinRise         = 2.5
@@ -20565,9 +20892,9 @@ end
 function LAUNCH.carrierRocket(ped, veh, opts)
     opts = type(opts) == "table" and opts or {}
     local settle = math.max(0, math.floor(tonumber(opts.settle)
-        or tonumber(Menu.RocketSettleMs) or 50))
+        or tonumber(Menu.RocketSettleMs) or 0))
     local holdMs = math.max(0, math.floor(tonumber(opts.holdMs)
-        or tonumber(Menu.RocketHoldMs) or 2800))
+        or tonumber(Menu.RocketHoldMs) or 0))
     local placeDepth = tonumber(Menu.RocketPlaceDepth) or 1.4
     local holdDepth = tonumber(opts.holdDepth)
         or tonumber(Menu.RocketHoldDepth) or 1.2
@@ -20592,30 +20919,39 @@ function LAUNCH.carrierRocket(ped, veh, opts)
     pcall(SetEntityCollision, veh, true, true)
     pcall(FreezeEntityPosition, veh, false)
     pcall(ActivatePhysics, veh)
-    if not LAUNCH.carrierSnap(ped, veh, placeDepth) then
-        return false, "Target invalid"
-    end
-    pcall(FreezeEntityPosition, veh, true)
-    local holdUntil = (GetGameTimer() or 0) + holdMs
-    while true do
+    if holdMs > 0 then
+        -- Optional reference dwell: place, freeze and track the target every
+        -- frame before release. The default holdMs=0 skips this block and goes
+        -- straight to the launch snap.
+        if not LAUNCH.carrierSnap(ped, veh, placeDepth) then
+            return false, "Target invalid"
+        end
+        pcall(FreezeEntityPosition, veh, true)
+        local holdUntil = (GetGameTimer() or 0) + holdMs
+        while true do
+            if not LAUNCH.exists(ped) then return false, "Target lost" end
+            if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
+                return false, "Target died"
+            end
+            if not LAUNCH.exists(veh) then return false, "Vehicle lost" end
+            if not LAUNCH.carrierSnap(ped, veh, holdDepth) then
+                return false, "Target invalid"
+            end
+            if (GetGameTimer() or 0) >= holdUntil then break end
+            Wait(0)
+        end
         if not LAUNCH.exists(ped) then return false, "Target lost" end
         if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
             return false, "Target died"
         end
         if not LAUNCH.exists(veh) then return false, "Vehicle lost" end
-        if not LAUNCH.carrierSnap(ped, veh, holdDepth) then
-            return false, "Target invalid"
-        end
-        if holdMs == 0 or (GetGameTimer() or 0) >= holdUntil then break end
-        Wait(0)
+        if not LAUNCH.carrierControl(veh, nil) then return false, "Control refused" end
+        pcall(FreezeEntityPosition, veh, false)
+    else
+        -- Instant path: no place/freeze/hold snaps, only the control guard is
+        -- repeated immediately before the single launch snap.
+        if not LAUNCH.carrierControl(veh, nil) then return false, "Control refused" end
     end
-    if not LAUNCH.exists(ped) then return false, "Target lost" end
-    if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
-        return false, "Target died"
-    end
-    if not LAUNCH.exists(veh) then return false, "Vehicle lost" end
-    if not LAUNCH.carrierControl(veh, nil) then return false, "Control refused" end
-    pcall(FreezeEntityPosition, veh, false)
     if not LAUNCH.carrierSnap(ped, veh, launchDepth) then
         return false, "Target invalid"
     end
@@ -44587,9 +44923,10 @@ local FA = (function(O,S,B)
 --   isNetwork -> hide chassis -> EnsureNetworked -> settle -> snap ->
 --   NetworkExplodeVehicle) through H.nl; [#2] runs Menu.RocketLaunchPed
 --   through H.rl (one networked adder chassis spawned at z-2.5, hidden,
---   flipped, held 2.8 s at z-1.2, then launched at 140000 N + 90 m/s; a failed
---   lift is named and never falls back to blasts). Hide chassis =
---   LAUNCH.hideChassis: NetworkSetEntityInvisibleToNetwork(veh, true) +
+--   flipped and snapped straight to z-0.9 then launched at 140000 N + 90 m/s
+--   without a hold by default; RocketHoldMs > 0 restores an optional z-1.4 ->
+--   z-1.2 dwell; a failed lift is named and never falls back to blasts).
+--   Hide chassis = LAUNCH.hideChassis: NetworkSetEntityInvisibleToNetwork(veh, true) +
 --   SetEntityVisible(veh, false, false), reapplied once the net id is pinned.
 --   Both engines own their threads; no force or velocity write
 --   ever targets the victim ped. The target outline is one red entity draw
@@ -75196,7 +75533,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-23-r267"
+local MENU_REV = "2026-12-23-r270"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
