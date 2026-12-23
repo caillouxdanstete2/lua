@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-3367"
+Menu.BuildTag = "B-3476"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -5804,7 +5804,7 @@ local function ToggleThrowVehicle(enable)
         local animReady = false
         local lastAnimTaskAt = 0
         local lastAnimRequestAt = 0
-        local animCleared = false
+        local animFirstRequestAt = 0
         local animEmote = nil
         local animDict = ANIM_DICT
         local animName = ANIM_NAME
@@ -5858,325 +5858,26 @@ local function ToggleThrowVehicle(enable)
             return 1
         end
 
-        -- Carry emote driver. The executor sandbox cannot reliably stream the
-        -- Heists box-carry dictionary: RequestAnimDict from this VM either
-        -- blocks or never exposes HasAnimDictLoaded, which leaves the ped
-        -- empty-handed under the car. A normal resource VM can stream it, so
-        -- the start chunk is queued through Susano.InjectResource. The host
-        -- owns its own cancel token in a random _G slot: a new start chunk
-        -- overwrites the slot with a new token, and a stop chunk clears it.
-        -- Cross-VM cancellation never depends on entity decorators, which may
-        -- read 0 in a resource VM. The decor slot is only an optional arrival
-        -- handshake; if it is unavailable the host still plays the pose.
-        local CARRY_ANIM_HOSTS = {
-            "ox_lib", "ox_inventory", "qb-core", "qbx_core", "es_extended",
-            "esx_legacy", "chat", "pma-voice", "interact", "ox_target",
-            "qb-target", "screenshot-basic",
-        }
-        local CARRY_ANIM_HOST_BLOCK = {
-            "wave", "shield", "anticheat", "anti_cheat", "anti-cheat", "guard",
-            "eagle", "phoenix", "electron", "raven", "reaper", "safire",
-            "infinitum", "reason", "fiveguard", "monitor", "main",
-        }
-        local CARRY_ANIM_HOST_MS = 600000
-        local CARRY_ANIM_HOST_CONFIRM_MS = 1500
+        -- Carry emote. The executor thread that owns the carry requests the
+        -- dictionary and lays the pose itself, exactly like the working
+        -- reference and the No Clip repair loop. The previous host driver
+        -- queued Susano.InjectResource and waited 1.5 s for an optional
+        -- decorator ack; a host that never ran plus a local path blocked by
+        -- HasAnimDictLoaded left the car overhead with no clip. This path has
+        -- no host, no decorator, no injection and no wait: request on the
+        -- grab frame, then lay the clip as soon as the dictionary reports
+        -- loaded, or force a TaskPlayAnim every 500 ms if the streamer query
+        -- never reports true in this VM. TaskPlayAnim against a dictionary
+        -- that finished loading between polls is what starts the pose.
         local CARRY_ANIM_REQUEST_MS = 500
         local CARRY_ANIM_RETASK_MS = 500
-        local carryAnimDecorKey = nil
-        local carryAnimLoopKey = nil
-        local carryAnimHost = nil
-        local carryAnimToken = 0
-        local carryAnimHostQueued = false
-        local carryAnimHostConfirmed = false
-        local carryAnimHostFallback = false
-        local carryAnimHostAt = 0
-        local lastCarryHostTryAt = 0
 
-        local function carryAnimHostAllowed(name)
-            if type(name) ~= "string" or name == "" then return false end
-            local lower = string.lower(name)
-            for i = 1, #CARRY_ANIM_HOST_BLOCK do
-                if string.find(lower, CARRY_ANIM_HOST_BLOCK[i], 1, true) then
-                    return false
-                end
-            end
-            return true
-        end
-
-        local function carryAnimHostCandidates()
-            local candidates, seen = {}, {}
-            local function add(name)
-                if carryAnimHostAllowed(name) and not seen[name] then
-                    seen[name] = true
-                    candidates[#candidates + 1] = name
-                end
-            end
-            local api = rawget(_G, "Susano")
-            if type(api) ~= "table" or type(api.InjectResource) ~= "function" then
-                return candidates
-            end
-            local listed = false
-            if type(api.GetInjectableResources) == "function" then
-                local ok, list = pcall(api.GetInjectableResources)
-                if ok and type(list) == "table" then
-                    listed = true
-                    local available = {}
-                    for i = 1, #list do
-                        if type(list[i]) == "string" then available[list[i]] = true end
-                    end
-                    for i = 1, #CARRY_ANIM_HOSTS do
-                        local name = CARRY_ANIM_HOSTS[i]
-                        if available[name] then add(name) end
-                    end
-                    for i = 1, #list do add(list[i]) end
-                end
-            end
-            -- A resource outside GetInjectableResources can accept the queue
-            -- call yet never run the chunk. Only fall back to resource state
-            -- when the API does not publish a list at all.
-            if not listed and type(GetResourceState) == "function" then
-                for i = 1, #CARRY_ANIM_HOSTS do
-                    local name = CARRY_ANIM_HOSTS[i]
-                    if not seen[name] and carryAnimHostAllowed(name) then
-                        local ok, state = pcall(GetResourceState, name)
-                        if ok and state == "started" then add(name) end
-                    end
-                end
-            end
-            return candidates
-        end
-
-        local function carryAnimKeys()
-            if not carryAnimDecorKey then
-                local suffix = string.format("%08x",
-                    math.floor(math.random(0, 2147483647)))
-                carryAnimDecorKey = "__vgta_" .. suffix
-                carryAnimLoopKey = "__vgta_loop_" .. suffix
-                if type(DecorRegister) == "function" then
-                    pcall(DecorRegister, carryAnimDecorKey, 3)
-                end
-            end
-            return carryAnimDecorKey, carryAnimLoopKey
-        end
-
-        local function stampCarryAnimReady(value)
-            local ped = PlayerPedId()
-            if not ped or ped == 0 or not DoesEntityExist(ped) then return false end
-            if type(DecorSetInt) ~= "function" then return false end
-            local key = carryAnimKeys()
-            local ok = pcall(DecorSetInt, ped, key, value or 0)
-            return ok
-        end
-
-        local function carryAnimHostReady(token)
-            local ped = PlayerPedId()
-            if not ped or ped == 0 or not DoesEntityExist(ped) then return false end
-            if type(DecorGetInt) ~= "function" then return false end
-            local key = carryAnimKeys()
-            local ok, value = pcall(DecorGetInt, ped, key)
-            return ok and value == token
-        end
-
-        local function injectCarryCode(api, host, code)
-            local injectionType = api.InjectionType
-            local threadType = (type(injectionType) == "table"
-                and injectionType.NEW_THREAD) or api.NEW_THREAD
-            if threadType ~= nil then
-                return pcall(api.InjectResource, host, code, threadType)
-            end
-            return pcall(api.InjectResource, host, code)
-        end
-
-        -- Cancel chunk only clears the host-local token. Clearing the ped task
-        -- here would race a new host that already started the replacement
-        -- clip; callers clear tasks locally, and the next start chunk clears
-        -- once before playing.
-        local function carryAnimStopCode(loopKey)
-            return string.format("rawset(_G, %q, nil)\n", loopKey)
-        end
-
-        local function carryAnimHostCode(dict, clip, flag, token, loopKey, tokenKey)
-            return string.format([==[
-local token = %d
-local loopKey = %q
-local tokenKey = %q
-local dict = %q
-local clip = %q
-local flag = %d
-local untilAt = GetGameTimer() + %d
-local requestMs = %d
-local retaskMs = %d
-
-if type(DecorRegister) == "function" then
-    pcall(DecorRegister, tokenKey, 3)
-end
-
--- Host-local cancel token: shared only with later chunks injected into this
--- same resource VM. A new start overwrites it; a stop clears it. The decorator
--- is only an optional ready ack / secondary cancel; a 0 or unsupported decor
--- read never blocks the pose.
-rawset(_G, loopKey, token)
-
-if type(DecorSetInt) == "function" then
-    pcall(DecorSetInt, PlayerPedId(), tokenKey, token)
-end
-
--- Request the dictionary once before entering the poll loop. Re-requesting
--- it every frame/100 ms can reset the streamer and leave the clip unloaded;
--- the 500 ms request cadence below mirrors the No Clip pose repair loop.
-if type(RequestAnimDict) == "function" then
-    pcall(RequestAnimDict, dict)
-end
-
-CreateThread(function()
-    local started = false
-    local lastTaskAt = -1000
-    local lastRequestAt = GetGameTimer()
-    while GetGameTimer() < untilAt do
-        if rawget(_G, loopKey) ~= token then return end
-        local ped = PlayerPedId()
-        if not ped or ped == 0 or not DoesEntityExist(ped) then return end
-        if type(DecorGetInt) == "function" then
-            local okCancel, value = pcall(DecorGetInt, ped, tokenKey)
-            if okCancel and value == -token then return end
-        end
-        local loaded = false
-        if type(HasAnimDictLoaded) == "function" then
-            local okLoaded, value = pcall(HasAnimDictLoaded, dict)
-            loaded = okLoaded and value == true
-        end
-        if not loaded then
-            local now = GetGameTimer()
-            if now - lastRequestAt >= requestMs then
-                lastRequestAt = now
-                if type(RequestAnimDict) == "function" then
-                    pcall(RequestAnimDict, dict)
-                end
-            end
-            Wait(100)
-        else
-            local playing = false
-            if type(IsEntityPlayingAnim) == "function" then
-                local okPlay, value =
-                    pcall(IsEntityPlayingAnim, ped, dict, clip, 3)
-                playing = okPlay and value == true
-            end
-            if not playing then
-                if not started then
-                    started = true
-                    pcall(ClearPedTasks, ped)
-                    Wait(0)
-                    if rawget(_G, loopKey) ~= token then return end
-                    ped = PlayerPedId()
-                    if not ped or ped == 0 or not DoesEntityExist(ped) then
-                        return
-                    end
-                end
-                local now = GetGameTimer()
-                if now - lastTaskAt >= retaskMs then
-                    pcall(TaskPlayAnim, ped, dict, clip,
-                        8.0, -8.0, -1, flag, 1.0, false, false, false)
-                    lastTaskAt = GetGameTimer()
-                end
-            end
-            Wait(100)
-        end
-    end
-    if rawget(_G, loopKey) == token then rawset(_G, loopKey, nil) end
-end)
-]==], token, loopKey, tokenKey, dict, clip, flag, CARRY_ANIM_HOST_MS,
-                CARRY_ANIM_REQUEST_MS, CARRY_ANIM_RETASK_MS)
-        end
-
-        local function stopCarryAnimDriver()
-            if not carryAnimHostQueued then return end
-            local token = carryAnimToken
-            carryAnimToken = carryAnimToken + 1
-            if carryAnimToken > 1000000000 then carryAnimToken = 1 end
-            pcall(stampCarryAnimReady, -token)
-            local host = carryAnimHost
-            local api = rawget(_G, "Susano")
-            if host and type(api) == "table"
-                and type(api.InjectResource) == "function" then
-                local _, loopKey = carryAnimKeys()
-                pcall(injectCarryCode, api, host, carryAnimStopCode(loopKey))
-            end
-            carryAnimHost = nil
-            carryAnimHostQueued = false
-            carryAnimHostConfirmed = false
-            carryAnimHostFallback = false
-            carryAnimHostAt = 0
-        end
-
-        local function startCarryAnimDriver()
-            local api = rawget(_G, "Susano")
-            if type(api) ~= "table" or type(api.InjectResource) ~= "function" then
-                if carryAnimHostQueued then stopCarryAnimDriver() end
-                return false
-            end
-            local candidates = carryAnimHostCandidates()
-            local oldHost, oldQueued = carryAnimHost, carryAnimHostQueued
-            local oldToken = carryAnimToken
-            if #candidates == 0 then
-                if oldQueued then stopCarryAnimDriver() end
-                return false
-            end
-            local key, loopKey = carryAnimKeys()
-            carryAnimToken = carryAnimToken + 1
-            if carryAnimToken > 1000000000 then carryAnimToken = 1 end
-            local token = carryAnimToken
-            if oldQueued and oldToken > 0 then
-                pcall(stampCarryAnimReady, -oldToken)
-            else
-                pcall(stampCarryAnimReady, 0)
-            end
-            local flag = animEmote == CARRYBOX_EMOTE_INDEX
-                and CARRYBOX_ANIM_FLAG or HANDSUP_ANIM_FLAG
-            local code = carryAnimHostCode(animDict, animName, flag, token,
-                loopKey, key)
-            local injectedHost = nil
-            for i = 1, #candidates do
-                local host = candidates[i]
-                local ok, result = injectCarryCode(api, host, code)
-                if ok and result ~= false then
-                    injectedHost = host
-                    break
-                end
-            end
-            if not injectedHost then
-                if oldQueued and oldHost then
-                    pcall(stampCarryAnimReady, -oldToken)
-                    pcall(injectCarryCode, api, oldHost,
-                        carryAnimStopCode(loopKey))
-                else
-                    pcall(stampCarryAnimReady, 0)
-                end
-                carryAnimHost = nil
-                carryAnimHostQueued = false
-                carryAnimHostConfirmed = false
-                carryAnimHostFallback = false
-                carryAnimHostAt = 0
-                return false
-            end
-            -- A new start in the same host overwrites the host-local token.
-            -- A different host gets an explicit cancel for the old loop; the
-            -- cancel chunk never clears the ped task.
-            if oldQueued and oldHost and oldHost ~= injectedHost then
-                pcall(injectCarryCode, api, oldHost,
-                    carryAnimStopCode(loopKey))
-            end
-            carryAnimHost = injectedHost
-            carryAnimHostQueued = true
-            carryAnimHostConfirmed = false
-            carryAnimHostFallback = false
-            carryAnimHostAt = 0
-            return true
-        end
-
-        -- Restart the pose only when the row option actually changes, so the
-        -- streamer load and the 500 ms re-task cadence run unchanged for either
-        -- clip. A switch mid-carry clears the old task once and plays the new
-        -- clip as soon as its dictionary is loaded.
+        -- Restart the pose only when the row option actually changes so the
+        -- request/re-task cadence is not reset every frame. The first task is
+        -- sent only after the loaded check (or the first forced attempt), and
+        -- no ClearPedTasks precedes it: the reference plays this clip as a
+        -- secondary layer over the current task, and a same-frame clear has
+        -- no frame to settle before the new task is applied.
         local function syncCarryEmote()
             local choice = selectedEmote()
             if animEmote == choice then return end
@@ -6189,12 +5890,7 @@ end)
             animReady = false
             lastAnimTaskAt = 0
             lastAnimRequestAt = 0
-            animCleared = false
-            if holdingEntity then
-                if not startCarryAnimDriver() then
-                    stopCarryAnimDriver()
-                end
-            end
+            animFirstRequestAt = 0
         end
 
         local function nowMs()
@@ -6329,12 +6025,9 @@ end)
             animReady = false
             lastAnimTaskAt = 0
             lastAnimRequestAt = 0
-            animCleared = false
-            lastCarryHostTryAt = 0
             carryOffsetZ = CARRY_Z
             carryMinZ = -0.6
             invalidatePreview()
-            stopCarryAnimDriver()
             pcall(ClearPedTasks, ped)
         end
 
@@ -6345,6 +6038,7 @@ end)
         local function playCarryAnim(ped)
             local flag = animEmote == CARRYBOX_EMOTE_INDEX
                 and CARRYBOX_ANIM_FLAG or HANDSUP_ANIM_FLAG
+            lastAnimTaskAt = nowMs()
             pcall(TaskPlayAnim, ped, animDict, animName,
                 8.0, -8.0, -1, flag, 1.0, false, false, false)
         end
@@ -6359,86 +6053,64 @@ end)
             pcall(RequestAnimDict, animDict)
         end
 
-        -- The first pose is applied on a clean task slot. If the operator was
-        -- aiming or holding a weapon, the aim task owns the upper-body slot and
-        -- the hands-up clip can be silently ignored; one ClearPedTasks before
-        -- the first TaskPlayAnim releases it. Re-tasks do not clear again, so
-        -- the clip is not restarted every 500 ms.
-        local function startCarryAnim(ped)
-            if not animCleared then
-                animCleared = true
-                pcall(ClearPedTasks, ped)
-            end
-            playCarryAnim(ped)
+        local function carryAnimPlaying(ped)
+            if type(IsEntityPlayingAnim) ~= "function" then return false end
+            local ok, value =
+                pcall(IsEntityPlayingAnim, ped, animDict, animName, 3)
+            return ok and value == true
         end
 
+        -- The pose is laid directly in this VM. No ClearPedTasks runs before
+        -- the first TaskPlayAnim: the reference layers the clip with flag 50
+        -- over the existing task, and a same-frame clear can leave the new
+        -- task with no frame to take the skeleton. While the streamer query
+        -- says unloaded, a forced attempt is made every 500 ms; if a clip is
+        -- already playing, the attempt is skipped so it is never restarted.
         local function updateCarryAnim(ped)
             local now = nowMs()
             syncCarryEmote()
-            if carryAnimHostQueued and not carryAnimHostFallback then
-                if carryAnimHostConfirmed or carryAnimHostReady(carryAnimToken) then
-                    carryAnimHostConfirmed = true
-                    return
-                end
-                if carryAnimHostAt == 0 then carryAnimHostAt = now end
-                if now == 0
-                    or now - carryAnimHostAt < CARRY_ANIM_HOST_CONFIRM_MS then
-                    return
-                end
-                -- The optional decorator ack is unreadable on some builds. Do
-                -- not cancel a host chunk that may already be playing: let the
-                -- local path race beside it, and keep the host tracked so the
-                -- real stop/throw still clears its host-local token.
-                carryAnimHostFallback = true
-                lastCarryHostTryAt = now
-            elseif holdingEntity and carryAnimHost == nil and now > 0
-                and now - lastCarryHostTryAt >= 500 then
-                -- GetInjectableResources is a moving window. A grab that lands
-                -- while no safe host is captured keeps the local path alive
-                -- and starts the host driver as soon as one appears.
-                lastCarryHostTryAt = now
-                if startCarryAnimDriver() then return end
-            end
+
             if not animReady then
-                if type(HasAnimDictLoaded) ~= "function" then
-                    animReady = true
-                    lastAnimTaskAt = now
-                    startCarryAnim(ped)
-                    return
+                local loaded = false
+                if type(HasAnimDictLoaded) == "function" then
+                    local ok, value = pcall(HasAnimDictLoaded, animDict)
+                    loaded = ok and value == true
                 end
-
-                local ok, loaded = pcall(HasAnimDictLoaded, animDict)
-                if ok and loaded == true then
-                    animReady = true
-                    lastAnimTaskAt = now
-                    startCarryAnim(ped)
-                    return
-                end
-
-                -- Mirror the No Clip repair loop: poll HasAnimDictLoaded each
-                -- frame but re-request only every 500 ms. Hammering
-                -- RequestAnimDict every frame resets streaming in the executor
-                -- sandbox, so the dictionary never lands and the pose stays
-                -- silently absent. Once animReady is true this branch never
-                -- runs again.
+                if loaded then animReady = true end
                 requestAnimDict(now)
+
+                if not animReady then
+                    if lastAnimTaskAt > 0 then
+                        if carryAnimPlaying(ped) then return end
+                        if now ~= 0 and now - lastAnimTaskAt
+                            < CARRY_ANIM_RETASK_MS then
+                            return
+                        end
+                    else
+                        -- The first frame only requests. A forced attempt
+                        -- starts one retask window later even if the streamer
+                        -- query never flips true in this VM.
+                        if animFirstRequestAt == 0 then
+                            animFirstRequestAt = now
+                        end
+                        if now == 0 or animFirstRequestAt == 0
+                            or now - animFirstRequestAt < CARRY_ANIM_RETASK_MS then
+                            return
+                        end
+                    end
+                    playCarryAnim(ped)
+                    return
+                end
+            end
+
+            if lastAnimTaskAt == 0 then
+                playCarryAnim(ped)
                 return
             end
-
-            -- Some builds report false for a frame while the upper-body task
-            -- is still blending. Re-task at most twice a second, never every
-            -- frame; clearing or re-tasking every frame is what makes a pose
-            -- look like it never starts.
-            if now ~= 0 and now - lastAnimTaskAt < CARRY_ANIM_RETASK_MS then return end
-            lastAnimTaskAt = now
-
-            local playing = false
-            if type(IsEntityPlayingAnim) == "function" then
-                local ok, value =
-                    pcall(IsEntityPlayingAnim, ped, animDict, animName, 3)
-                playing = ok and value == true
+            if now ~= 0 and now - lastAnimTaskAt < CARRY_ANIM_RETASK_MS then
+                return
             end
-            if not playing then playCarryAnim(ped) end
+            if not carryAnimPlaying(ped) then playCarryAnim(ped) end
         end
 
         local function RotationToDirection(rotation)
@@ -7216,20 +6888,18 @@ end)
             holdingEntity = true
             heldEntity = entity
             nextControlRequestAt = 0
-            lastCarryHostTryAt = nowMs()
-            stopCarryAnimDriver()
             animEmote = nil
             syncCarryEmote()
             animReady = false
             lastAnimTaskAt = 0
             lastAnimRequestAt = 0
-            animCleared = false
             carryMinZ = -0.6
             carryOffsetZ = carryHeight(ped, entity)
             invalidatePreview()
-            -- Do not ClearPedTasks here. The first pose clears the aim task in
-            -- startCarryAnim, on the frame the clip is actually ready, so the
-            -- attach and the animation are not competing for the same slot.
+            -- No ClearPedTasks here or before the first pose: the reference
+            -- layers the flag-50 clip over the current task. Clearing on the
+            -- same frame as TaskPlayAnim can drop the new pose before it
+            -- takes the skeleton.
             tryAttach(ped, entity)
         end
 
@@ -7425,7 +7095,6 @@ end)
             -- releaseHeld already set this pair; repeat it after the impulse
             -- in case a build clears the pair when the entity starts moving.
             pcall(SetEntityNoCollisionEntity, entity, ped, false)
-            stopCarryAnimDriver()
             pcall(ClearPedTasks, ped)
             -- The impulse is applied on this frame. Anchor the recording at
             -- the belly's position right here, then sample its real path on the
@@ -7641,7 +7310,6 @@ end)
         heldEntity = nil
         nextControlRequestAt = 0
         invalidatePreview()
-        stopCarryAnimDriver()
         pcall(ClearPedTasks, PlayerPedId())
     end)
 end
@@ -18155,7 +17823,7 @@ function Menu.BabayagaStart(serverId)
                 end
             end
 
-            local function placeTarget()
+            local function placeTarget(keepTask)
                 local attacker = PlayerPedId()
                 if not DoesEntityExist(attacker) or not DoesEntityExist(ped) then return false end
                 local okPos, myCoords = pcall(GetEntityCoords, attacker)
@@ -18169,11 +17837,12 @@ function Menu.BabayagaStart(serverId)
                 local tx = myCoords.x + myForward.x * behind
                 local ty = myCoords.y + myForward.y * behind
                 local tz = myCoords.z
+                local keep = keepTask == true
                 local okCoords = false
                 if type(SetEntityCoordsNoOffset) == "function" then
-                    okCoords = pcall(SetEntityCoordsNoOffset, ped, tx, ty, tz, false, false, true)
+                    okCoords = pcall(SetEntityCoordsNoOffset, ped, tx, ty, tz, keep, keep, true)
                 end
-                if type(SetEntityVelocity) == "function" then
+                if not keep and type(SetEntityVelocity) == "function" then
                     pcall(SetEntityVelocity, ped, 0.0, 0.0, 0.0)
                 end
                 if type(SetEntityHeading) == "function" then
@@ -18200,7 +17869,7 @@ function Menu.BabayagaStart(serverId)
             local lastAttempt = 0
             local function tryStart()
                 if attempts >= 2 then return false end
-                placeTarget()
+                placeTarget(false)
                 attempts = attempts + 1
                 lastAttempt = GetGameTimer()
                 local okCall, result = pcall(TaskStealthKill, PlayerPedId(), ped, actionHash, 1.0, 0)
@@ -18210,7 +17879,7 @@ function Menu.BabayagaStart(serverId)
 
             requestControl()
             for _ = 1, 4 do
-                placeTarget()
+                placeTarget(false)
                 Wait(25)
                 if rawget(_G, loopKey) == false then
                     restoreSelf()
@@ -18225,7 +17894,7 @@ function Menu.BabayagaStart(serverId)
             local cancelled = false
             local killSeen = false
             while GetGameTimer() - startedAt < 4500 do
-                Wait(50)
+                Wait(0)
                 if rawget(_G, loopKey) == false then
                     cancelled = true
                     break
@@ -18235,13 +17904,10 @@ function Menu.BabayagaStart(serverId)
                     killSeen = true
                     break
                 end
+                placeTarget(true)
                 local now = GetGameTimer()
-                local active = taskActive()
-                if not active and now - lastAttempt >= 400 then
-                    placeTarget()
-                    if now - lastAttempt >= 900 then
-                        tryStart()
-                    end
+                if not taskActive() and now - lastAttempt >= 900 then
+                    tryStart()
                 end
             end
 
@@ -20854,7 +20520,7 @@ end
 -- ---------------------------------------------------------------------------
 -- Launch Player [#2] - networked rocket chassis.
 --
--- Reference behaviour: a sports car is spawned under the target, flipped
+-- Reference behaviour: a sports car is spawned on the target, flipped
 -- upside down and fired straight up. Direct ped writes do not replicate, so
 -- this engine keeps the part that does: the car is created as a networked
 -- mission vehicle (isNetwork=true, netMissionEntity=true), its network id is
@@ -20862,18 +20528,26 @@ end
 -- transform is driven. The car's rise replicates; the target's own client
 -- resolves collision against its ped and throws it.
 --
+-- Laser-lock tracking: every depth tunable defaults to 0.0, so the carrier's
+-- origin sits on the live anchor (the ped on foot, the vehicle when seated)
+-- instead of a gap under the feet. The locked serverId is re-resolved after
+-- model load, after net-id pinning, during every control wait, on settle,
+-- every hold frame, at the launch contact lock and during the rise sample.
+-- A target that runs, switches vehicle or respawns pulls the carrier onto its
+-- current position before any write, so the spawn and launch are on the player.
+--
 -- Contact pre-roll is the default: after the settle yield (RocketSettleMs=0),
--- the carrier is placed at z-1.4, frozen, then tracked at z-1.2 under the live
--- target every frame for RocketHoldMs (400 ms). That window lets the victim's
--- client receive and stream the networked carrier and its collision before the
--- upward write; it also keeps the target pinned under the carrier, so they
--- cannot walk out while it replicates. At the end of the window the carrier is
--- unfrozen, snapped to z-0.9 with pitch 180 and the live target heading, then
--- receives the 140000 N impulse and 90 m/s velocity. Immediate mode
--- (RocketHoldMs=0) skips the pre-roll: the snap and velocity leave before the
--- receiver has the carrier, so the victim only hops or does not move. Placement
--- re-anchors after model load; spawn stays at z-2.5. The spawned car stays
--- alive for RocketLifeMs after release before mission-flagged cleanup.
+-- the carrier is placed at depth 0.0, frozen, then tracked at depth 0.0 on the
+-- live target every frame for RocketHoldMs (400 ms). That window lets the
+-- victim's client receive and stream the networked carrier and its collision
+-- before the upward write; it also keeps the target pinned on the carrier, so
+-- they cannot walk out while it replicates. At the end of the window the
+-- carrier is unfrozen, contact-locked to the live anchor with pitch 180 and
+-- the live heading across one frame, then receives the 140000 N impulse and
+-- 90 m/s velocity. Immediate mode (RocketHoldMs=0) skips the pre-roll but
+-- still contact-locks the live anchor before the impulse. Placement re-anchors
+-- after model load and after net-id pinning; spawn sits on the live anchor.
+-- The spawned car stays alive for RocketLifeMs after release before cleanup.
 --
 -- There is no blast fallback: a refused spawn, lost target, refused control
 -- or missed lift returns a named failure and never fires the other method.
@@ -20882,9 +20556,9 @@ end
 --
 -- Target lock / concurrency: there is no shared busy lock and no cooldown, so
 -- overlapping launches own separate carriers. opts.serverId re-resolves the
--- selected player on settle, every hold tick, the launch snap and the rise
--- sample: movement, a vehicle switch or a respawn keeps the carrier on the
--- same player instead of a stale click-time ped.
+-- selected player on settle, every hold tick, the launch contact lock and the
+-- rise sample: movement, a vehicle switch or a respawn keeps the carrier on
+-- the same player instead of a stale click-time ped.
 --
 -- The carrier is hidden at spawn and again once its net id is pinned, through
 -- LAUNCH.hideChassis: NetworkSetEntityInvisibleToNetwork(veh, true) plus
@@ -20893,19 +20567,19 @@ end
 --
 -- Residual risk: the server can refuse the networked spawn through
 -- entityCreating; a receiving client that ignores collision against the
--- networked car sees no lift; collision, fall and landing damage apply to the
--- victim; the server still observes the entity, its transform and velocity
--- syncs, and deletion even while players do not render the carrier. The 400 ms
--- tracked pre-roll keeps the target locked and delays the 90 m/s write past an
--- early +100..+300 ms velocity probe; RocketHoldMs=0 removes that window and
--- exposes the immediate velocity write.
+-- networked car sees no lift; contact overlap, collision, fall and landing
+-- damage apply to the victim; the server still observes the entity, its
+-- transform and velocity syncs, and deletion even while players do not render
+-- the carrier. The 400 ms tracked pre-roll keeps the target locked and delays
+-- the 90 m/s write past an early +100..+300 ms velocity probe; RocketHoldMs=0
+-- removes that pre-roll and exposes the immediate velocity write.
 -- ---------------------------------------------------------------------------
 LAUNCH.rocketModels        = { "adder", "zentorno" }
 Menu.RocketHoldMs          = 400
-Menu.RocketSpawnDepth      = 2.5
-Menu.RocketPlaceDepth      = 1.4
-Menu.RocketHoldDepth       = 1.2
-Menu.RocketLaunchDepth     = 0.9
+Menu.RocketSpawnDepth      = 0.0
+Menu.RocketPlaceDepth      = 0.0
+Menu.RocketHoldDepth       = 0.0
+Menu.RocketLaunchDepth     = 0.0
 Menu.RocketForce           = 140000.0
 Menu.RocketSpeed           = 90.0
 Menu.RocketSettleMs        = 0
@@ -20914,15 +20588,20 @@ Menu.RocketLifeMs          = 4500
 Menu.RocketMinRise         = 2.5
 Menu.RocketControlWaitMs   = 500
 
-function LAUNCH.spawnRocketCar(x, y, z, heading, ped)
-    local depth = tonumber(Menu.RocketSpawnDepth) or 2.5
+function LAUNCH.spawnRocketCar(x, y, z, heading, ped, serverId)
+    local depth = tonumber(Menu.RocketSpawnDepth) or 0.0
     for i = 1, #LAUNCH.rocketModels do
         local h = LAUNCH.loadModel(LAUNCH.rocketModels[i])
         if h ~= 0 then
             -- Model streaming can wait up to three seconds; re-anchor after
-            -- the load so a moving target never gets a rocket spawned at the
-            -- stale pre-load coordinates.
-            if ped and ped ~= 0 then
+            -- the load on the locked server id so a moving or respawning
+            -- target never gets a rocket spawned at stale pre-load coordinates.
+            local liveTarget = LAUNCH.resolveTarget(ped, serverId)
+            if liveTarget == 0 and tonumber(serverId) then
+                liveTarget = LAUNCH.awaitTarget(ped, serverId, 500)
+            end
+            if liveTarget ~= 0 then
+                ped = liveTarget
                 local live, liveHeading = LAUNCH.carrierAnchor(ped)
                 if live and live.x then
                     x, y, z, heading = live.x, live.y, live.z, liveHeading
@@ -20941,6 +20620,9 @@ function LAUNCH.spawnRocketCar(x, y, z, heading, ped)
             end
             LAUNCH.probe(SetModelAsNoLongerNeeded, h)
             if veh ~= 0 then
+                pcall(SetEntityRotation, veh, 180.0, 0.0,
+                    tonumber(heading) or 0.0, 2, true)
+                pcall(FreezeEntityPosition, veh, true)
                 LAUNCH.hideChassis(veh)
                 if type(Menu.EnsureNetworked) == "function" then
                     pcall(Menu.EnsureNetworked, veh,
@@ -20948,6 +20630,12 @@ function LAUNCH.spawnRocketCar(x, y, z, heading, ped)
                 end
                 pcall(NetworkRequestControlOfEntity, veh)
                 LAUNCH.hideChassis(veh)
+                -- Net-id pinning yields for up to 200 ms; re-anchor once more
+                -- so the returned carrier is already sitting on the target.
+                local tracked = LAUNCH.resolveTarget(ped, serverId)
+                if tracked ~= 0 then
+                    LAUNCH.carrierSnap(tracked, veh, depth)
+                end
                 return veh, h
             end
         end
@@ -20963,19 +20651,34 @@ function LAUNCH.cleanupCarrier(veh)
     if LAUNCH.exists(veh) then pcall(DeleteVehicle, veh) end
 end
 
-function LAUNCH.carrierControl(veh, waitMs)
+function LAUNCH.carrierControl(veh, waitMs, ped, serverId, depth)
     local state = LAUNCH.probe(NetworkHasControlOfEntity, veh)
     if state == nil or LAUNCH.truthy(state) then return true end
     local deadline = (GetGameTimer() or 0) + (tonumber(waitMs)
         or tonumber(Menu.RocketControlWaitMs) or 500)
     while (GetGameTimer() or 0) < deadline do
-        if not LAUNCH.exists(veh) then return false end
+        if not LAUNCH.exists(veh) then return false, "Vehicle lost" end
+        if ped and ped ~= 0 then
+            local live = LAUNCH.resolveTarget(ped, serverId)
+            if live == 0 and not tonumber(serverId) then
+                return false, "Target lost"
+            end
+            if live ~= 0 then
+                ped = live
+                if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
+                    return false, "Target died"
+                end
+                if depth ~= nil and not LAUNCH.carrierSnap(ped, veh, depth) then
+                    return false, "Target invalid"
+                end
+            end
+        end
         pcall(NetworkRequestControlOfEntity, veh)
         Wait(10)
         state = LAUNCH.probe(NetworkHasControlOfEntity, veh)
         if state == nil or LAUNCH.truthy(state) then return true end
     end
-    return false
+    return false, "Control refused"
 end
 
 -- The car rides under the target entity itself: a seated target anchors the
@@ -21014,6 +20717,26 @@ function LAUNCH.rocketZ(ped)
     return nil
 end
 
+-- Launch contact lock: snap onto the live anchor, let one frame pass so both
+-- machines resolve the overlapping carrier, then re-resolve and snap again on
+-- the fresh coordinates before the impulse/velocity write.
+function LAUNCH.carrierContact(ped, veh, serverId, depth)
+    if not LAUNCH.carrierSnap(ped, veh, depth) then
+        return 0, "Target invalid"
+    end
+    Wait(0)
+    local target = LAUNCH.awaitTarget(ped, serverId, serverId and 250 or 0)
+    if target == 0 then return 0, "Target lost" end
+    if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, target, true)) then
+        return target, "Target died"
+    end
+    if not LAUNCH.exists(veh) then return target, "Vehicle lost" end
+    if not LAUNCH.carrierSnap(target, veh, depth) then
+        return target, "Target invalid"
+    end
+    return target, nil
+end
+
 function LAUNCH.carrierRocket(ped, veh, opts)
     opts = type(opts) == "table" and opts or {}
     local serverId = tonumber(opts.serverId)
@@ -21021,10 +20744,10 @@ function LAUNCH.carrierRocket(ped, veh, opts)
         or tonumber(Menu.RocketSettleMs) or 0))
     local holdMs = math.max(0, math.floor(tonumber(opts.holdMs)
         or tonumber(Menu.RocketHoldMs) or 0))
-    local placeDepth = tonumber(Menu.RocketPlaceDepth) or 1.4
+    local placeDepth = tonumber(Menu.RocketPlaceDepth) or 0.0
     local holdDepth = tonumber(opts.holdDepth)
-        or tonumber(Menu.RocketHoldDepth) or 1.2
-    local launchDepth = tonumber(Menu.RocketLaunchDepth) or 0.9
+        or tonumber(Menu.RocketHoldDepth) or 0.0
+    local launchDepth = tonumber(Menu.RocketLaunchDepth) or 0.0
     local force = tonumber(Menu.RocketForce) or 140000.0
     local speed = tonumber(Menu.RocketSpeed) or 90.0
     local lifeMs = math.max(0, math.floor(tonumber(opts.lifeMs)
@@ -21045,7 +20768,8 @@ function LAUNCH.carrierRocket(ped, veh, opts)
         return false, "Target died"
     end
     if not LAUNCH.exists(veh) then return false, "Vehicle lost" end
-    if not LAUNCH.carrierControl(veh, nil) then return false, "Control refused" end
+    local okControl, controlWhy = LAUNCH.carrierControl(veh, nil, ped, serverId, placeDepth)
+    if not okControl then return false, controlWhy or "Control refused" end
     pcall(SetEntityAsMissionEntity, veh, true, true)
     pcall(SetEntityCollision, veh, true, true)
     pcall(FreezeEntityPosition, veh, false)
@@ -21085,19 +20809,27 @@ function LAUNCH.carrierRocket(ped, veh, opts)
             return false, "Target died"
         end
         if not LAUNCH.exists(veh) then return false, "Vehicle lost" end
-        if not LAUNCH.carrierControl(veh, nil) then return false, "Control refused" end
+        local okHoldControl, holdWhy = LAUNCH.carrierControl(veh, nil, ped, serverId, holdDepth)
+        if not okHoldControl then return false, holdWhy or "Control refused" end
         pcall(FreezeEntityPosition, veh, false)
     else
-        -- Instant path: no place/freeze/hold snaps, only the control guard is
-        -- repeated immediately before the single launch snap.
-        if not LAUNCH.carrierControl(veh, nil) then return false, "Control refused" end
+        -- Instant path: no pre-roll, but the control wait still tracks the
+        -- live target at launch depth before the contact lock.
+        local okInstant, instantWhy = LAUNCH.carrierControl(veh, nil, ped, serverId, launchDepth)
+        if not okInstant then return false, instantWhy or "Control refused" end
     end
     target = LAUNCH.awaitTarget(ped, serverId, serverId and 500 or 0)
     if target == 0 then return false, "Target lost" end
     ped = target
-    if not LAUNCH.carrierSnap(ped, veh, launchDepth) then
-        return false, "Target invalid"
+    if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
+        return false, "Target died"
     end
+    if not LAUNCH.exists(veh) then return false, "Vehicle lost" end
+    local locked, lockWhy = LAUNCH.carrierContact(ped, veh, serverId, launchDepth)
+    if locked == 0 or lockWhy then
+        return false, lockWhy or "Target lost"
+    end
+    ped = locked
     pcall(NetworkRequestControlOfEntity, veh)
     pcall(ApplyForceToEntity, veh, 1, 0.0, 0.0, force,
         0.0, 0.0, 0.0, 0, false, true, true, false, true)
@@ -21155,7 +20887,7 @@ function Menu.RocketLaunchPed(ped, opts)
                 return
             end
             local veh = LAUNCH.spawnRocketCar(coords.x, coords.y, coords.z,
-                heading, ped)
+                heading, ped, serverId)
             if veh == 0 then
                 failure = "Spawn refused"
                 return
@@ -75978,7 +75710,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-23-r276"
+local MENU_REV = "2026-12-23-r279"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
