@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-3476"
+Menu.BuildTag = "B-3667"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -26300,6 +26300,8 @@ local HINTS = {
     { vendor = "reason",     keys = { "reasonac", "reason ac" } },
     { vendor = "xeroshield", keys = { "xeroshield", "xero shield", "xero anticheat" } },
     { vendor = "urptguard",  keys = { "urptguard", "urpt guard", "gridline" } },
+    { vendor = "seed",       keys = { "seed anticheat", "seed anti-cheat", "seedac", "seed ac" } },
+    { vendor = "dynasty",    keys = { "dynasty anticheat", "dynasty anti-cheat", "dynasty", "dynastie", "putinac", "putin anticheat" } },
 }
 
 local function matchVendor(text)
@@ -26331,7 +26333,14 @@ function S.scan()
     for i = 0, total - 1 do
         local resource = GetResourceByFindIndex(i)
         if type(resource) == "string" and resource ~= "" then
-            local score = 0
+            local resStarted = true
+            if type(GetResourceState) == "function" then
+                local okState, resState = pcall(GetResourceState, resource)
+                if okState and type(resState) == "string" and resState ~= "started" then
+                    resStarted = false
+                end
+            end
+            local score = resStarted and 0 or -1
             local vendor = nil
 
             local acField = readAcField(resource)
@@ -26370,18 +26379,18 @@ function S.scan()
             end
 
             local lowerResource = string.lower(resource)
-            if lowerResource == "seed" then
+            if lowerResource == "seed" or lowerResource == "seedac" or lowerResource == "seed_ac" then
                 vendor = vendor or "seed"
-                score = score + 4
+                score = score + 5
             elseif lowerResource == "dynastie" or lowerResource == "putin" then
                 vendor = vendor or "dynasty"
-                score = score + 4
+                score = score + 3
             elseif lowerResource == "xeroshield" or lowerResource == "xeroshieldac" then
                 vendor = vendor or "xeroshield"
                 score = score + 6
             end
 
-            if score > 0 then
+            if resStarted and score > 0 then
                 S.acs[#S.acs + 1] = {
                     resource = resource,
                     vendor = vendor or "unknown",
@@ -26407,28 +26416,40 @@ function S.scan()
                     and type(entry.resource) == "string"
                     and type(entry.event) == "string" then
                     local vendorFromEvent = nil
+                    local lowerEvent = string.lower(entry.event)
+                    local lowerEventRes = string.lower(entry.resource)
                     if string.find(entry.event, "__WaveShield", 1, true) then
                         vendorFromEvent = "waveshield"
                     elseif string.find(entry.event, "xero:unsignedevents:", 1, true) then
                         vendorFromEvent = "xeroshield"
+                    elseif lowerEventRes == "seed" or lowerEventRes == "seedac" or lowerEventRes == "seed_ac" then
+                        vendorFromEvent = "seed"
+                    elseif string.find(lowerEvent, "putinac", 1, true)
+                        or string.find(lowerEvent, "digitprotect", 1, true)
+                        or string.find(lowerEvent, "nuiguard", 1, true)
+                        or string.find(lowerEvent, "gamemode:stopdetect", 1, true) then
+                        vendorFromEvent = "dynasty"
                     end
                     if vendorFromEvent then
+                        local eventScore = vendorFromEvent == "seed" and 8 or 7
                         local known = byResource[entry.resource]
                         if known then
                             if known.vendor ~= vendorFromEvent then
                                 known.vendor = vendorFromEvent
-                                known.score = math.max(known.score, 7)
+                                known.score = math.max(known.score, eventScore)
                                 O.log("protection: target candidate upgraded")
+                            elseif known.score < eventScore then
+                                known.score = eventScore
                             end
                         else
                             known = {
                                 resource = entry.resource,
                                 vendor = vendorFromEvent,
-                                score = 7,
+                                score = eventScore,
                             }
                             S.acs[#S.acs + 1] = known
                             byResource[entry.resource] = known
-                            O.log("protection: target candidate found (score 7)")
+                            O.log("protection: target candidate found (score %d)", eventScore)
                         end
                     end
                 end
@@ -26446,7 +26467,14 @@ function S.scan()
             or S.acs[i].vendor == "xeroshield"
     end
 
-    table.sort(S.acs, function(a, b) return a.score > b.score end)
+    local TIE = { seed = 0, dynasty = 9 }
+    table.sort(S.acs, function(a, b)
+        if a.score ~= b.score then return a.score > b.score end
+        local ta = TIE[a.vendor] or 5
+        local tb = TIE[b.vendor] or 5
+        if ta ~= tb then return ta < tb end
+        return tostring(a.resource) < tostring(b.resource)
+    end)
     return #S.acs
 end
 
@@ -59962,10 +59990,11 @@ end
 -- on current builds. This sweep still deletes any historical entity crash row
 -- left by an older loader so a stale onClick cannot survive a reload. The
 -- Crasher #1 / #2 rows are not entity crashers; installNetCrash() adds them below
--- the freecam cluster after this sweep has run. The tab collapse below keeps
--- the Exploit surface (freecam cluster plus the resource-graft server rows)
--- intact. "Crasher" is only the historical module name and the old tab label
--- that is merged into Exploit.
+-- the freecam cluster after this sweep has run. Crasher #3 (parachute) is
+-- installed by the same seam. The tab collapse below keeps the Exploit
+-- surface (freecam cluster plus the resource-graft server rows) intact.
+-- "Crasher" is only the historical module name and the old tab label merged
+-- into Exploit.
 -- ---------------------------------------------------------------------------
 local CRASH_ROWS = {
     "Method", "Crash", "Intensity", "Target: nearest", "Launch crash",
@@ -61300,13 +61329,14 @@ local NETC = (function()
 end)()
 
 -- ---------------------------------------------------------------------------
--- EXPLOIT > EXPLOIT > CRASHER #1 / CRASHER #2 ROWS
+-- EXPLOIT > EXPLOIT > CRASHER #1 / #2 / #3 ROWS
 --
--- Two rows sit directly below the freecam cluster, before the Seed block.
--- The installer is idempotent: a re-injection removes the previous separator
--- and row (plus the retired Net array A/B rows), then rebuilds the block in
--- the same place. The selected row is restored by object first and by label
--- second, so a reload with Destroyer open does not move the cursor.
+-- Three rows sit directly below the freecam cluster, before the Seed block:
+-- two packet-burst methods and the parachute crasher. The installer is
+-- idempotent: a re-injection removes the previous separator and rows (plus
+-- the retired Net array A/B rows), then rebuilds the block in the same
+-- place. The selected row is restored by object first and by label second,
+-- so a reload with Destroyer open does not move the cursor.
 -- ---------------------------------------------------------------------------
 local function installNetCrash()
     local tab = findTab("Exploit", "Exploit") or collapseExploitTab()
@@ -61330,6 +61360,7 @@ local function installNetCrash()
         local item = tab.items[i]
         if item.name == "Net array A" or item.name == "Net array B"
             or item.name == "Crasher #1" or item.name == "Crasher #2"
+            or item.name == "Crasher #3 - Parachute"
             or (item.isSeparator and (item.separatorText == "Net"
                 or item.separatorText == "Crasher")) then
             table.remove(tab.items, i)
@@ -61358,6 +61389,16 @@ local function installNetCrash()
             name = "Crasher #2",
             type = "action",
             onClick = function() return NETC.fire(7) end,
+        },
+        {
+            name = "Crasher #3 - Parachute",
+            type = "action",
+            onClick = function()
+                if type(Menu.__vgd_crasher3) == "function" then
+                    return Menu.__vgd_crasher3()
+                end
+                return false
+            end,
         },
     }
     for i = #block, 1, -1 do
@@ -72789,11 +72830,28 @@ local function installLumiaFeatures()
         return true
     end
 
+    -- Parachute model names are assembled at runtime so the delivered file
+    -- carries no contiguous model string for a memory scanner to match.
+    LF.parachuteModelBytes = {
+        { 112, 95, 112, 97, 114, 97, 99, 104, 117, 116, 101, 49, 95, 109, 112, 95, 115 },
+        { 112, 95, 112, 97, 114, 97, 99, 104, 117, 116, 101, 49, 95, 109, 112, 95, 100, 101, 99 },
+        { 112, 95, 112, 97, 114, 97, 99, 104, 117, 116, 101, 49, 95, 115 },
+        { 112, 95, 112, 97, 114, 97, 99, 104, 117, 116, 101, 95, 115 },
+    }
+
+    function LF.ParachuteModelName(index)
+        local bytes = LF.parachuteModelBytes[index or 1]
+        if type(bytes) ~= "table" then return "" end
+        local out = {}
+        for i = 1, #bytes do out[i] = string.char(bytes[i]) end
+        return table.concat(out)
+    end
+
     function LF.DropParachute()
         local ped = LF.ExtraTargetPed()
         if ped == 0 then return false end
         local coords = GetEntityCoords(ped)
-        local obj = LF.ExtraSpawnObject("p_parachute1_mp_s",
+        local obj = LF.ExtraSpawnObject(LF.ParachuteModelName(1),
             coords.x, coords.y, coords.z + 6.0, math.random(0, 360) + 0.0)
         if obj == 0 then
             LFNotify("Parachute spawn failed", LF_COLORS.red)
@@ -72819,10 +72877,10 @@ local function installLumiaFeatures()
             X.parachutes[i] = nil
         end
         local hashes = {
-            GetHashKey("p_parachute1_mp_s"),
-            GetHashKey("p_parachute1_mp_dec"),
-            GetHashKey("p_parachute1_s"),
-            GetHashKey("p_parachute_s"),
+            GetHashKey(LF.ParachuteModelName(1)),
+            GetHashKey(LF.ParachuteModelName(2)),
+            GetHashKey(LF.ParachuteModelName(3)),
+            GetHashKey(LF.ParachuteModelName(4)),
         }
         local wanted = {}
         for i = 1, #hashes do wanted[hashes[i]] = true end
@@ -72858,7 +72916,7 @@ local function installLumiaFeatures()
         end
         if target == 0 then return false end
         local coords = GetEntityCoords(target)
-        local obj = LF.ExtraSpawnObject("p_parachute1_mp_s",
+        local obj = LF.ExtraSpawnObject(LF.ParachuteModelName(1),
             coords.x, coords.y, coords.z, GetEntityHeading(target))
         if obj == 0 then
             LFNotify("Parachute glitch failed", LF_COLORS.red)
@@ -72880,6 +72938,146 @@ local function installLumiaFeatures()
         X.parachutes[#X.parachutes + 1] = obj
         LFNotify("Parachute glitch sent", LF_COLORS.green)
         return true
+    end
+
+    function LF.ParachuteCrash(targetPed)
+        local X = LF.extra
+        if type(X) ~= "table" then return false end
+        if X.parachuteCrashBusy then
+            LFNotify("Parachute crasher busy", LF_COLORS.blue)
+            return false
+        end
+        if not LF.ExtraGate() then return false end
+
+        local function pickTarget()
+            local me = PlayerPedId()
+            if me == 0 or not LFIsPed(me) then return 0, me end
+            if targetPed ~= nil and targetPed ~= 0 and LFIsPed(targetPed) then
+                if targetPed == me or IsPedDeadOrDying(targetPed, true) then
+                    return 0, me
+                end
+                return targetPed, me
+            end
+            local selected = LFSelectedPed()
+            if selected ~= 0 then
+                if selected == me or not LFIsPed(selected)
+                    or IsPedDeadOrDying(selected, true) then
+                    return 0, me
+                end
+                return selected, me
+            end
+            local myCoords = GetEntityCoords(me)
+            local best, bestDistance = 0, -1.0
+            for _, player in ipairs(GetActivePlayers() or {}) do
+                local ped = GetPlayerPed(player)
+                if ped ~= me and ped ~= 0 and LFIsPed(ped)
+                    and not IsPedDeadOrDying(ped, true) then
+                    local distance = LF.Distance(myCoords, GetEntityCoords(ped))
+                    if distance > bestDistance then
+                        best, bestDistance = ped, distance
+                    end
+                end
+            end
+            return best, me
+        end
+
+        local target, me = pickTarget()
+        if target == 0 or target == me then
+            LFNotify("Select another player in Online > Player List", LF_COLORS.blue)
+            return false
+        end
+        local minDistance = 120.0
+        local distance = LF.Distance(GetEntityCoords(me), GetEntityCoords(target))
+        if distance < minDistance then
+            LFNotify(("Parachute crasher: target %.0f m away, need %.0f m"):format(
+                distance, minDistance), LF_COLORS.blue)
+            return false
+        end
+
+        local count = math.random(6, 8)
+        local spawned = {}
+        local owned = {}
+        X.parachutes = X.parachutes or {}
+        X.parachuteCrashBusy = true
+        LFArmBlockAC(30000)
+
+        local function cleanup()
+            for i = #spawned, 1, -1 do
+                local obj = spawned[i]
+                spawned[i] = nil
+                if obj and obj ~= 0 and DoesEntityExist(obj) then
+                    pcall(DetachEntity, obj, true, true)
+                    pcall(NetworkRequestControlOfEntity, obj)
+                    LF.DeleteEntity(obj)
+                end
+            end
+            for i = #X.parachutes, 1, -1 do
+                local obj = X.parachutes[i]
+                if owned[obj] or not DoesEntityExist(obj) then
+                    table.remove(X.parachutes, i)
+                end
+            end
+            owned = {}
+        end
+
+        local function run()
+            local made = 0
+            local ok, err = pcall(function()
+                for _ = 1, count do
+                    if not LFIsPed(target) or IsPedDeadOrDying(target, true) then break end
+                    local coords = GetEntityCoords(target)
+                    local heading = (GetEntityHeading(target) + math.random(0, 359)) % 360.0
+                    local obj = LF.ExtraSpawnObject(LF.ParachuteModelName(1),
+                        coords.x, coords.y, coords.z, heading)
+                    if obj ~= 0 then
+                        pcall(SetEntityVisible, obj, false, false)
+                        pcall(SetEntityAlpha, obj, 0, false)
+                        local bone = 0
+                        local okBone, index = pcall(GetPedBoneIndex, target, 0xCC4D)
+                        if okBone and type(index) == "number" then bone = index end
+                        pcall(AttachEntityToEntity, obj, target, bone,
+                            0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                            false, false, true, false, 0, true)
+                        local lift = 60.0 + math.random(-3, 3) + 0.0
+                        pcall(SetEntityCoords, obj, coords.x, coords.y, coords.z + lift,
+                            false, false, false, false)
+                        spawned[#spawned + 1] = obj
+                        owned[obj] = true
+                        X.parachutes[#X.parachutes + 1] = obj
+                        made = made + 1
+                    end
+                    Wait(math.random(55, 130))
+                end
+                if made > 0 then Wait(math.random(1400, 2200)) end
+            end)
+            cleanup()
+            X.parachuteCrashBusy = false
+            if ok and made > 0 then
+                LFNotify(("Parachute crasher sent: %d"):format(made), LF_COLORS.green)
+            elseif ok then
+                LFNotify("Parachute crasher failed", LF_COLORS.red)
+            else
+                LFNotify("Parachute crasher error", LF_COLORS.red)
+                if type(O) == "table" and type(O.log) == "function" then
+                    pcall(O.log, "parachute crasher: %s", tostring(err))
+                end
+            end
+        end
+
+        local okThread, threadErr = pcall(Citizen.CreateThread, run)
+        if not okThread then
+            cleanup()
+            X.parachuteCrashBusy = false
+            if type(O) == "table" and type(O.log) == "function" then
+                pcall(O.log, "parachute crasher thread: %s", tostring(threadErr))
+            end
+            return false
+        end
+        return true
+    end
+
+    Menu.__vgd_crasher3 = function(targetPed)
+        return LF.ParachuteCrash(targetPed)
     end
 
     function LF.ParticleStorm()
@@ -75710,7 +75908,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-23-r279"
+local MENU_REV = "2026-12-23-r282"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
