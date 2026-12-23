@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-2684"
+Menu.BuildTag = "B-2729"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -4243,7 +4243,7 @@ Menu.Categories = {
             { name = "Detach All Entitys", type = "action" },
             { name = "Solo Session", type = "toggle", value = false },
             { name = "Solo Session V2", type = "toggle", value = false },
-            { name = "Throw Vehicle", type = "toggle_selector", value = false, options = {"Sans emote", "Emote carry box"}, selected = 1 },
+            { name = "Throw Vehicle", type = "toggle_selector", value = false, options = {"Sans emote", "Emote carry box"}, selected = 2 },
             { name = "Tiny Player", type = "toggle", value = false },
             { name = "Big Weapon", type = "toggle", value = false },
             { name = "FOV", type = "selector", options = {"Normal", "60", "70", "80", "90", "100", "110", "120"}, selected = 1 },
@@ -5728,9 +5728,10 @@ local function ToggleThrowVehicle(enable)
         local kickStageAt = 0
 
         -- Carry pose. The row's emote selector is read live: Left/Right
-        -- changes .selected without firing onClick. Option 1 keeps the proven
-        -- hands-up idle; option 2 plays the box-carry idle from the reference
-        -- (anim@heists@box_carry@ / idle) on the same rig.
+        -- changes .selected without firing onClick. Option 2 is the default
+        -- and plays the box-carry idle from the reference
+        -- (anim@heists@box_carry@ / idle) on the same rig; option 1 keeps
+        -- the previous hands-up idle.
         local ANIM_DICT = "anim@mp_rollarcoaster"
         local ANIM_NAME = "hands_up_idle_a_player_one"
         local CARRYBOX_ANIM_DICT = "anim@heists@box_carry@"
@@ -5839,7 +5840,16 @@ local function ToggleThrowVehicle(enable)
 
         local function selectedEmote()
             local row = throwVehicleRow()
-            local selected = row and tonumber(row.selected) or 1
+            if not row then return CARRYBOX_EMOTE_INDEX end
+            local selected = tonumber(row.selected) or CARRYBOX_EMOTE_INDEX
+            local options = row.options
+            if type(options) == "table" then
+                local label = options[selected]
+                if label == "Sans emote" then return 1 end
+                if label == "Emote carry box" then
+                    return CARRYBOX_EMOTE_INDEX
+                end
+            end
             if selected == CARRYBOX_EMOTE_INDEX then
                 return CARRYBOX_EMOTE_INDEX
             end
@@ -75152,7 +75162,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-23-r265"
+local MENU_REV = "2026-12-23-r266"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
