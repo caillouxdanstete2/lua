@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-2349"
+Menu.BuildTag = "B-2629"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -10046,7 +10046,7 @@ local SoloSession = (function()
     local GHOST_RELOAD_MS = 100
 
     local ghost = {
-        active = false, owner = nil, generation = 0, netObject = 0,
+        active = false, owner = nil, generation = 0, netObject = 0, spoofs = 0,
         writeNode = 0, pedFactorySlot = 0, networkMgrSlot = 0,
         getSyncTree = 0, sectorNode = 0, sectorPosNode = 0, hookId = nil,
     }
@@ -10237,6 +10237,10 @@ local SoloSession = (function()
         end
         if oldCache ~= 0 then gWriteU64(cacheAddr, oldCache) end
         if not ok then return false end
+        -- Proof the ocean cell is on the wire: this hook call serialized the
+        -- local player's sector/pos with the spoofed fields. The freecam seat
+        -- window waits on this counter before it sends the warp.
+        ghost.spoofs = ghost.spoofs + 1
         return result
     end
 
@@ -10265,6 +10269,7 @@ local SoloSession = (function()
         end
         ghost.active = false
         ghost.owner = nil
+        ghost.spoofs = 0
         ghost.generation = ghost.generation + 1
         ghost.netObject = 0
         ghost.sectorNode, ghost.sectorPosNode = 0, 0
@@ -10328,6 +10333,7 @@ local SoloSession = (function()
         local generation = ghost.generation
         local boot = rawget(_G, "BOOT_GEN")
         ghost.netObject = ghostLocalNetObject()
+        ghost.spoofs = 0
 
         if ghost.hookId == nil then
             local ok, hookId = pcall(gHook, ghost.writeNode, GHOST_WRITE_NODE_SIG, ghostWriteNodeHook)
@@ -10362,13 +10368,50 @@ local SoloSession = (function()
         return ghost.active
     end
 
+    -- Freecam seat window: the body warp, the seat swap and the chassis write
+    -- run while the ped's outgoing sector is spoofed, so no remote client sees
+    -- the operator appear at the car. r243 armed only the tutorial-session
+    -- transition, which is a session change, not a hide: the target still saw
+    -- the body at the door while that transition was being activated (video
+    -- 22/12). Same ownership rule as No Clip: a ghost another owner armed
+    -- (standalone row, noclip modifier) is used as-is and left alone on the
+    -- close edge.
+    local function ghostFreecam(enable)
+        if enable then
+            if ghost.active then return true end
+            return startGhost("freecam")
+        end
+        if ghost.active and ghost.owner == "freecam" then stopGhostState() end
+        return ghost.active
+    end
+
+    -- Confirmation wait: after the freecam ghost is armed, the first WriteNode
+    -- hook that really serialized the spoofed fields is the proof the ocean
+    -- cell is on the wire; the warp must not leave before it. Bounded (steps
+    -- x 8 ms), yields through Citizen.Wait (a caller that cannot yield skips
+    -- the pause and only reads the counter). A ghost that is off returns
+    -- false at once, so callers wait only on a confirmed arm.
+    local function ghostWait(ms)
+        local budget = tonumber(ms) or 0
+        if budget <= 0 then return false end
+        local steps = math.floor(budget / 8)
+        if steps < 1 then steps = 1 end
+        for _ = 1, steps do
+            if not ghost.active then return false end
+            if (ghost.spoofs or 0) > 0 then return true end
+            pause(8)
+        end
+        return ghost.active and (ghost.spoofs or 0) > 0
+    end
+
     local function stopGhost()
         return stopGhostState()
     end
 
     return {
         toggle = toggle, noclip = noclip, freecam = freecam,
-        ghost = ghostStandalone, ghostNoclip = ghostNoclip, stopGhost = stopGhost,
+        ghost = ghostStandalone, ghostNoclip = ghostNoclip,
+        ghostFreecam = ghostFreecam, ghostWait = ghostWait, stopGhost = stopGhost,
     }
 end)()
 
@@ -19906,11 +19949,11 @@ function Menu.ActionRagdoll()
     end
 end
 
--- Launch Player exposes two network methods on both rows: [#1] the classic
--- Menu.NetworkLaunchPed burst (14 networked vehicle blasts at the victim's
--- live feet) and [#2] Menu.RocketLaunchPed (networked carrier lift, then
--- network blast fallback). The block below stays the shared network-blast
--- primitive used by [#1], LF, Limbar and the [#2] fallback: the original
+-- Launch Player exposes two distinct network methods on both rows: [#1] the
+-- classic Menu.NetworkLaunchPed burst (14 networked vehicle blasts at the
+-- victim's live feet) and [#2] Menu.RocketLaunchPed (networked rocket chassis
+-- lifted by its own collision, no blast fallback). The block below stays the
+-- shared network-blast primitive used by [#1], LF and Limbar: the original
 -- stack, each blast a networked vehicle explosion.
 --
 -- The old row fired Menu.LaunchBlasts ADD_EXPLOSION blasts (14) at the
@@ -20267,74 +20310,90 @@ function Menu.ActionExplosionLoop(enabled)
 end
 
 -- ---------------------------------------------------------------------------
--- Launch Player [#2] — networked rocket chassis + network blast fallback.
---
--- [#1] (Menu.NetworkLaunchPed, freecam H.nl) runs the classic 14-blast stack,
--- each blast a networked vehicle explosion under the victim's live feet.
---
--- [#2] turns the same intent into two network-visible stages:
---   1. Lift: one networked chassis is spawned under the victim's live feet
---      (CreateVehicle ... isNetwork true, net id pinned with
---      EnsureNetworked canMigrate=false). The operator owns it, so its
---      replicated transform carries the chassis upward at RocketLiftSpeed for
---      RocketLiftMs while it is kept under the victim. The victim's client
---      resolves the collision against its own ped, so the rise it produces
---      replicates back and is the proof read by this thread.
---   2. Blast fallback: if the victim did not gain RocketMinRise metres (car
---      refused, collision missed, net id unavailable), the thread fires
---      RocketFallbackBlasts networked vehicle explosions through
---      LAUNCH.remoteBlast, the same verified NETWORK_EXPLODE_VEHICLE primitive
---      used by the legacy engine.
--- The spawned chassis is deleted at the end (mission flag, then DeleteEntity).
--- No write ever targets the victim's ped: every force/velocity write is on the
--- carrier vehicle.
---
--- Residual risk: a server that refuses the carrier model (entityCreating)
--- also refuses the fallback blasts ("Spawn refused"); the carrier is visible
--- for the 2.6 s lift; collision damage and fall/explosion damage apply to the
--- victim and anyone in the blast radius; the lift relies on the victim's
--- client simulating collision with a remote-owned networked vehicle, so a
--- client that ignores that collision falls back to the blast stack.
 -- ---------------------------------------------------------------------------
-Menu.RocketLiftMs         = 2600
-Menu.RocketLiftSpeed      = 28.0
-Menu.RocketLiftDepth      = 0.6
-Menu.RocketSettleMs       = 350
-Menu.RocketMinRise        = 2.5
-Menu.RocketFallbackBlasts = 4
-Menu.RocketFallbackGapMs  = 120
+-- Launch Player [#2] - networked rocket chassis.
+--
+-- Reference behaviour: a sports car is spawned under the target, flipped
+-- upside down, held for 2.8 s, then fired straight up. Direct ped writes do
+-- not replicate, so this engine keeps the part that does: the car is created
+-- as a networked mission vehicle (isNetwork=true, netMissionEntity=true),
+-- its network id is pinned to this client (EnsureNetworked canMigrate=false),
+-- and only the car's transform is driven. The car's rise replicates; the
+-- target's own client resolves collision against its ped and throws it.
+--
+-- Placement re-anchors after model load and mirrors the reference: spawn at
+-- z-2.5, place at z-1.4 with pitch 180 and the live target heading, hold at
+-- z-1.2 while tracking the live target every frame for RocketHoldMs, then
+-- unfreeze, snap to z-0.9, apply the upward impulse and set the upward
+-- velocity. The spawned car stays alive for RocketLifeMs after release before
+-- mission-flagged cleanup.
+--
+-- There is no blast fallback: a refused spawn, lost target, refused control
+-- or missed lift returns a named failure and never fires the other method.
+-- No force, velocity, coordinate, ragdoll or attachment write targets the
+-- victim ped.
+--
+-- Residual risk: the server can refuse the networked spawn through
+-- entityCreating; a receiving client that ignores collision against the
+-- networked car sees no lift; collision, fall and landing damage apply to the
+-- victim; the carrier is visible during the hold and the follow-through.
+-- ---------------------------------------------------------------------------
+LAUNCH.rocketModels        = { "adder", "zentorno" }
+Menu.RocketHoldMs          = 2800
+Menu.RocketSpawnDepth      = 2.5
+Menu.RocketPlaceDepth      = 1.4
+Menu.RocketHoldDepth       = 1.2
+Menu.RocketLaunchDepth     = 0.9
+Menu.RocketForce           = 140000.0
+Menu.RocketSpeed           = 90.0
+Menu.RocketSettleMs        = 50
+Menu.RocketVerifyMs        = 1200
+Menu.RocketLifeMs          = 4500
+Menu.RocketMinRise         = 2.5
+Menu.RocketControlWaitMs   = 500
 
-function LAUNCH.spawnCarrier(x, y, z, heading)
-    local hash, veh = 0, 0
-    for i = 1, #LAUNCH.models do
-        local h = LAUNCH.loadModel(LAUNCH.models[i])
+function LAUNCH.spawnRocketCar(x, y, z, heading, ped)
+    local depth = tonumber(Menu.RocketSpawnDepth) or 2.5
+    for i = 1, #LAUNCH.rocketModels do
+        local h = LAUNCH.loadModel(LAUNCH.rocketModels[i])
         if h ~= 0 then
+            -- Model streaming can wait up to three seconds; re-anchor after
+            -- the load so a moving target never gets a rocket spawned at the
+            -- stale pre-load coordinates.
+            if ped and ped ~= 0 then
+                local live, liveHeading = LAUNCH.carrierAnchor(ped)
+                if live and live.x then
+                    x, y, z, heading = live.x, live.y, live.z, liveHeading
+                end
+            end
             local allowed = type(Menu.VgdNetGate) ~= "function"
                 or Menu.VgdNetGate("vehicle", h) == true
+            local veh = 0
             if allowed then
-                local okSpawn, spawned = pcall(CreateVehicle, h, x, y, z,
-                    tonumber(heading) or 0.0, true, false)
-                if okSpawn and type(spawned) == "number" and spawned ~= 0 then
-                    hash, veh = h, spawned
-                    break
+                local okSpawn, spawned = pcall(CreateVehicle, h,
+                    x, y, z - depth, tonumber(heading) or 0.0, true, true)
+                if okSpawn and type(spawned) == "number" and spawned ~= 0
+                    and LAUNCH.exists(spawned) then
+                    veh = spawned
                 end
+            end
+            LAUNCH.probe(SetModelAsNoLongerNeeded, h)
+            if veh ~= 0 then
+                if type(Menu.EnsureNetworked) == "function" then
+                    pcall(Menu.EnsureNetworked, veh,
+                        { canMigrate = false, attempts = 8, waitMs = 25 })
+                end
+                pcall(NetworkRequestControlOfEntity, veh)
+                return veh, h
             end
         end
     end
-    if veh == 0 then return 0, 0, 0 end
-    LAUNCH.probe(SetModelAsNoLongerNeeded, hash)
-    local netId = 0
-    if type(Menu.EnsureNetworked) == "function" then
-        local okNet, got = pcall(Menu.EnsureNetworked, veh,
-            { canMigrate = false, attempts = 6, waitMs = 40 })
-        if okNet and type(got) == "number" then netId = got end
-    end
-    return veh, hash, netId
+    return 0, 0
 end
 
 function LAUNCH.cleanupCarrier(veh)
-    if not veh or veh == 0 then return end
-    if not LAUNCH.exists(veh) then return end
+    if not veh or veh == 0 or not LAUNCH.exists(veh) then return end
+    pcall(FreezeEntityPosition, veh, false)
     pcall(SetEntityAsMissionEntity, veh, true, true)
     pcall(DeleteEntity, veh)
     if LAUNCH.exists(veh) then pcall(DeleteVehicle, veh) end
@@ -20343,7 +20402,8 @@ end
 function LAUNCH.carrierControl(veh, waitMs)
     local state = LAUNCH.probe(NetworkHasControlOfEntity, veh)
     if state == nil or LAUNCH.truthy(state) then return true end
-    local deadline = (GetGameTimer() or 0) + (tonumber(waitMs) or 400)
+    local deadline = (GetGameTimer() or 0) + (tonumber(waitMs)
+        or tonumber(Menu.RocketControlWaitMs) or 500)
     while (GetGameTimer() or 0) < deadline do
         if not LAUNCH.exists(veh) then return false end
         pcall(NetworkRequestControlOfEntity, veh)
@@ -20354,62 +20414,117 @@ function LAUNCH.carrierControl(veh, waitMs)
     return false
 end
 
-function LAUNCH.carrierLift(ped, veh, opts)
-    opts = type(opts) == "table" and opts or {}
-    local depth = tonumber(opts.depth) or tonumber(Menu.RocketLiftDepth) or 0.6
-    local speed = tonumber(opts.speed) or tonumber(Menu.RocketLiftSpeed) or 28.0
-    local liftMs = math.max(200, math.floor(tonumber(opts.liftMs)
-        or tonumber(Menu.RocketLiftMs) or 2600))
-    local settle = math.max(0, math.floor(tonumber(opts.settle)
-        or tonumber(Menu.RocketSettleMs) or 350))
-    local start = LAUNCH.probe(GetEntityCoords, ped)
-    if not start or not start.x then return false, "Target invalid" end
-    Wait(settle)
-    if not LAUNCH.exists(veh) then return false, "Vehicle lost" end
-    if not LAUNCH.exists(ped) then return false, "Target lost" end
-    if not LAUNCH.carrierControl(veh, 400) then return false, "Control refused" end
-    local live = LAUNCH.probe(GetEntityCoords, ped)
-    if not live or not live.x then return false, "Target invalid" end
-    pcall(SetEntityCollision, veh, true, true)
-    pcall(FreezeEntityPosition, veh, false)
-    pcall(ActivatePhysics, veh)
-    pcall(SetEntityCoordsNoOffset, veh, live.x, live.y, live.z - depth,
+-- The car rides under the target entity itself: a seated target anchors the
+-- car to the vehicle, an on-foot target anchors it to the ped. This keeps the
+-- hold valid when the target enters or leaves a vehicle mid-window.
+function LAUNCH.carrierAnchor(ped)
+    if not LAUNCH.exists(ped) then return nil, 0.0 end
+    local anchor = ped
+    local okVeh, veh = pcall(GetVehiclePedIsIn, ped, false)
+    if okVeh and type(veh) == "number" and veh ~= 0 and LAUNCH.exists(veh) then
+        anchor = veh
+    end
+    local coords = LAUNCH.probe(GetEntityCoords, anchor)
+    if not coords or not coords.x then
+        coords = LAUNCH.probe(GetEntityCoords, ped)
+    end
+    if not coords or not coords.x then return nil, 0.0 end
+    local okH, heading = pcall(GetEntityHeading, anchor)
+    if not okH or type(heading) ~= "number" then heading = 0.0 end
+    return coords, heading
+end
+
+function LAUNCH.carrierSnap(ped, veh, depth)
+    if not LAUNCH.exists(ped) or not LAUNCH.exists(veh) then return nil end
+    local coords, heading = LAUNCH.carrierAnchor(ped)
+    if not coords then return nil end
+    pcall(SetEntityCoordsNoOffset, veh, coords.x, coords.y, coords.z - depth,
         false, false, false)
-    pcall(SetEntityVelocity, veh, 0.0, 0.0, speed)
-    local deadline = (GetGameTimer() or 0) + liftMs
-    local failure = nil
-    repeat
-        if not LAUNCH.exists(ped) then failure = "Target lost" break end
-        if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
-            failure = "Target died"
-            break
-        end
-        if not LAUNCH.exists(veh) then failure = "Vehicle lost" break end
-        local c = LAUNCH.probe(GetEntityCoords, ped)
-        local vc = LAUNCH.probe(GetEntityCoords, veh)
-        if c and c.x and vc and vc.x then
-            local dx, dy = vc.x - c.x, vc.y - c.y
-            if vc.z < c.z - depth - 4.0
-                or dx > 3.0 or dx < -3.0 or dy > 3.0 or dy < -3.0 then
-                pcall(SetEntityCoordsNoOffset, veh, c.x, c.y, c.z - depth,
-                    false, false, false)
-            end
-        end
-        pcall(ApplyForceToEntity, veh, 1, 0.0, 0.0, speed * 250.0,
-            0.0, 0.0, 0.0, 0, false, true, true, false, true)
-        pcall(SetEntityVelocity, veh, 0.0, 0.0, speed)
-        Wait(16)
-    until (GetGameTimer() or 0) >= deadline
-    if failure then return false, failure end
+    pcall(SetEntityRotation, veh, 180.0, 0.0, heading, 2, true)
+    return coords
+end
+
+function LAUNCH.rocketZ(ped)
+    local coords = LAUNCH.carrierAnchor(ped)
+    if coords and coords.z then return coords.z end
+    return nil
+end
+
+function LAUNCH.carrierRocket(ped, veh, opts)
+    opts = type(opts) == "table" and opts or {}
+    local settle = math.max(0, math.floor(tonumber(opts.settle)
+        or tonumber(Menu.RocketSettleMs) or 50))
+    local holdMs = math.max(0, math.floor(tonumber(opts.holdMs)
+        or tonumber(Menu.RocketHoldMs) or 2800))
+    local placeDepth = tonumber(Menu.RocketPlaceDepth) or 1.4
+    local holdDepth = tonumber(opts.holdDepth)
+        or tonumber(Menu.RocketHoldDepth) or 1.2
+    local launchDepth = tonumber(Menu.RocketLaunchDepth) or 0.9
+    local force = tonumber(Menu.RocketForce) or 140000.0
+    local speed = tonumber(Menu.RocketSpeed) or 90.0
+    local lifeMs = math.max(0, math.floor(tonumber(opts.lifeMs)
+        or tonumber(Menu.RocketLifeMs) or 4500))
+    local verifyMs = math.max(0, math.floor(tonumber(opts.verifyMs)
+        or tonumber(Menu.RocketVerifyMs) or 1200))
+    local minRise = tonumber(Menu.RocketMinRise) or 2.5
+    local startZ = LAUNCH.rocketZ(ped)
+    if not startZ then return false, "Target invalid" end
+    Wait(settle)
     if not LAUNCH.exists(ped) then return false, "Target lost" end
     if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
         return false, "Target died"
     end
-    local finish = LAUNCH.probe(GetEntityCoords, ped)
-    if not finish or not finish.z then return false, "Target lost" end
-    local rise = finish.z - start.z
-    local minRise = tonumber(opts.minRise) or tonumber(Menu.RocketMinRise) or 2.5
-    if rise < minRise then return false, "Lift missed" end
+    if not LAUNCH.exists(veh) then return false, "Vehicle lost" end
+    if not LAUNCH.carrierControl(veh, nil) then return false, "Control refused" end
+    pcall(SetEntityAsMissionEntity, veh, true, true)
+    pcall(SetEntityCollision, veh, true, true)
+    pcall(FreezeEntityPosition, veh, false)
+    pcall(ActivatePhysics, veh)
+    if not LAUNCH.carrierSnap(ped, veh, placeDepth) then
+        return false, "Target invalid"
+    end
+    pcall(FreezeEntityPosition, veh, true)
+    local holdUntil = (GetGameTimer() or 0) + holdMs
+    while true do
+        if not LAUNCH.exists(ped) then return false, "Target lost" end
+        if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
+            return false, "Target died"
+        end
+        if not LAUNCH.exists(veh) then return false, "Vehicle lost" end
+        if not LAUNCH.carrierSnap(ped, veh, holdDepth) then
+            return false, "Target invalid"
+        end
+        if holdMs == 0 or (GetGameTimer() or 0) >= holdUntil then break end
+        Wait(0)
+    end
+    if not LAUNCH.exists(ped) then return false, "Target lost" end
+    if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
+        return false, "Target died"
+    end
+    if not LAUNCH.exists(veh) then return false, "Vehicle lost" end
+    if not LAUNCH.carrierControl(veh, nil) then return false, "Control refused" end
+    pcall(FreezeEntityPosition, veh, false)
+    if not LAUNCH.carrierSnap(ped, veh, launchDepth) then
+        return false, "Target invalid"
+    end
+    pcall(NetworkRequestControlOfEntity, veh)
+    pcall(ApplyForceToEntity, veh, 1, 0.0, 0.0, force,
+        0.0, 0.0, 0.0, 0, false, true, true, false, true)
+    pcall(SetEntityVelocity, veh, 0.0, 0.0, speed)
+    local launchedAt = GetGameTimer() or 0
+    local verifyUntil = launchedAt + verifyMs
+    local lifeUntil = launchedAt + math.max(verifyMs, lifeMs)
+    local maxZ = startZ
+    while (GetGameTimer() or 0) < lifeUntil do
+        local z = LAUNCH.rocketZ(ped)
+        if z and z > maxZ then maxZ = z end
+        if not LAUNCH.exists(ped) and (GetGameTimer() or 0) >= verifyUntil then
+            break
+        end
+        Wait(50)
+    end
+    local rise = maxZ - startZ
+    if rise < minRise then return false, "Lift missed", rise end
     return true, "lift", rise
 end
 
@@ -20419,12 +20534,6 @@ function Menu.RocketLaunchPed(ped, opts)
     if not LAUNCH.exists(me) or ped == me then return false, "Target invalid" end
     if Menu.LaunchBusy then return false, "Launch busy" end
     opts = type(opts) == "table" and opts or {}
-    local blasts = math.max(1, math.floor(tonumber(opts.blasts)
-        or tonumber(Menu.RocketFallbackBlasts) or 4))
-    local gap = math.max(0, math.floor(tonumber(opts.gap)
-        or tonumber(Menu.RocketFallbackGapMs) or 120))
-    local depth = tonumber(Menu.RocketLiftDepth) or 0.6
-    local settle = math.max(0, math.floor(tonumber(Menu.RocketSettleMs) or 350))
     local silent = opts.silent == true
     local onDone = type(opts.onDone) == "function" and opts.onDone or nil
     Menu.LaunchBusy = true
@@ -20433,49 +20542,37 @@ function Menu.RocketLaunchPed(ped, opts)
         local failure = "Target lost"
         local mode = nil
         local ok, err = pcall(function()
-            local start = LAUNCH.probe(GetEntityCoords, ped)
-            if not start or not start.x then failure = "Target invalid" return end
-            local veh = LAUNCH.spawnCarrier(start.x, start.y, start.z - depth, 0.0)
+            if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
+                failure = "Target died"
+                return
+            end
+            local coords, heading = LAUNCH.carrierAnchor(ped)
+            if not coords or not coords.x then
+                failure = "Target invalid"
+                return
+            end
+            local veh = LAUNCH.spawnRocketCar(coords.x, coords.y, coords.z,
+                heading, ped)
             if veh == 0 then
                 failure = "Spawn refused"
+                return
+            end
+            local okRocket, lifted, why = pcall(LAUNCH.carrierRocket, ped, veh,
+                opts)
+            LAUNCH.cleanupCarrier(veh)
+            if not okRocket then
+                error(lifted)
+            end
+            if lifted then
+                sent, failure, mode = 1, nil, "lift"
             else
-                local okLift, lifted, why = pcall(LAUNCH.carrierLift, ped, veh, {
-                    depth = depth, settle = settle,
-                })
-                LAUNCH.cleanupCarrier(veh)
-                if not okLift then
-                    failure = "Internal error"
-                    error(lifted)
-                elseif lifted then
-                    sent, failure, mode = 1, nil, "lift"
-                elseif why == "Target lost" or why == "Target died" then
-                    failure = why
-                    return
-                else
-                    failure = why or "Lift missed"
-                end
+                failure = why or "Lift missed"
             end
-            if sent == 0 then
-                for _ = 1, blasts do
-                    if not LAUNCH.exists(ped) then failure = "Target lost" break end
-                    if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
-                        failure = "Target died"
-                        break
-                    end
-                    local okBlast, why = LAUNCH.remoteBlast(ped, settle, depth)
-                    if not okBlast then failure = why or "Blast refused" break end
-                    sent = sent + 1
-                    mode = "blast"
-                    Wait(gap + math.random(0, 8))
-                end
-            end
-            if sent > 0 then failure = nil end
         end)
         Menu.LaunchBusy = false
         if not ok then
             print(("[Launch] %s"):format(tostring(err)))
-            failure = "Internal error"
-            if sent == 0 then mode = nil end
+            sent, failure, mode = 0, "Internal error", nil
         end
         if onDone then pcall(onDone, sent, failure, mode) end
         if sent == 0 and not silent and type(Menu.VgdNotify) == "function" then
@@ -27753,11 +27850,11 @@ V.profiles = {
     urptguard = profile {
         label = "URPTGuard", confidence = "verified",
         vector = "GRIDLINE v2 client resource URPTGuard: cl_core Flag cooldown + requestToken, cl_guard combat-exempt master gate and report flags, antiprops_sky 5 s CObject scan (blacklist minus whitelist) with networked report and local deletion when enforce, resourceGuard stop report, integrity heartbeat, cl_acmenu NUI bridge",
-        technique = "profile-gated reversible VM overlay in URPTGuard: URPTAC.Client.IsCombatExempt forced true (skips the whole cl_guard loop), URPTAC.Client.Flag no-op, TriggerServerEvent wrapper drops skyprop reports and flag* reports while requestToken, state:exempt, integrity:heartbeat and acmenu keep flowing; DeleteEntity/DeleteObject skip script-created blacklisted non-whitelisted props; props and effects always network through the budgeted route (dry budget or failed registration refuses, never a local ghost); state:exempt self-declarations for the seven synced cl_guard kinds refreshed while armed; disarm restores every original; no resource stop, no heartbeat cut",
+        technique = "profile-gated reversible VM overlay in URPTGuard: URPTAC.Client.IsCombatExempt forced true (skips the whole cl_guard loop), URPTAC.Client.Flag no-op, TriggerServerEvent wrapper drops skyprop reports and flag* reports while requestToken, state:exempt, integrity:heartbeat and acmenu keep flowing; DeleteEntity/DeleteObject skip script-created blacklisted non-whitelisted props; props and effects always network through the budgeted route (dry budget or failed registration refuses, never a local ghost); state:exempt self-declarations for the seven synced cl_guard kinds with the observed 8000/5000/5000/10000 ms timed durations refreshed every 3500 ms and booleans every 15000 ms; while the profile is selected Naruto/No Clip/Spinbot cap at 9 m/s total and 6 m/s vertical and No Clip Detect is disabled; disarm restores every original; no resource stop, no heartbeat cut",
         hooks = {}, strictInvoker = true,
         keys = "none",
         events = "drops URPTAC:skyprop:report, URPTAC:resourceGuard:flagStop and every URPTAC *:flag* report; never blocks URPTAC:core:requestToken, URPTAC:state:exempt, URPTAC:integrity:heartbeat or URPTAC:acmenu:*; client liveness and module threads stay alive",
-        residual = "server authority (distance, ownership, cooldowns, ACL and module enforcement in the missing sv_* files) is untouched; the overlay trusts the local URPTAC table and the current client file layout, so a renamed global, a source rewrite that localises TriggerServerEvent or DeleteEntity, or a server-side check that never reports through these events stays uncovered; admin/staff panel permissions are server-side and probed only on an explicit action; the prop list matches the current blacklist file and whitelist source, a new build with different lists needs a Refresh URPT Lists click; a networked blacklisted prop is still seen by every other URPTGuard client and can be reported by peers (networked props are never purged locally); a dry server object budget refuses rather than falling back local; a resource restart clears the injected wrappers and the lifecycle handler re-arms on the next tick; the skyprop scanner thread still runs, it only loses its own report and local delete path",
+        residual = "server authority (distance, ownership, cooldowns, ACL and module enforcement in the missing sv_* files) is untouched; the overlay trusts the local URPTAC table and the current client file layout, so a renamed global, a source rewrite that localises TriggerServerEvent or DeleteEntity, or a server-side check that never reports through these events stays uncovered; admin/staff panel permissions are server-side and probed only on an explicit action; the prop list matches the current blacklist file and whitelist source, a new build with different lists needs a Refresh URPT Lists click; a networked blacklisted prop is still seen by every other URPTGuard client and can be reported by peers (networked props are never purged locally); a dry server object budget refuses rather than falling back local; a resource restart clears the injected wrappers and the lifecycle handler re-arms on the next tick; the skyprop scanner thread still runs, it only loses its own report and local delete path; the missing sv_player_guard/sv_state_guard code and the real server Speed Cheat threshold are not visible, so the 9/6 m/s movement cap is a reduction below the observed 12 m/s noclip heuristic and 14 m/s speedHack ceiling, not proof the server accepts it",
     },
 
     fiveguard = profile {
@@ -40782,6 +40879,9 @@ local SPEED_CAP = 28.0
 -- read cover still holds, because the guard sees GetEntitySpeed pinned near
 -- 28 m/s and its distance checks are invalidated by the falling cover; the
 -- higher write speed is therefore outside every speedHack ceiling it reads.
+-- Under Menu.BypassProfile == "urptguard" the selector is ignored: the module
+-- runs the 9 m/s total / 6 m/s vertical budget and never renews the Detect
+-- cover. The default Auto profile keeps both original budgets unchanged.
 local SPEED_DETECT = 240.0
 local DETECT_SCALE = SPEED_DETECT / SPEED_CAP
 -- Detect acceleration. Undetect keeps the soft ramp; a true noclip must answer
@@ -40800,6 +40900,15 @@ local HOVER_PERIOD_MS = 500
 -- Detect deliberately skips this governor: its whole point is the higher speed.
 local SPEED_SAFE = 40.0
 local ACCEL = 18.0
+-- URPTGuard profile reduction. The server samples position and the client
+-- guard's noclip heuristic starts at 12 m/s and speedHack at 14 m/s. Under the
+-- profile the module stays at 9 m/s total and 6 m/s vertical and never enters
+-- the 28/240 Detect profile. The default profile keeps the original 28 m/s.
+local URPT_SPEED_CAP = 9.0
+local URPT_VERT_CAP = 6.0
+local function urptMovementProfile()
+    return type(Menu) == "table" and Menu.BypassProfile == "urptguard"
+end
 
 -- Movement is the normal on-foot locomotion. SET_PED_MOVE_RATE_OVERRIDE scales
 -- it for the Undetect budget; Detect's velocity write dominates. The velocity
@@ -41626,6 +41735,7 @@ end
 -- changes selected on Left/Right without firing onClick, so read the row live
 -- on every tick. A missing row (early load) defaults to the safe profile.
 function N.detectMode()
+    if urptMovementProfile() then return false end
     local row = N.profileRow
     if type(row) ~= "table" or row.name ~= "No Clip" then
         local ok, item = pcall(FindItem, "Player", "Movement", "No Clip")
@@ -41960,7 +42070,8 @@ function N.tick(now)
     local vertical = (controlDown(CTL_UP, VK_SPACE) and 1 or 0) - (controlDown(CTL_DOWN, VK_CONTROL) and 1 or 0)
 
     local naruto = N.mode == MODE_NARUTO
-    local detect = not naruto and N.detectMode() and N.speedCover()
+    local urpt = urptMovementProfile()
+    local detect = not urpt and not naruto and N.detectMode() and N.speedCover()
     -- Renew the read cover only while the speed profile is actually in use.
     -- If the hook was not installed, Detect falls back to the 28 m/s profile
     -- instead of writing 240 with no cover.
@@ -41969,7 +42080,12 @@ function N.tick(now)
         stealth.noclipDetectUntil = detect and (now + 250) or 0
     end
     local speedScale = detect and DETECT_SCALE or 1.0
-    local speedCap = SPEED_CAP * speedScale
+    local speedCap = urpt and URPT_SPEED_CAP or (SPEED_CAP * speedScale)
+    local camVertCap = urpt and math.min(CAM_VERT_MAX, URPT_VERT_CAP)
+        or (CAM_VERT_MAX * speedScale)
+    local explicitVert = urpt and math.min(EXPLICIT_VERT, URPT_VERT_CAP)
+        or (EXPLICIT_VERT * speedScale)
+    local noclipLift = urpt and math.min(NOCLIP_LIFT, URPT_VERT_CAP) or NOCLIP_LIFT
     local tx, ty, tz = 0.0, 0.0, 0.0
 
     -- No Clip keeps the full 3D camera direction, with the vertical share capped
@@ -41985,8 +42101,8 @@ function N.tick(now)
             tx = tx + dir.x * FWD_SPEED * speedScale * fwd
             ty = ty + dir.y * FWD_SPEED * speedScale * fwd
             local camV = dir.z * FWD_SPEED * speedScale * fwd
-            if camV > CAM_VERT_MAX * speedScale then camV = CAM_VERT_MAX * speedScale end
-            if camV < -CAM_VERT_MAX * speedScale then camV = -CAM_VERT_MAX * speedScale end
+            if camV > camVertCap then camV = camVertCap end
+            if camV < -camVertCap then camV = -camVertCap end
             tz = tz + camV
         end
     end
@@ -42000,7 +42116,7 @@ function N.tick(now)
     -- Explicit vertical keys belong to noclip only. Naruto has no vertical
     -- input at all; its altitude is the terrain-following band below.
     if not naruto and vertical ~= 0 then
-        tz = tz + EXPLICIT_VERT * speedScale * vertical
+        tz = tz + explicitVert * vertical
     end
 
     -- Undetect hover. A zero-velocity hover with collision off is a valid
@@ -42107,7 +42223,7 @@ function N.tick(now)
                 if N.vz < 0.0 then N.vz = 0.0 end
                 if height < NOCLIP_FLOOR + lead * 0.25 then
                     N.floorLift = true
-                    if N.vz < NOCLIP_LIFT then N.vz = NOCLIP_LIFT end
+                    if N.vz < noclipLift then N.vz = noclipLift end
                 end
             else
                 N.liftSince = 0
@@ -42194,7 +42310,7 @@ function N.tick(now)
             local limit = NOCLIP_FLOOR + 1.0
             if (below and (coords.z - below) < limit)
                 or (ahead and (coords.z - ahead) < limit) then
-                if N.vz < NOCLIP_LIFT then N.vz = NOCLIP_LIFT end
+                if N.vz < noclipLift then N.vz = noclipLift end
             end
         end
     end
@@ -42219,8 +42335,9 @@ function N.tick(now)
             local okS, s = pcall(GetEntitySpeed, ped)
             if okS and type(s) == "number" then observed = s end
         end
-        if observed > SPEED_SAFE then
-            local scale = SPEED_SAFE / observed
+        local safeBand = urpt and (URPT_SPEED_CAP + 1.0) or SPEED_SAFE
+        if observed > safeBand then
+            local scale = safeBand / observed
             N.vx, N.vy, N.vz = N.vx * scale, N.vy * scale, N.vz * scale
         end
     end
@@ -42229,9 +42346,10 @@ function N.tick(now)
     -- Keep the first 1200 ms below its 14.0 m/s on-foot ceiling. Detect skips
     -- the warmup because it is already outside the safe profile.
     if not detect and now < N.warmupUntil then
+        local warmCap = urpt and URPT_SPEED_CAP or WARMUP_SPEED
         local warm = math.sqrt(N.vx * N.vx + N.vy * N.vy + N.vz * N.vz)
-        if warm > WARMUP_SPEED then
-            local scale = WARMUP_SPEED / warm
+        if warm > warmCap then
+            local scale = warmCap / warm
             N.vx, N.vy, N.vz = N.vx * scale, N.vy * scale, N.vz * scale
         end
     end
@@ -44355,9 +44473,10 @@ local FA = (function(O,S,B)
 --   methods: [#1] runs the classic Menu.NetworkLaunchPed burst (14 networked
 --   vehicle blasts at the victim's live feet, each CreateVehicle isNetwork ->
 --   EnsureNetworked -> settle -> snap -> NetworkExplodeVehicle) through
---   H.nl; [#2] runs Menu.RocketLaunchPed through H.rl (one networked carrier
---   chassis lifts the victim, with four networked blast fallbacks when the
---   lift misses). Both engines own their threads; no force or velocity write
+--   H.nl; [#2] runs Menu.RocketLaunchPed through H.rl (one networked adder
+--   chassis spawned at z-2.5, flipped, held 2.8 s at z-1.2, then launched at
+--   140000 N + 90 m/s; a failed lift is named and never falls back to blasts).
+--   Both engines own their threads; no force or velocity write
 --   ever targets the victim ped. The target outline is one red entity draw
 --   flag on an aimed vehicle only, re-armed every 900 ms and held 600 ms
 --   after a vehicle row.
@@ -44592,6 +44711,19 @@ C.DP_RGB = { 0.235, 0.62, 1.0 }
 -- stalled engine thread can never hold the row's busy flag.
 C.TOSS_BLASTS     = 1
 C.TOSS_TIMEOUT_MS = 15000
+-- Operator blast shield. Explode Vehicle, Limbar Player, Launch Player and
+-- the Rocket detonate next to the body: endDance returns the body to its
+-- anchor on the blast frame and the explosion damage lands a round trip
+-- later (video 22/12: the operator stood across the street from the car he
+-- had just blown up and collapsed bloodied a second later). The shield is a
+-- bounded local invincibility window opened BEFORE the blast native and
+-- closed on its own deadline by the frame tick (H.shieldTick).
+C.BLAST_SHIELD_MS        = 2500
+C.BLAST_SHIELD_LAUNCH_MS = 9000
+-- Freecam ghost confirmation: how long the solo window waits for the V2
+-- ghost to really spoof one outgoing sector write before the warp. Bounded,
+-- 8 ms per step in SoloSession.ghostWait.
+C.GHOST_CONFIRM_MS = 250
 -- Steal Vehicle: the pilot is ejected through the leave task, but a remote
 -- pilot is only ejected on its own client a replication delay later.
 -- The chassis write waits until no remote player is observed inside for one
@@ -46815,26 +46947,48 @@ H.unpinVeh = function(veh)
     return true
 end
 
--- Solo seat window. The handoff runs inside the Solo Session so no player
--- around sees the body warp into the car, the seat swap or the chassis write;
--- H.endDance closes it on the way home unless the live Tow link owns it
--- (H.clearTow / H.tickTow target-gone / FA.stop close it at the link end).
--- The close is forced: SoloSession.freecam(false) re-sends STOP until the
--- pending transition clears and the tutorial flag is really off. A session
--- the operator opened from the standalone row is never touched (the freecam
--- only owns the window its own START opened).
+-- Solo seat window. The handoff runs hidden from the players around - the
+-- body warp, the seat swap and the chassis write - through two layers read
+-- at the action:
+--   * the V2 ghost (outgoing-player sector spoof, owner "freecam") hides the
+--     ped at the serialization layer: remote clients receive the ocean cell
+--     and cull the body. r243 armed only the tutorial-session transition,
+--     which is a session change, not a hide - the target still saw the body
+--     warp into the car while that transition was activating (video 22/12).
+--     The arm is confirmed before the warp: SoloSession.ghostWait waits,
+--     bounded, until the hook has really spoofed an outgoing write; a ghost
+--     that cannot arm fails closed and the tutorial window alone carries
+--     the seat. A ghost another owner armed (standalone row, no clip
+--     modifier) is used as-is and never released here, and the ghost follows
+--     the live Tow link exactly like the tutorial window: H.endDance keeps
+--     both for veh == FA.tow, and H.clearTow, H.tickTow target-gone and
+--     FA.stop close both.
+--   * the tutorial-session window (Solo Session, forced STOP on close): the
+--     session state r228/r243 rely on. A session the operator opened from
+--     the standalone row is never touched (the freecam only owns the window
+--     its own START opened).
 H.soloOpen = function()
+    local ghosted = false
+    if type(SoloSession) == "table" and type(SoloSession.ghostFreecam) == "function" then
+        local ok, value = pcall(SoloSession.ghostFreecam, true)
+        ghosted = ok and value == true
+        if ghosted and type(SoloSession.ghostWait) == "function" then
+            pcall(SoloSession.ghostWait, C.GHOST_CONFIRM_MS)
+        end
+    end
     if type(SoloSession) ~= "table" or type(SoloSession.freecam) ~= "function" then
-        return false
+        return ghosted
     end
     local ok, active = pcall(SoloSession.freecam, true)
     return ok and active == true
 end
 
 H.soloClose = function()
-    if type(SoloSession) ~= "table" or type(SoloSession.freecam) ~= "function" then
-        return false
+    if type(SoloSession) ~= "table" then return false end
+    if type(SoloSession.ghostFreecam) == "function" then
+        pcall(SoloSession.ghostFreecam, false)
     end
+    if type(SoloSession.freecam) ~= "function" then return false end
     pcall(SoloSession.freecam, false)
     return true
 end
@@ -47054,6 +47208,78 @@ H.endDance = function(keepChassis)
     if not (veh ~= 0 and veh == FA.tow) then
         H.soloClose()
     end
+end
+
+-- Operator blast shield. The rows that detonate next to the operator arm a
+-- bounded local invincibility window on the operator ped BEFORE the blast
+-- native and close it on their own deadline; the deadline is ticked from
+-- H.tick, which the frame loop runs even with the freecam already closed, so
+-- stopping the freecam right after the click never drops the shield before
+-- the blast has landed. SetPlayerInvincible(PlayerId()) and
+-- SetEntityInvincible(ped) cover the engine damage pipeline; the existing
+-- GetPlayerInvincible native hook answers false while _Stealth.invincible is
+-- set (the guard reads the native, not the flag). Re-arming inside an open
+-- window extends the deadline, never stacks; a ped replaced while the window
+-- is open (respawn, model swap) gets the flags re-asserted on the current
+-- ped. Residual: IsEntityInvincible(ped) reads true for the window; the
+-- window is bounded and always closed (FA.stop leaves it to its deadline,
+-- FA.disable/panic releases it at once).
+H.shieldArm = function(ms)
+    local ped = PlayerPedId()
+    if not ped or ped == 0 or not DoesEntityExist(ped) then return false end
+    local now = O.now()
+    local untilAt = now + math.max(1, tonumber(ms) or C.BLAST_SHIELD_MS)
+    if type(FA.shieldUntil) ~= "number" or untilAt > FA.shieldUntil then
+        FA.shieldUntil = untilAt
+    end
+    FA.shieldPed = ped
+    FA.shieldOwn = true
+    if type(SetEntityInvincible) == "function" then
+        pcall(SetEntityInvincible, ped, true)
+    end
+    if type(SetPlayerInvincible) == "function" then
+        pcall(SetPlayerInvincible, PlayerId(), true)
+    end
+    if type(_Stealth) == "table" then _Stealth.invincible = true end
+    return true
+end
+
+H.shieldRelease = function()
+    if FA.shieldOwn ~= true then return false end
+    FA.shieldOwn = false
+    FA.shieldUntil = 0
+    local ped = FA.shieldPed
+    FA.shieldPed = 0
+    if type(ped) == "number" and ped ~= 0 and DoesEntityExist(ped) then
+        if type(SetEntityInvincible) == "function" then
+            pcall(SetEntityInvincible, ped, false)
+        end
+    end
+    if type(SetPlayerInvincible) == "function" then
+        pcall(SetPlayerInvincible, PlayerId(), false)
+    end
+    if type(_Stealth) == "table" then _Stealth.invincible = false end
+    return true
+end
+
+H.shieldTick = function(now)
+    if FA.shieldOwn ~= true then return end
+    local at = tonumber(now) or O.now()
+    if at < (FA.shieldUntil or 0) then
+        local ped = PlayerPedId()
+        if type(ped) == "number" and ped ~= 0 and ped ~= FA.shieldPed
+            and DoesEntityExist(ped) then
+            FA.shieldPed = ped
+            if type(SetEntityInvincible) == "function" then
+                pcall(SetEntityInvincible, ped, true)
+            end
+            if type(SetPlayerInvincible) == "function" then
+                pcall(SetPlayerInvincible, PlayerId(), true)
+            end
+        end
+        return
+    end
+    H.shieldRelease()
 end
 
 -- Driver-seat probe for the passenger-preserving shooter row (Shoot
@@ -47517,6 +47743,7 @@ H.toss = function(target)
     H.bj("tsb", function(gen)
         if not Al(gen) then return end
         local done, sent, why = false, 0, nil
+        H.shieldArm(C.BLAST_SHIELD_MS)
         local ok, started, reason = pc(Menu.NetworkLaunchPed, ped, {
             blasts = C.TOSS_BLASTS,
             silent = true,
@@ -48130,6 +48357,11 @@ H.explodeVehicle = function(veh)
         -- beginDance only returns true once the body holds the seat AND the
         -- client owns the entity, so the native's control check is already
         -- satisfied: no pre-blast settle wait is needed.
+        -- The blast lands next to the operator's anchor: open the shield
+        -- before the native so the explosion damage that returns a round
+        -- trip later finds the ped invincible (video 22/12: the operator
+        -- collapsed at his anchor, killed by his own blast).
+        H.shieldArm(C.BLAST_SHIELD_MS)
         local ok = pcall(NetworkExplodeVehicle, veh, true, false, false)
         if not ok and type(ExplodeVehicle) == "function" then
             ok = pcall(ExplodeVehicle, veh, true, false)
@@ -48781,12 +49013,12 @@ D.run.tp_to = function(action)
     end
 end
 
--- Launch Player [#1]/[#2] both launch over the network: [#1] runs the classic
+-- Launch Player [#1]/[#2] both launch over the network: [#1] runs the
 -- network blast stack (Menu.NetworkLaunchPed) through H.nl, [#2] runs the
--- rocket carrier lift + blast fallback (Menu.RocketLaunchPed) through H.rl.
--- Both engines own their threads so closing the freecam never cancels a burst
--- already in flight; this shared wrapper only keeps the row busy and reports
--- the engine's real outcome.
+-- networked rocket chassis (Menu.RocketLaunchPed) through H.rl. Both
+-- engines own their threads so closing the freecam never cancels a launch
+-- already in flight; this shared wrapper only keeps the row busy and
+-- reports the engine's real outcome.
 H.netLaunch = function(job, engineName, target, blasts, timeoutMs)
     if type(Menu) ~= "table" or type(Menu[engineName]) ~= "function" then
         Ts("Launch unavailable")
@@ -48804,6 +49036,7 @@ H.netLaunch = function(job, engineName, target, blasts, timeoutMs)
             end,
         }
         if blasts then opts.blasts = blasts end
+        H.shieldArm(C.BLAST_SHIELD_LAUNCH_MS)
         local ok, started, reason = pc(Menu[engineName], ped, opts)
         if not ok then
             H.emit("%s: %s", job, tostring(started))
@@ -48834,8 +49067,9 @@ H.rl = function(target)
 end
 
 -- Launch Player: both methods are network-visible. [#1] NetworkLaunchPed via
--- H.nl (14 networked vehicle blasts), [#2] RocketLaunchPed via H.rl (carrier
--- lift + blast fallback). Neither path writes the victim ped locally.
+-- H.nl (14 networked vehicle blasts), [#2] RocketLaunchPed via H.rl
+-- (flipped rocket chassis, standalone: never falls back to blasts).
+-- Neither path writes the victim ped locally.
 D.run.launch_player=function()
     local ped=H.qp()
     if not ped then return end
@@ -49131,6 +49365,7 @@ D.run.break_wheels=function()
 end
 
 D.run.rocket = function()
+    H.shieldArm(C.BLAST_SHIELD_MS)
     if FA.targetMode == "automatic" then
         H.projectileAll("WEAPON_PASSENGER_ROCKET", 1000, C.ACTION_RANGE, H.origin(), true)
         return
@@ -49691,6 +49926,7 @@ end
 
 FA.disable = function()
     FA.stop("panic")
+    pcall(H.shieldRelease)
 end
 
 FA.isActive = function()
@@ -49960,6 +50196,9 @@ end
 -- TICK
 -- ---------------------------------------------------------------------------
 H.tick = function(now, dt)
+    -- Blast shield deadline: runs on the frame loop even with the freecam
+    -- closed (FA.stop leaves an open window to its own deadline).
+    pcall(H.shieldTick, now)
     local api = H.susano()
     dt = tonumber(dt) or 0.016
     if dt < 0.0 then dt = 0.0 end
@@ -54351,6 +54590,21 @@ local SP = (function(O)
     local MAX_FALL = 20.0
     local FLY_ACCEL = 18.0
     local SPEED_CAP = 28.0
+    local URPT_SPEED_CAP = 9.0
+    local URPT_VERT_CAP = 6.0
+    local URPT_FALL_CAP = 8.0
+    local function urptBounded()
+        return type(Menu) == "table" and Menu.BypassProfile == "urptguard"
+    end
+    local function runtimeSpeedCap()
+        return urptBounded() and URPT_SPEED_CAP or SPEED_CAP
+    end
+    local function runtimeFlySpeed()
+        return urptBounded() and URPT_VERT_CAP or FLY_SPEED
+    end
+    local function runtimeMaxFall()
+        return urptBounded() and URPT_FALL_CAP or MAX_FALL
+    end
     local VK_SPACE, VK_LCONTROL = 0x20, 0xA2
 
     -- Read the action first, then the disabled-control value, then the raw
@@ -54796,7 +55050,9 @@ local SP = (function(O)
     -- position fallback is what keeps the walk aligned when the velocity is
     -- erased, and that detection bound is named as residual risk in the header.
     -- Sprint is not a second, faster mode: the synthetic walk always runs at
-    -- the module's own budget.
+    -- the module's own budget. Under Menu.BypassProfile == "urptguard" the walk,
+    -- flight, fall and position fallback are capped at 9 m/s total / 6 m/s
+    -- vertical; the default profile keeps the 28/12 budget above.
     local WALK_SPEED = 28.0
     local SPRINT_SPEED = 28.0
 
@@ -54806,6 +55062,7 @@ local SP = (function(O)
             local ok, sprint = pcall(IsControlPressed, 0, 21)
             if ok and sprint then speed = SPRINT_SPEED end
         end
+        if urptBounded() and speed > URPT_SPEED_CAP then speed = URPT_SPEED_CAP end
         return speed * (mag or 1.0)
     end
 
@@ -54834,7 +55091,8 @@ local SP = (function(O)
         if up ~= down then
             if not SP.gravityOff then engageAirState() end
             SP.hover = true
-            local target = up and FLY_SPEED or -FLY_SPEED
+            local flySpeed = runtimeFlySpeed()
+            local target = up and flySpeed or -flySpeed
             if down and (not isAirborne(ped) or nearGround(ped, 0.15)) then
                 target = 0.0
             end
@@ -54851,7 +55109,7 @@ local SP = (function(O)
             if (SP.vz or 0.0) < 0.0 and nearGround(ped, 0.15) then
                 SP.vz = 0.0
             else
-                SP.vz = math.max(-MAX_FALL, (SP.vz or 0.0) - GRAVITY * dt)
+                SP.vz = math.max(-runtimeMaxFall(), (SP.vz or 0.0) - GRAVITY * dt)
             end
         else
             SP.vz = 0.0
@@ -54898,8 +55156,9 @@ local SP = (function(O)
         local vx, vy = dx * speed, dy * speed
         local z = vz or 0.0
         local mag = math.sqrt(vx * vx + vy * vy + z * z)
-        if mag > SPEED_CAP and mag > 0.0 then
-            local scale = SPEED_CAP / mag
+        local cap = runtimeSpeedCap()
+        if mag > cap and mag > 0.0 then
+            local scale = cap / mag
             vx, vy, z = vx * scale, vy * scale, z * scale
         end
         local ok = pcall(SetEntityVelocity, ped, vx, vy, z)
@@ -54927,7 +55186,7 @@ local SP = (function(O)
         if step > 0.6 then step = 0.6 end
         local zStep = (vz or 0.0) * frame
         local total = math.sqrt(step * step + zStep * zStep)
-        local maxStep = SPEED_CAP * frame
+        local maxStep = runtimeSpeedCap() * frame
         if total > maxStep and total > 0.0 then
             local scale = maxStep / total
             step, zStep = step * scale, zStep * scale
@@ -57319,6 +57578,9 @@ local function installBypassProfiles()
         Menu.BypassProfile = entry.key ~= "auto" and entry.key or nil
         Menu.BypassProfileLabel = entry.label
         Menu.__vgdRefreshBypassProfile()
+        if type(Menu.__vgdAcEventProfileApply) == "function" then
+            pcall(Menu.__vgdAcEventProfileApply, Menu.BypassProfile)
+        end
         return true
     end
 
@@ -57501,6 +57763,15 @@ end
 -- closed. Every name is exact; a namespace pattern would eat legitimate
 -- traffic. Menu.__vgdAcEventBlocked tracks this session's claims so release()
 -- and the shared bridge keep every other owner's block alive.
+--
+-- Selector profiles: a group tagged with `profile` belongs to one bypass
+-- profile only. Selecting that profile keeps its group armed and releases
+-- every other profile-tagged group (their rows paint off); Auto keeps the
+-- whole load default, and the untagged groups (Defaults, EasyAdmin, Tigo,
+-- AntiCheese, el_bwh) stay armed under every profile. Releasing keeps the
+-- existing ownership rule, so a block still needed by the Seed shield or the
+-- protection firewall survives. A manual row click is always honored and
+-- clears the filter's hold on that name until the next profile transition.
 -- ---------------------------------------------------------------------------
 local AC_EVENT_GROUPS = {
     { name = "Defaults", events = {
@@ -57508,11 +57779,11 @@ local AC_EVENT_GROUPS = {
         { "anticheat:kick", true },
         { "anticheat:ban", true },
     } },
-    { name = "WaveShield", events = {
+    { name = "WaveShield", profile = "waveshield", events = {
         { "__WaveShield:takeScreenShot", true },
         { "__WaveShield:uploadCapturedGameplay", true },
     } },
-    { name = "Xeroshield", events = {
+    { name = "Xeroshield", profile = "xeroshield", events = {
         { "xero:unsignedevents:clientspoofedbullet", true },
         { "xero:unsignedevents:clientfreecamcheck", true },
     } },
@@ -57535,7 +57806,7 @@ local AC_EVENT_GROUPS = {
         { "el_bwh:ban", true },
         { "el_bwh:warn", true },
     } },
-    { name = "Eagle AC", events = {
+    { name = "Eagle AC", profile = "eagle", events = {
         { "Eagle:ban", true },
         { "Eagle:kick", true },
         { "Eagle:detect", true },
@@ -57579,7 +57850,7 @@ local AC_EVENT_GROUPS = {
         { "EC_PANEL:ban", true },
         { "EC_PANEL:kick", true },
     } },
-    { name = "Reaper", events = {
+    { name = "Reaper", profile = "reaper", events = {
         { "reaper:client:detected", true },
         { "reaper:client:log", true },
         { "reaper:client:notify", true },
@@ -57597,7 +57868,7 @@ local AC_EVENT_GROUPS = {
         { "reaper:server:report", true },
         { "Reaper:NewDetection", true },
     } },
-    { name = "FiveGuard", events = {
+    { name = "FiveGuard", profile = "fiveguard", events = {
         { "FiveGuard:client:notify", true },
         { "FiveGuard:client:detected", true },
         { "FiveGuard:client:logAction", true },
@@ -57610,7 +57881,7 @@ local AC_EVENT_GROUPS = {
         { "FiveGuard:weapon:validate", true },
         { "FiveGuard:ammo:check", true },
     } },
-    { name = "Electron AC", events = {
+    { name = "Electron AC", profile = "electron", events = {
         { "ElectronAC:client:detected", true },
         { "ElectronAC:client:log", true },
         { "ElectronAC:client:sendReport", true },
@@ -57655,6 +57926,11 @@ local function installBlockedEvents()
 
     tab.items = {}
     local rows = {}
+    local defaults = {}
+    local groupRows = {}
+    local suppressed = {}
+    local profileApplied = false
+    local appliedProfile = nil
 
     -- Drop our claim first, then release only when no other owner holds the
     -- name. A protection filter or the Seed profile that still needs it keeps
@@ -57691,6 +57967,9 @@ local function installBlockedEvents()
     end
 
     for _, group in ipairs(AC_EVENT_GROUPS) do
+        local names = {}
+        groupRows[#groupRows + 1] = { group = group, names = names }
+
         tab.items[#tab.items + 1] = {
             name = "",
             isSeparator = true,
@@ -57707,6 +57986,7 @@ local function installBlockedEvents()
                 type = "toggle",
                 value = false,
                 onClick = function(value)
+                    suppressed[name] = nil
                     if value then
                         row.value = block(name)
                     else
@@ -57717,6 +57997,8 @@ local function installBlockedEvents()
                 end,
             }
             rows[name] = row
+            defaults[name] = defaultOn
+            names[#names + 1] = name
 
             if defaultOn then
                 -- Armed at load. A block left by a previous execution is
@@ -57734,16 +58016,70 @@ local function installBlockedEvents()
         end
     end
 
+    -- Profile filter. Auto (nil/"auto" or an unknown value) keeps the full
+    -- load default. Any selected profile keeps only its own tagged group plus
+    -- every untagged base group, and releases the other AC groups. The filter
+    -- only touches names it suppressed itself, so manual toggles and foreign
+    -- owners (Seed shield, protection firewall) are preserved.
+    local function profileKey(key)
+        if type(key) ~= "string" or key == "" or key == "auto" then return nil end
+        return key
+    end
+
+    local function groupAllowed(group, key)
+        if group.profile == nil then return true end
+        if key == nil then return true end
+        return key == group.profile
+    end
+
+    local function applyEventProfile(key, force)
+        key = profileKey(key)
+        if not force and profileApplied and appliedProfile == key then return true end
+        profileApplied = true
+        appliedProfile = key
+
+        for gi = 1, #groupRows do
+            local bucket = groupRows[gi]
+            local allowed = groupAllowed(bucket.group, key)
+            for i = 1, #bucket.names do
+                local name = bucket.names[i]
+                local row = rows[name]
+                if row then
+                    if allowed then
+                        if suppressed[name] then
+                            suppressed[name] = nil
+                            row.value = defaults[name] and block(name) or false
+                        end
+                    elseif suppressed[name] then
+                        -- Already released by the filter for this profile.
+                    elseif row.value or held[name] then
+                        release(name)
+                        row.value = false
+                        if defaults[name] then suppressed[name] = true end
+                    end
+                end
+            end
+        end
+        return true
+    end
+
+    Menu.__vgdAcEventProfileApply = applyEventProfile
+
     Menu.__vgdAcEventReset = function()
         for name in pairs(held) do held[name] = nil end
+        for name in pairs(suppressed) do suppressed[name] = nil end
         for _, row in pairs(rows) do row.value = false end
+        profileApplied = false
+        appliedProfile = nil
     end
 
     -- A config load restores row values without calling onClick. Reconcile the
     -- bridge from the rows so a restored toggle is a real block, not a painted
-    -- switch.
+    -- switch, then re-apply the active profile filter so a foreign-AC group a
+    -- saved config turned back on is released again.
     Menu.__vgdAcEventSync = function()
         for name, row in pairs(rows) do
+            suppressed[name] = nil
             if row.value then
                 row.value = block(name)
             else
@@ -57751,8 +58087,10 @@ local function installBlockedEvents()
                 row.value = false
             end
         end
+        applyEventProfile(Menu.BypassProfile, true)
     end
 
+    applyEventProfile(Menu.BypassProfile, true)
     return true
 end
 
@@ -74743,7 +75081,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-22-r258"
+local MENU_REV = "2026-12-23-r264"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -80856,24 +81194,35 @@ end
 
 -- Server-trust surface observed in cl_guard.lua: every synced exemption is a
 -- plain client TriggerServerEvent (kind, value, tag). The seven kinds below
--- are the exact ones cl_guard.lua sends (god/boost/gunfight booleans and the
--- teleport/heal/nitro/plate timed durations). "refill" is local-only in
--- cl_guard.lua and is not part of the server protocol. The overlay declares the
--- same shapes while the profile is selected and revokes on disarm. Refresh is
--- periodic because timed kinds are durations, not absolute deadlines.
-local function urptSendExempt(state, force)
+-- are the exact ones cl_guard.lua sends: god/boost/gunfight booleans and the
+-- teleport/heal/nitro/plate timed duration pairs from its timed() factory
+-- (8000/5000/5000/10000 ms). "refill" is local-only and is not part of the
+-- protocol. The durations are sent as observed, never stretched to a day: a
+-- server that clamps or validates the timer drops an oversized declaration.
+-- Timed declarations refresh every 3500 ms, before the shortest 5000 ms one
+-- expires; the booleans keep the native 15000 ms cadence.
+local URPT_TIMED_REFRESH_MS = 3500
+local URPT_TIMED = {
+    { kind = "teleport", ms = 8000 },
+    { kind = "heal", ms = 5000 },
+    { kind = "nitro", ms = 5000 },
+    { kind = "plate", ms = 10000 },
+}
+local function urptSendExempt(state, force, timedOnly)
     if not force and Menu.BypassProfile ~= "urptguard" then return false end
     if type(TriggerServerEvent) ~= "function" then return false end
     local on = state == true
-    local duration = on and 86400000 or 0
     local ok = pcall(function()
-        TriggerServerEvent("URPTAC:state:exempt", "god", on, "vgd")
-        TriggerServerEvent("URPTAC:state:exempt", "boost", on)
-        TriggerServerEvent("URPTAC:state:exempt", "gunfight", on)
-        TriggerServerEvent("URPTAC:state:exempt", "teleport", duration)
-        TriggerServerEvent("URPTAC:state:exempt", "heal", duration)
-        TriggerServerEvent("URPTAC:state:exempt", "nitro", duration)
-        TriggerServerEvent("URPTAC:state:exempt", "plate", duration)
+        if not timedOnly then
+            TriggerServerEvent("URPTAC:state:exempt", "god", on, "vgd")
+            TriggerServerEvent("URPTAC:state:exempt", "boost", on)
+            TriggerServerEvent("URPTAC:state:exempt", "gunfight", on)
+        end
+        for i = 1, #URPT_TIMED do
+            local entry = URPT_TIMED[i]
+            TriggerServerEvent("URPTAC:state:exempt", entry.kind,
+                on and entry.ms or 0)
+        end
     end)
     return ok
 end
@@ -81166,6 +81515,7 @@ function VGDOv.arm_urptguard()
 
     VGDOv.state.urptguard = true
     VGDOv.state.urptLastExempt = now
+    VGDOv.state.urptLastTimed = now
     VGDOv.state.urptNotifyAt = nil
     urptEnsureLists(false)
     Menu.__vgdProfilePropPolicy = function(model)
@@ -81190,6 +81540,7 @@ function VGDOv.disarm_urptguard()
     end
     VGDOv.state.urptguard = false
     VGDOv.state.urptLastExempt = nil
+    VGDOv.state.urptLastTimed = nil
     VGDOv.state.urptLastTry = nil
     Menu.__vgdProfilePropPolicy = nil
     urptReleaseLifecycle()
@@ -81228,6 +81579,9 @@ Menu.__vgdUrptReleaseProbe = urptReleaseProbe
 local function ovTick()
     local key = type(Menu.BypassProfile) == "string" and Menu.BypassProfile or nil
     if key == "auto" then key = nil end
+    if type(Menu.__vgdAcEventProfileApply) == "function" then
+        pcall(Menu.__vgdAcEventProfileApply, key)
+    end
     if key ~= VGDOv.applied then
         local previous = VGDOv.applied
         VGDOv.applied = key
@@ -81289,12 +81643,24 @@ local function ovTick()
             if (VGDOv.state.urptLastTry or 0) + 5000 <= now then
                 VGDOv.arm_urptguard()
             end
-        elseif (VGDOv.state.urptLastExempt or 0) + 15000 <= now then
-            VGDOv.state.urptLastExempt = now
-            urptSendExempt(true)
+        else
+            if (VGDOv.state.urptLastTimed or 0) + URPT_TIMED_REFRESH_MS <= now then
+                VGDOv.state.urptLastTimed = now
+                urptSendExempt(true, false, true)
+            end
+            if (VGDOv.state.urptLastExempt or 0) + 15000 <= now then
+                VGDOv.state.urptLastExempt = now
+                urptSendExempt(true)
+            end
         end
     elseif VGDOv.state.urptguard then
         VGDOv.disarm_urptguard()
+    end
+end
+
+local function syncUrptCategoryIfAny()
+    if type(Menu.__vgdUrptSyncCategory) == "function" then
+        pcall(Menu.__vgdUrptSyncCategory)
     end
 end
 
@@ -81308,7 +81674,19 @@ local function installProfileOverlays()
             if type(Menu.__vgdOverlayTick) == "function" then
                 pcall(Menu.__vgdOverlayTick)
             end
+            syncUrptCategoryIfAny()
             return ok and result ~= false
+        end
+    end
+    local rawSync = Menu.__vgdBypassProfileSync
+    if type(rawSync) == "function" and Menu.__vgdOverlayWrappedSync ~= rawSync then
+        Menu.__vgdOverlayWrappedSync = rawSync
+        Menu.__vgdBypassProfileSync = function()
+            local ok, result = pcall(rawSync)
+            if not ok then O.log("profile sync: %s", tostring(result)) end
+            syncUrptCategoryIfAny()
+            if not ok then return false end
+            return result
         end
     end
     local rawApply = Menu.__vgdApplyBypassProfile
@@ -81320,6 +81698,7 @@ local function installProfileOverlays()
             if type(Menu.__vgdOverlayTick) == "function" then
                 pcall(Menu.__vgdOverlayTick)
             end
+            syncUrptCategoryIfAny()
             return ok and result ~= false
         end
     end
@@ -81329,11 +81708,13 @@ local function installProfileOverlays()
         if Menu.BypassProfile == key and VGDOv.applied == key and not VGDOv.state[key] then
             local arm = VGDOv["arm_" .. key]
             if type(arm) == "function" then pcall(arm) end
+            syncUrptCategoryIfAny()
             return true
         end
         if type(Menu.__vgdOverlayTick) == "function" then
             pcall(Menu.__vgdOverlayTick)
         end
+        syncUrptCategoryIfAny()
         return true
     end
     if Menu.__vgdOverlayScheduled ~= true then
@@ -81342,9 +81723,11 @@ local function installProfileOverlays()
             if type(Menu.__vgdOverlayTick) == "function" then
                 pcall(Menu.__vgdOverlayTick)
             end
+            syncUrptCategoryIfAny()
         end, 1500)
     end
     ovTick()
+    syncUrptCategoryIfAny()
     return true
 end
 
@@ -82383,16 +82766,119 @@ local function installUrptTools()
     }
 
     local existing = findCategory("URPT")
-    if existing then
-        existing.hasTabs = true
-        existing.tabs = { spawnTab, staffTab }
-    else
-        Menu.Categories[#Menu.Categories + 1] = {
-            name = "URPT",
-            hasTabs = true,
-            tabs = { spawnTab, staffTab },
-        }
+    local urptCategory = existing or {
+        name = "URPT",
+        hasTabs = true,
+        tabs = { spawnTab, staffTab },
+    }
+    urptCategory.name = "URPT"
+    urptCategory.hasTabs = true
+    urptCategory.tabs = { spawnTab, staffTab }
+    Menu.__vgdUrptCategory = urptCategory
+
+    local function syncUrptCategory()
+        local categories = type(Menu.Categories) == "table" and Menu.Categories or {}
+        local want = Menu.BypassProfile == "urptguard"
+        local openCategory = type(Menu.OpenedCategory) == "number"
+            and categories[Menu.OpenedCategory] or nil
+        local cursorCategory = type(Menu.CurrentCategory) == "number"
+            and categories[Menu.CurrentCategory] or nil
+
+        local function indexOf(target)
+            if target == nil then return nil end
+            for i = 1, #categories do
+                if categories[i] == target then return i end
+            end
+            return nil
+        end
+
+        local function clampCategory(index)
+            local count = #categories
+            if count < 1 then return 1 end
+            return math.max(1, math.min(index, count))
+        end
+
+        local matches = {}
+        for i = 1, #categories do
+            local category = categories[i]
+            if type(category) == "table"
+                and (category == urptCategory or category == Menu.__vgdUrptCategory
+                    or category.name == "URPT") then
+                matches[#matches + 1] = i
+            end
+        end
+        local presentIndex = matches[1]
+        local present = presentIndex and categories[presentIndex] or nil
+        local changed = false
+
+        for i = #matches, 2, -1 do
+            table.remove(categories, matches[i])
+            changed = true
+        end
+        presentIndex = indexOf(present)
+
+        local fallbackCategory = nil
+        if presentIndex then
+            fallbackCategory = categories[presentIndex - 1] or categories[presentIndex + 1]
+        end
+
+        if want then
+            if not present then
+                categories[#categories + 1] = urptCategory
+                Menu.Categories = categories
+                present = urptCategory
+                changed = true
+            else
+                urptCategory = present
+                present.name = "URPT"
+                present.hasTabs = true
+                present.tabs = { spawnTab, staffTab }
+            end
+            Menu.__vgdUrptCategory = present
+        elseif present then
+            table.remove(categories, presentIndex)
+            Menu.Categories = categories
+            presentIndex = nil
+            present = nil
+            changed = true
+        end
+
+        local openIndex = indexOf(openCategory)
+        if openCategory then
+            if openIndex then
+                Menu.OpenedCategory = openIndex
+            else
+                Menu.OpenedCategory = nil
+                Menu.CurrentTab = nil
+                Menu.CurrentItem = nil
+            end
+        elseif type(Menu.OpenedCategory) == "number"
+            and not categories[Menu.OpenedCategory] then
+            Menu.OpenedCategory = nil
+            Menu.CurrentTab = nil
+            Menu.CurrentItem = nil
+        end
+
+        local cursorIndex = indexOf(cursorCategory)
+        if cursorCategory then
+            if cursorIndex then
+                Menu.CurrentCategory = cursorIndex
+            else
+                Menu.CurrentCategory = clampCategory(indexOf(fallbackCategory) or #categories)
+            end
+        elseif type(Menu.CurrentCategory) == "number"
+            and Menu.CurrentCategory > #categories then
+            Menu.CurrentCategory = clampCategory(Menu.CurrentCategory)
+        end
+
+        if changed then
+            Menu.CategorySelectorY = 0
+        end
+        return want and present ~= nil or (not want and present == nil)
     end
+
+    Menu.__vgdUrptSyncCategory = syncUrptCategory
+    syncUrptCategory()
     O.log("urpt tools installed")
     return true
 end
