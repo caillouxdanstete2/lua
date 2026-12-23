@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-2629"
+Menu.BuildTag = "B-2684"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -4243,7 +4243,7 @@ Menu.Categories = {
             { name = "Detach All Entitys", type = "action" },
             { name = "Solo Session", type = "toggle", value = false },
             { name = "Solo Session V2", type = "toggle", value = false },
-            { name = "Throw Vehicle", type = "toggle", value = false },
+            { name = "Throw Vehicle", type = "toggle_selector", value = false, options = {"Sans emote", "Emote carry box"}, selected = 1 },
             { name = "Tiny Player", type = "toggle", value = false },
             { name = "Big Weapon", type = "toggle", value = false },
             { name = "FOV", type = "selector", options = {"Normal", "60", "70", "80", "90", "100", "110", "120"}, selected = 1 },
@@ -5727,8 +5727,15 @@ local function ToggleThrowVehicle(enable)
         local kickStage = 0
         local kickStageAt = 0
 
+        -- Carry pose. The row's emote selector is read live: Left/Right
+        -- changes .selected without firing onClick. Option 1 keeps the proven
+        -- hands-up idle; option 2 plays the box-carry idle from the reference
+        -- (anim@heists@box_carry@ / idle) on the same rig.
         local ANIM_DICT = "anim@mp_rollarcoaster"
         local ANIM_NAME = "hands_up_idle_a_player_one"
+        local CARRYBOX_ANIM_DICT = "anim@heists@box_carry@"
+        local CARRYBOX_ANIM_NAME = "idle"
+        local CARRYBOX_EMOTE_INDEX = 2
         local GRAB_KEY = 38 -- E
         -- The car is carried above the player's head, not in the hand. The
         -- old hand rig put the chassis in front of the chest: it covered the
@@ -5795,6 +5802,68 @@ local function ToggleThrowVehicle(enable)
         local animRequestedAt = 0
         local lastAnimTaskAt = 0
         local animCleared = false
+        local animEmote = nil
+        local animDict = ANIM_DICT
+        local animName = ANIM_NAME
+
+        -- The row is resolved from Actions when available (the library mutates
+        -- the same item table on Left/Right), with a Menu.Categories scan as
+        -- the fallback. A missing row keeps the default hands-up pose.
+        local function throwVehicleRow()
+            if type(Actions) == "table" then
+                local item = Actions.throwVehicleItem
+                if type(item) == "table" and item.name == "Throw Vehicle" then
+                    return item
+                end
+            end
+            if type(Menu) == "table" and type(Menu.Categories) == "table" then
+                for _, category in ipairs(Menu.Categories) do
+                    if type(category) == "table" and category.name == "Player"
+                        and type(category.tabs) == "table" then
+                        for _, tab in ipairs(category.tabs) do
+                            if type(tab) == "table" and tab.name == "Self"
+                                and type(tab.items) == "table" then
+                                for _, item in ipairs(tab.items) do
+                                    if type(item) == "table"
+                                        and item.name == "Throw Vehicle" then
+                                        return item
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            return nil
+        end
+
+        local function selectedEmote()
+            local row = throwVehicleRow()
+            local selected = row and tonumber(row.selected) or 1
+            if selected == CARRYBOX_EMOTE_INDEX then
+                return CARRYBOX_EMOTE_INDEX
+            end
+            return 1
+        end
+
+        -- Restart the pose only when the row option actually changes, so the
+        -- streamer load and the 500 ms re-task cadence run unchanged for either
+        -- clip. A switch mid-carry clears the old task once and plays the new
+        -- clip as soon as its dictionary is loaded.
+        local function syncCarryEmote()
+            local choice = selectedEmote()
+            if animEmote == choice then return end
+            animEmote = choice
+            if choice == CARRYBOX_EMOTE_INDEX then
+                animDict, animName = CARRYBOX_ANIM_DICT, CARRYBOX_ANIM_NAME
+            else
+                animDict, animName = ANIM_DICT, ANIM_NAME
+            end
+            animReady = false
+            animRequestedAt = 0
+            lastAnimTaskAt = 0
+            animCleared = false
+        end
 
         local function nowMs()
             if type(GetGameTimer) == "function" then
@@ -5938,15 +6007,15 @@ local function ToggleThrowVehicle(enable)
         -- The old clip and flag, unchanged: 8.0 blend in, -8.0 blend out,
         -- -1 duration, flag 50 (loop + upper body + secondary). Flag 49 and
         -- the extra weapon-hiding pass were the later changes that made the
-        -- pose invisible.
+        -- pose invisible. The clip is whichever the row's emote option chose.
         local function playCarryAnim(ped)
-            pcall(TaskPlayAnim, ped, ANIM_DICT, ANIM_NAME,
+            pcall(TaskPlayAnim, ped, animDict, animName,
                 8.0, -8.0, -1, 50, 0, false, false, false)
         end
 
         local function requestAnimDict()
             if type(RequestAnimDict) == "function" then
-                pcall(RequestAnimDict, ANIM_DICT)
+                pcall(RequestAnimDict, animDict)
             end
         end
 
@@ -5965,6 +6034,7 @@ local function ToggleThrowVehicle(enable)
 
         local function updateCarryAnim(ped)
             local now = nowMs()
+            syncCarryEmote()
             if not animReady then
                 if type(HasAnimDictLoaded) ~= "function" then
                     animReady = true
@@ -5973,7 +6043,7 @@ local function ToggleThrowVehicle(enable)
                     return
                 end
 
-                local ok, loaded = pcall(HasAnimDictLoaded, ANIM_DICT)
+                local ok, loaded = pcall(HasAnimDictLoaded, animDict)
                 if ok and loaded == true then
                     animReady = true
                     animRequestedAt = 0
@@ -6006,7 +6076,7 @@ local function ToggleThrowVehicle(enable)
             local playing = false
             if type(IsEntityPlayingAnim) == "function" then
                 local ok, value =
-                    pcall(IsEntityPlayingAnim, ped, ANIM_DICT, ANIM_NAME, 3)
+                    pcall(IsEntityPlayingAnim, ped, animDict, animName, 3)
                 playing = ok and value == true
             end
             if not playing then playCarryAnim(ped) end
@@ -6787,6 +6857,7 @@ local function ToggleThrowVehicle(enable)
             holdingEntity = true
             heldEntity = entity
             nextControlRequestAt = 0
+            syncCarryEmote()
             animReady = false
             animRequestedAt = 0
             lastAnimTaskAt = 0
@@ -75081,7 +75152,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-23-r264"
+local MENU_REV = "2026-12-23-r265"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
