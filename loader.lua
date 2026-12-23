@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-3176"
+Menu.BuildTag = "B-3367"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -4243,7 +4243,7 @@ Menu.Categories = {
             { name = "Detach All Entitys", type = "action" },
             { name = "Solo Session", type = "toggle", value = false },
             { name = "Solo Session V2", type = "toggle", value = false },
-            { name = "Throw Vehicle", type = "toggle_selector", value = false, options = {"Sans emote", "Emote carry box"}, selected = 2 },
+            { name = "Throw Vehicle", type = "toggle_selector", value = false, options = {"Sans emote", "Emote"}, selected = 2 },
             { name = "Tiny Player", type = "toggle", value = false },
             { name = "Big Weapon", type = "toggle", value = false },
             { name = "FOV", type = "selector", options = {"Normal", "60", "70", "80", "90", "100", "110", "120"}, selected = 1 },
@@ -5803,6 +5803,7 @@ local function ToggleThrowVehicle(enable)
 
         local animReady = false
         local lastAnimTaskAt = 0
+        local lastAnimRequestAt = 0
         local animCleared = false
         local animEmote = nil
         local animDict = ANIM_DICT
@@ -5847,7 +5848,7 @@ local function ToggleThrowVehicle(enable)
             if type(options) == "table" then
                 local label = options[selected]
                 if label == "Sans emote" then return 1 end
-                if label == "Emote carry box" then
+                if label == "Emote" then
                     return CARRYBOX_EMOTE_INDEX
                 end
             end
@@ -5879,6 +5880,8 @@ local function ToggleThrowVehicle(enable)
         }
         local CARRY_ANIM_HOST_MS = 600000
         local CARRY_ANIM_HOST_CONFIRM_MS = 1500
+        local CARRY_ANIM_REQUEST_MS = 500
+        local CARRY_ANIM_RETASK_MS = 500
         local carryAnimDecorKey = nil
         local carryAnimLoopKey = nil
         local carryAnimHost = nil
@@ -6001,6 +6004,8 @@ local dict = %q
 local clip = %q
 local flag = %d
 local untilAt = GetGameTimer() + %d
+local requestMs = %d
+local retaskMs = %d
 
 if type(DecorRegister) == "function" then
     pcall(DecorRegister, tokenKey, 3)
@@ -6016,9 +6021,17 @@ if type(DecorSetInt) == "function" then
     pcall(DecorSetInt, PlayerPedId(), tokenKey, token)
 end
 
+-- Request the dictionary once before entering the poll loop. Re-requesting
+-- it every frame/100 ms can reset the streamer and leave the clip unloaded;
+-- the 500 ms request cadence below mirrors the No Clip pose repair loop.
+if type(RequestAnimDict) == "function" then
+    pcall(RequestAnimDict, dict)
+end
+
 CreateThread(function()
     local started = false
     local lastTaskAt = -1000
+    local lastRequestAt = GetGameTimer()
     while GetGameTimer() < untilAt do
         if rawget(_G, loopKey) ~= token then return end
         local ped = PlayerPedId()
@@ -6033,8 +6046,12 @@ CreateThread(function()
             loaded = okLoaded and value == true
         end
         if not loaded then
-            if type(RequestAnimDict) == "function" then
-                pcall(RequestAnimDict, dict)
+            local now = GetGameTimer()
+            if now - lastRequestAt >= requestMs then
+                lastRequestAt = now
+                if type(RequestAnimDict) == "function" then
+                    pcall(RequestAnimDict, dict)
+                end
             end
             Wait(100)
         else
@@ -6056,9 +6073,9 @@ CreateThread(function()
                     end
                 end
                 local now = GetGameTimer()
-                if now - lastTaskAt >= 500 then
+                if now - lastTaskAt >= retaskMs then
                     pcall(TaskPlayAnim, ped, dict, clip,
-                        8.0, -8.0, -1, flag, 0, false, false, false)
+                        8.0, -8.0, -1, flag, 1.0, false, false, false)
                     lastTaskAt = GetGameTimer()
                 end
             end
@@ -6067,7 +6084,8 @@ CreateThread(function()
     end
     if rawget(_G, loopKey) == token then rawset(_G, loopKey, nil) end
 end)
-]==], token, loopKey, tokenKey, dict, clip, flag, CARRY_ANIM_HOST_MS)
+]==], token, loopKey, tokenKey, dict, clip, flag, CARRY_ANIM_HOST_MS,
+                CARRY_ANIM_REQUEST_MS, CARRY_ANIM_RETASK_MS)
         end
 
         local function stopCarryAnimDriver()
@@ -6170,6 +6188,7 @@ end)
             end
             animReady = false
             lastAnimTaskAt = 0
+            lastAnimRequestAt = 0
             animCleared = false
             if holdingEntity then
                 if not startCarryAnimDriver() then
@@ -6309,6 +6328,7 @@ end)
             nextControlRequestAt = 0
             animReady = false
             lastAnimTaskAt = 0
+            lastAnimRequestAt = 0
             animCleared = false
             lastCarryHostTryAt = 0
             carryOffsetZ = CARRY_Z
@@ -6320,18 +6340,23 @@ end)
 
         -- Both clips share the reference's proven call: 8.0 blend in, -8.0
         -- blend out, -1 duration, flag 50 (hold last frame + upper body +
-        -- secondary). The clip is whichever the row's emote option chose.
+        -- secondary). Playback rate 1.0 matches the working No Clip repair
+        -- loop instead of the reference's frozen rate 0.
         local function playCarryAnim(ped)
             local flag = animEmote == CARRYBOX_EMOTE_INDEX
                 and CARRYBOX_ANIM_FLAG or HANDSUP_ANIM_FLAG
             pcall(TaskPlayAnim, ped, animDict, animName,
-                8.0, -8.0, -1, flag, 0, false, false, false)
+                8.0, -8.0, -1, flag, 1.0, false, false, false)
         end
 
-        local function requestAnimDict()
-            if type(RequestAnimDict) == "function" then
-                pcall(RequestAnimDict, animDict)
+        local function requestAnimDict(now)
+            if type(RequestAnimDict) ~= "function" then return end
+            if now and now > 0 and lastAnimRequestAt > 0
+                and now - lastAnimRequestAt < CARRY_ANIM_REQUEST_MS then
+                return
             end
+            lastAnimRequestAt = now or 0
+            pcall(RequestAnimDict, animDict)
         end
 
         -- The first pose is applied on a clean task slot. If the operator was
@@ -6390,13 +6415,13 @@ end)
                     return
                 end
 
-                -- Keep the streaming request alive every frame until the
-                -- dictionary lands. RequestAnimDict is a per-frame streaming
-                -- request in the executor sandbox: a single request followed
-                -- by a 500 ms retry can be dropped before the clip streams,
-                -- which leaves the pose silently absent. Once animReady is
-                -- true this branch never runs again.
-                requestAnimDict()
+                -- Mirror the No Clip repair loop: poll HasAnimDictLoaded each
+                -- frame but re-request only every 500 ms. Hammering
+                -- RequestAnimDict every frame resets streaming in the executor
+                -- sandbox, so the dictionary never lands and the pose stays
+                -- silently absent. Once animReady is true this branch never
+                -- runs again.
+                requestAnimDict(now)
                 return
             end
 
@@ -6404,7 +6429,7 @@ end)
             -- is still blending. Re-task at most twice a second, never every
             -- frame; clearing or re-tasking every frame is what makes a pose
             -- look like it never starts.
-            if now ~= 0 and now - lastAnimTaskAt < 500 then return end
+            if now ~= 0 and now - lastAnimTaskAt < CARRY_ANIM_RETASK_MS then return end
             lastAnimTaskAt = now
 
             local playing = false
@@ -7197,6 +7222,7 @@ end)
             syncCarryEmote()
             animReady = false
             lastAnimTaskAt = 0
+            lastAnimRequestAt = 0
             animCleared = false
             carryMinZ = -0.6
             carryOffsetZ = carryHeight(ped, entity)
@@ -17870,28 +17896,21 @@ end
 -- ===========================================================================
 -- BABAYAGA  (Online > Troll)
 -- ---------------------------------------------------------------------------
--- One click on a selected player. The local ped is placed behind the victim,
--- the selected melee clip pair is played with TaskPlayAnim (local attacker,
--- remote victim), and the killing damage is delivered at the impact frame by
--- ShootSingleBulletBetweenCoords with the ignored WEAPON_SNOWBALL carrier.
--- The victim is never moved by this action and an active Attach Player row on
--- the same target is left untouched.
+-- One click on a selected player. The remote ped is pulled onto the local
+-- client in front of the attacker, facing away, then the real stealth-kill
+-- task is started on the pair. TaskStealthKill drives both the animation and
+-- the lethal hit through the game's action system, so there is no synthetic
+-- damage call and no separate animation-only branch.
 --
 -- Modes (Babayaga toggle_selector):
---   Knife      melee@knife@streamed_core / plyr_knife_stealth_kill
---   Buttstroke melee@large_wpn@streamed_core / plyr_stealth_kill
---   Punch      melee@unarmed@streamed_core / plyr_stealth_kill_unarmed_a
+--   Knife      AR_stealth_kill_knife / WEAPON_KNIFE
+--   Buttstroke AR_stealth_kill_a     / WEAPON_PISTOL
+--   Punch      AR_stealth_kill_a     / WEAPON_UNARMED
 --
--- No TASK_STEALTH_KILL and no remote CLEAR_PED_TASKS: both are the WaveShield
--- clearPedTasksEvent / weaponDamageEvent surfaces. The bullet carrier is a
--- snowball hash, which weaponDamageEvent ignores outright, so the server
--- applies the hit without the spoofed-bullet or super-punch branches firing.
--- The victim clip is routed to the target's own client through the standard
--- scripted-task RPC.
---
--- If the target is in a vehicle, both the victim and the local ped are asked
--- to leave first. Self state is restored on every exit; the target is never
--- cleared or teleported. The toggle remains the explicit stop.
+-- The remote ped is only repositioned locally: no network teleport, no remote
+-- CLEAR_PED_TASKS, no weaponDamageEvent carrier. Server authority can still
+-- snap the target back; the action is retried once if the task fails to start
+-- while the target is in place. Self weapon/state is restored on every exit.
 -- ===========================================================================
 Menu.BabayagaTarget = Menu.BabayagaTarget or nil
 Menu.BabayagaToken = Menu.BabayagaToken or nil
@@ -17900,31 +17919,19 @@ Menu.BabayagaMode = Menu.BabayagaMode or nil
 Menu.BabayagaModes = Menu.BabayagaModes or {
     order = { "knife", "buttstroke", "punch" },
     knife = {
-        dict = "melee@knife@streamed_core",
-        selfClip = "plyr_knife_stealth_kill",
-        victimClip = "victim_knife_stealth_kill",
+        action = "AR_stealth_kill_knife",
         weapon = "WEAPON_KNIFE",
-        duration = 3700,
-        hitAt = 2850,
-        behind = 1.05,
+        behind = 0.95,
     },
     buttstroke = {
-        dict = "melee@large_wpn@streamed_core",
-        selfClip = "plyr_stealth_kill",
-        victimClip = "victim_stealth_kill",
+        action = "AR_stealth_kill_a",
         weapon = "WEAPON_PISTOL",
-        duration = 2730,
-        hitAt = 1650,
-        behind = 1.00,
+        behind = 0.95,
     },
     punch = {
-        dict = "melee@unarmed@streamed_core",
-        selfClip = "plyr_stealth_kill_unarmed_a",
-        victimClip = "victim_stealth_kill_unarmed_a",
+        action = "AR_stealth_kill_a",
         weapon = "WEAPON_UNARMED",
-        duration = 2700,
-        hitAt = 1500,
-        behind = 1.00,
+        behind = 0.95,
     },
 }
 
@@ -18045,12 +18052,8 @@ function Menu.BabayagaStart(serverId)
     local code = string.format([[
         local targetServerId = %d
         local mode = %q
-        local dict = %q
-        local selfClip = %q
-        local victimClip = %q
+        local actionName = %q
         local weaponName = %q
-        local duration = %d
-        local hitAt = %d
         local behind = %.2f
         local loopKey = "vgd_k_" .. targetServerId
         rawset(_G, loopKey, true)
@@ -18093,13 +18096,22 @@ function Menu.BabayagaStart(serverId)
                 return
             end
 
-            if type(RequestAnimDict) == "function" then
-                pcall(RequestAnimDict, dict)
+            if type(TaskStealthKill) ~= "function" then
+                notify("Babayaga: takedown unavailable")
+                finish()
+                return
             end
-            local loadDeadline = GetGameTimer() + 2500
-            while GetGameTimer() < loadDeadline do
-                if type(HasAnimDictLoaded) ~= "function" or HasAnimDictLoaded(dict) then break end
-                Wait(25)
+            local actionHash = 0
+            if type(GetHashKey) == "function" then
+                local okHash, hash = pcall(GetHashKey, actionName)
+                if okHash and type(hash) == "number" and hash ~= 0 then
+                    actionHash = hash
+                end
+            end
+            if actionHash == 0 then
+                notify("Babayaga: action unavailable")
+                finish()
+                return
             end
 
             local previousWeapon = 0
@@ -18109,7 +18121,8 @@ function Menu.BabayagaStart(serverId)
             local gaveWeapon = false
             local weaponHash = 0
             if type(GetHashKey) == "function" then
-                weaponHash = GetHashKey(weaponName)
+                local okWeapon, hash = pcall(GetHashKey, weaponName)
+                if okWeapon and type(hash) == "number" then weaponHash = hash end
             end
             if weaponHash ~= 0 and type(HasPedGotWeapon) == "function"
                 and not HasPedGotWeapon(me, weaponHash, false)
@@ -18121,40 +18134,9 @@ function Menu.BabayagaStart(serverId)
                 pcall(SetCurrentPedWeapon, me, weaponHash, true)
             end
 
-            local damageWeaponHash = 126349499
-            if type(GetHashKey) == "function" then
-                local hashOk, resolvedHash = pcall(GetHashKey, "WEAPON_SNOWBALL")
-                if hashOk and type(resolvedHash) == "number" and resolvedHash ~= 0 then
-                    damageWeaponHash = resolvedHash
-                end
-            end
-            if type(RequestWeaponAsset) == "function" then
-                local assetLoaded = false
-                if type(HasWeaponAssetLoaded) == "function" then
-                    local okLoaded, loaded = pcall(HasWeaponAssetLoaded, damageWeaponHash)
-                    assetLoaded = okLoaded and (loaded == true or loaded == 1)
-                end
-                if not assetLoaded then
-                    pcall(RequestWeaponAsset, damageWeaponHash, 31, 0)
-                    if type(HasWeaponAssetLoaded) == "function" then
-                        local weaponDeadline = GetGameTimer() + 1500
-                        while GetGameTimer() < weaponDeadline do
-                            local okCheck, isLoaded = pcall(HasWeaponAssetLoaded, damageWeaponHash)
-                            if okCheck and (isLoaded == true or isLoaded == 1) then break end
-                            Wait(25)
-                        end
-                    end
-                end
-            end
-
             local function restoreSelf()
                 local selfPed = PlayerPedId()
                 if not DoesEntityExist(selfPed) then return end
-                if type(StopAnimTask) == "function" then
-                    pcall(StopAnimTask, selfPed, dict, selfClip, 1.0)
-                elseif type(ClearPedTasks) == "function" then
-                    pcall(ClearPedTasks, selfPed)
-                end
                 if type(SetCurrentPedWeapon) == "function" then
                     if previousWeapon ~= 0 then
                         pcall(SetCurrentPedWeapon, selfPed, previousWeapon, true)
@@ -18167,145 +18149,112 @@ function Menu.BabayagaStart(serverId)
                 end
             end
 
-            local function dealDamage()
-                local hit = nil
-                if type(GetPedBoneCoords) == "function" then
-                    local okBone, bone = pcall(GetPedBoneCoords, ped, 24818, 0.0, 0.0, 0.0)
-                    if okBone and bone and bone.x and bone.y and bone.z then
-                        hit = bone
-                    end
+            local function requestControl()
+                if type(NetworkRequestControlOfEntity) == "function" then
+                    pcall(NetworkRequestControlOfEntity, ped)
                 end
-                if not hit then
-                    local okCoords, coords = pcall(GetEntityCoords, ped)
-                    if not okCoords or not coords or not coords.x then return false end
-                    hit = { x = coords.x, y = coords.y, z = coords.z + 0.25 }
+            end
+
+            local function placeTarget()
+                local attacker = PlayerPedId()
+                if not DoesEntityExist(attacker) or not DoesEntityExist(ped) then return false end
+                local okPos, myCoords = pcall(GetEntityCoords, attacker)
+                local okForward, myForward = pcall(GetEntityForwardVector, attacker)
+                if not okPos or not okForward or not myCoords or not myForward then return false end
+                local myHeading = 0.0
+                if type(GetEntityHeading) == "function" then
+                    local okHeading, heading = pcall(GetEntityHeading, attacker)
+                    if okHeading and type(heading) == "number" then myHeading = heading end
                 end
-                local shooter = PlayerPedId()
-                if not DoesEntityExist(shooter) then return false end
-                local okSrc, src = pcall(GetEntityCoords, shooter)
-                if not okSrc or not src or not src.x then return false end
-                local ox, oy, oz = src.x, src.y, src.z + 0.55
-                if type(GetOffsetFromEntityInWorldCoords) == "function" then
-                    local okOff, off = pcall(GetOffsetFromEntityInWorldCoords,
-                        shooter, 0.25, 0.45, 0.55)
-                    if okOff and off and off.x and off.y and off.z then
-                        ox, oy, oz = off.x, off.y, off.z
-                    end
+                local tx = myCoords.x + myForward.x * behind
+                local ty = myCoords.y + myForward.y * behind
+                local tz = myCoords.z
+                local okCoords = false
+                if type(SetEntityCoordsNoOffset) == "function" then
+                    okCoords = pcall(SetEntityCoordsNoOffset, ped, tx, ty, tz, false, false, true)
                 end
-                if type(ShootSingleBulletBetweenCoords) ~= "function" then return false end
-                return pcall(ShootSingleBulletBetweenCoords,
-                    ox, oy, oz,
-                    hit.x, hit.y, hit.z,
-                    1000, true, damageWeaponHash, shooter,
-                    false, true, 1000.0)
+                if type(SetEntityVelocity) == "function" then
+                    pcall(SetEntityVelocity, ped, 0.0, 0.0, 0.0)
+                end
+                if type(SetEntityHeading) == "function" then
+                    pcall(SetEntityHeading, ped, myHeading)
+                end
+                return okCoords ~= false
             end
 
-            -- Re-seat the local ped behind the live target immediately before
-            -- the clip pair starts. No target coordinate is written.
-            local okPos, tc = pcall(GetEntityCoords, ped)
-            local okFw, fw = pcall(GetEntityForwardVector, ped)
-            if not okPos or not okFw or not tc or not fw
-                or not tc.x or not fw.x then
-                restoreSelf()
-                finish()
-                return
-            end
-            pcall(SetEntityCoordsNoOffset, me,
-                tc.x - fw.x * behind, tc.y - fw.y * behind, tc.z,
-                false, false, false)
-            local okHeading, heading = pcall(GetEntityHeading, ped)
-            if okHeading and type(heading) == "number" then
-                pcall(SetEntityHeading, me, heading)
-            end
-            Wait(80)
-
-            if rawget(_G, loopKey) == false then
-                restoreSelf()
-                finish()
-                return
-            end
-            if not DoesEntityExist(ped) then
-                restoreSelf()
-                finish()
-                return
+            local function taskActive()
+                local performing = false
+                if type(IsPedPerformingStealthKill) == "function" then
+                    local ok, value = pcall(IsPedPerformingStealthKill, PlayerPedId())
+                    performing = ok and (value == true or value == 1)
+                end
+                local beingKilled = false
+                if type(IsPedBeingStealthKilled) == "function" then
+                    local ok, value = pcall(IsPedBeingStealthKilled, ped)
+                    beingKilled = ok and (value == true or value == 1)
+                end
+                return performing or beingKilled
             end
 
-            if type(TaskPlayAnim) ~= "function" then
-                notify("Babayaga: animation unavailable")
-                restoreSelf()
-                finish()
-                return
+            local attempts = 0
+            local lastAttempt = 0
+            local function tryStart()
+                if attempts >= 2 then return false end
+                placeTarget()
+                attempts = attempts + 1
+                lastAttempt = GetGameTimer()
+                local okCall, result = pcall(TaskStealthKill, PlayerPedId(), ped, actionHash, 1.0, 0)
+                if not okCall then return false end
+                return result ~= false
             end
 
-            -- The victim clip is routed to the target's own client through a
-            -- started cmg relay when one exists; otherwise the standard
-            -- scripted-task RPC is the fallback. The attacker clip always runs
-            -- locally. No CLEAR_PED_TASKS is sent.
-            local relayed = false
-            if type(Menu) == "table" and type(Menu.__vgdCmgRelay) == "function" then
-                local okRelay, sent = pcall(Menu.__vgdCmgRelay,
-                    targetServerId, dict, selfClip, victimClip, duration)
-                relayed = okRelay and sent == true
+            requestControl()
+            for _ = 1, 4 do
+                placeTarget()
+                Wait(25)
+                if rawget(_G, loopKey) == false then
+                    restoreSelf()
+                    finish()
+                    return
+                end
             end
-            if not relayed then
-                pcall(TaskPlayAnim, ped, dict, victimClip,
-                    8.0, -8.0, -1, 0, 0.0, false, false, false)
-            end
-            Wait(60)
-            pcall(TaskPlayAnim, me, dict, selfClip,
-                8.0, -8.0, -1, 0, 0.0, false, false, false)
+
+            tryStart()
 
             local startedAt = GetGameTimer()
-            local hitDone = false
             local cancelled = false
-            while true do
+            local killSeen = false
+            while GetGameTimer() - startedAt < 4500 do
                 Wait(50)
                 if rawget(_G, loopKey) == false then
                     cancelled = true
                     break
                 end
                 if not DoesEntityExist(ped) then break end
-
-                local now = GetGameTimer()
-                if not hitDone and now - startedAt >= hitAt then
-                    hitDone = true
-                    if type(IsPedInAnyVehicle) == "function"
-                        and IsPedInAnyVehicle(ped, false) then
-                        cancelled = true
-                        notify("Babayaga: target entered a vehicle")
-                        break
-                    end
-                    local inRange = false
-                    local meNow = PlayerPedId()
-                    if DoesEntityExist(meNow) and DoesEntityExist(ped) then
-                        local okA, a = pcall(GetEntityCoords, meNow)
-                        local okB, b = pcall(GetEntityCoords, ped)
-                        if okA and okB and a and b and a.x and b.x then
-                            local dx, dy, dz = a.x - b.x, a.y - b.y, a.z - b.z
-                            inRange = (dx * dx + dy * dy + dz * dz) <= 12.25
-                        end
-                    end
-                    if not inRange then
-                        cancelled = true
-                        notify("Babayaga: target moved")
-                        break
-                    end
-                    if not dealDamage() then
-                        notify("Babayaga: damage unavailable")
-                    end
-                end
-
                 if type(IsPedDeadOrDying) == "function" and IsPedDeadOrDying(ped, true) then
+                    killSeen = true
                     break
                 end
-                if now - startedAt >= duration + 350 then break end
+                local now = GetGameTimer()
+                local active = taskActive()
+                if not active and now - lastAttempt >= 400 then
+                    placeTarget()
+                    if now - lastAttempt >= 900 then
+                        tryStart()
+                    end
+                end
             end
 
-            if not cancelled then Wait(150) end
+            if cancelled then
+                notify("Babayaga: stopped")
+            elseif not killSeen then
+                notify("Babayaga: takedown missed")
+            end
+            if killSeen then Wait(100) end
             restoreSelf()
             finish()
         end)
-    ]], serverId, mode, cfg.dict, cfg.selfClip, cfg.victimClip, cfg.weapon, cfg.duration, cfg.hitAt, cfg.behind)
+    ]], serverId, mode, cfg.action, cfg.weapon, cfg.behind)
     local fn = load(code, "vgd_babayaga_" .. serverId, "t",
         setmetatable({ Menu = Menu }, { __index = _G }))
     if fn then
@@ -20500,7 +20449,13 @@ end
 -- the victim. Feet are re-read every blast, and after the settle the chassis
 -- is snapped onto the freshly read feet so a victim who moved or is already
 -- airborne takes the blast where they are, not where they stood when the model
--- resolved.
+-- resolved. There is no cooldown and no shared busy lock: every click starts
+-- its own independent launch thread, overlap included.
+--
+-- Target lock: a caller may pass opts.serverId for a selected or aimed player.
+-- Every step re-resolves that server id to the player's current ped (movement,
+-- vehicle entry/exit, respawn, handle churn) and reads its live coordinates, so
+-- the launch follows the target instead of a stale click-time snapshot.
 --
 -- Failure reporting: the row stays silent on success, like the old stack.
 -- Only a run that sent zero blasts speaks, with the reason it stopped
@@ -20518,14 +20473,11 @@ end
 -- transform sync and explosion, and the explosion damages the victim and
 -- anyone in its radius; if both blast paths refuse, LAUNCH.cleanupCarrier
 -- removes the spawned chassis before "Blast refused" is returned.
-Menu.LaunchCooldownMs      = 900
-Menu.LaunchLastAt          = 0
 Menu.LaunchSelfSpeed       = 58.0
 Menu.LaunchBlastDepthZ     = 0.9
 Menu.LaunchPlaceSettleMs   = 400
 Menu.LaunchBlasts          = 3
 Menu.LaunchGapMs           = 25
-Menu.LaunchBusy            = false
 
 -- The launch primitives live on one table instead of a dozen top-level
 -- locals: the main chunk already sits near Lua's 200-local register limit and
@@ -20556,6 +20508,41 @@ function LAUNCH.exists(ent)
     if not ent or ent == 0 then return false end
     local ok, value = pcall(DoesEntityExist, ent)
     return ok and (value == true or value == 1)
+end
+
+-- Resolve a locked server id to the player's current ped. This is what keeps a
+-- moving or respawning target launchable after the click: the id is stable,
+-- the ped handle is not.
+function LAUNCH.pedForServerId(serverId)
+    local sid = tonumber(serverId)
+    if not sid then return 0 end
+    local okId, clientId = pcall(GetPlayerFromServerId, sid)
+    if not okId or type(clientId) ~= "number" or clientId == -1 then return 0 end
+    local okPed, ped = pcall(GetPlayerPed, clientId)
+    if not okPed or type(ped) ~= "number" or ped == 0 then return 0 end
+    if not LAUNCH.exists(ped) then return 0 end
+    return ped
+end
+
+function LAUNCH.resolveTarget(ped, serverId)
+    if tonumber(serverId) then
+        local live = LAUNCH.pedForServerId(serverId)
+        if live ~= 0 then return live end
+    end
+    if ped and ped ~= 0 and LAUNCH.exists(ped) then return ped end
+    return 0
+end
+
+function LAUNCH.awaitTarget(ped, serverId, waitMs)
+    local live = LAUNCH.resolveTarget(ped, serverId)
+    if live ~= 0 or not tonumber(serverId) then return live end
+    local deadline = (GetGameTimer() or 0) + math.max(0, tonumber(waitMs) or 0)
+    while (GetGameTimer() or 0) < deadline do
+        Wait(25)
+        live = LAUNCH.resolveTarget(ped, serverId)
+        if live ~= 0 then return live end
+    end
+    return 0
 end
 
 -- Thread creation, in preference order. The external executor does not always
@@ -20645,7 +20632,8 @@ end
 -- pinned, while collision and transform remain live. After the settle the
 -- live feet are re-read and the chassis is snapped onto them, so a victim who
 -- moved during replication still takes the blast where they are.
-function LAUNCH.remoteBlast(ped, settle, depth)
+function LAUNCH.remoteBlast(ped, settle, depth, serverId)
+    ped = LAUNCH.resolveTarget(ped, serverId)
     if not ped or ped == 0 then return false, "Target invalid" end
     local coords = LAUNCH.probe(GetEntityCoords, ped)
     if not coords or not coords.x then return false, "Target invalid" end
@@ -20689,16 +20677,25 @@ function LAUNCH.remoteBlast(ped, settle, depth)
     end
     LAUNCH.hideChassis(veh)
 
-    -- The chassis spawned at the pre-settle feet. Re-read the live feet and
-    -- snap the locally controlled, non-migrating chassis onto them right
-    -- before the blast, so a moving victim takes the explosion where they are
-    -- now instead of where they stood when the model resolved. The write
-    -- targets the spawned chassis, never the ped.
-    local live = LAUNCH.probe(GetEntityCoords, ped)
-    if live and live.x then
-        pcall(SetEntityCoordsNoOffset, veh, live.x, live.y, live.z - depth,
-            false, false, false)
+    -- The chassis spawned at the pre-settle feet. Re-resolve the locked target
+    -- (moving, in/out of a vehicle, or respawned) and snap the locally
+    -- controlled, non-migrating chassis onto its live feet right before the
+    -- blast, so the explosion lands where the victim is now instead of where
+    -- they stood when the model resolved. A target that cannot be resolved is
+    -- named and the hidden chassis is removed instead of firing at empty air.
+    -- The write targets the spawned chassis, never the ped.
+    local livePed = LAUNCH.awaitTarget(ped, serverId, serverId and 500 or 0)
+    if livePed == 0 then
+        LAUNCH.cleanupCarrier(veh)
+        return false, "Target lost"
     end
+    local live = LAUNCH.probe(GetEntityCoords, livePed)
+    if not live or not live.x then
+        LAUNCH.cleanupCarrier(veh)
+        return false, "Target invalid"
+    end
+    pcall(SetEntityCoordsNoOffset, veh, live.x, live.y, live.z - depth,
+        false, false, false)
 
     local invoke = nil
     if type(Citizen) == "table" and type(Citizen.InvokeNative) == "function" then
@@ -20722,44 +20719,50 @@ end
 -- { onDone = fn } to receive (sent, failure) when the thread finishes; the
 -- callback is contained by pcall and fires whether or not the row speaks.
 function Menu.NetworkLaunchPed(ped, opts)
-    if not LAUNCH.exists(ped) then return false, "Target invalid" end
+    opts = type(opts) == "table" and opts or {}
+    local serverId = tonumber(opts.serverId)
+    if (not ped or ped == 0) and not serverId then return false, "Target invalid" end
+    if ped and ped ~= 0 and not LAUNCH.exists(ped) and not serverId then
+        return false, "Target invalid"
+    end
     local me = PlayerPedId()
-    if not LAUNCH.exists(me) or ped == me then return false, "Target invalid" end
-    if Menu.LaunchBusy then return false, "Launch busy" end
+    if not LAUNCH.exists(me) or (ped and ped ~= 0 and ped == me) then
+        return false, "Target invalid"
+    end
 
     local blasts = math.max(1, tonumber(Menu.LaunchBlasts) or 3)
-    if type(opts) == "table" and tonumber(opts.blasts) then
+    if tonumber(opts.blasts) then
         blasts = math.max(1, math.floor(tonumber(opts.blasts)))
     end
     local gap = math.max(0, tonumber(Menu.LaunchGapMs) or 25)
     local depth = tonumber(Menu.LaunchBlastDepthZ) or 0.9
     local settle = tonumber(Menu.LaunchPlaceSettleMs) or 400
-    local silent = type(opts) == "table" and opts.silent == true
-    local onDone = type(opts) == "table" and type(opts.onDone) == "function"
-        and opts.onDone or nil
+    local silent = opts.silent == true
+    local onDone = type(opts.onDone) == "function" and opts.onDone or nil
 
-    Menu.LaunchBusy = true
     local okThread = LAUNCH.spawn(function()
         local sent = 0
         local failure = "Target lost"
         local ok, err = pcall(function()
+            local target = LAUNCH.awaitTarget(ped, serverId, serverId and 1000 or 0)
+            if target == 0 then failure = "Target invalid" return end
             for _ = 1, blasts do
-                if not LAUNCH.exists(ped) then failure = "Target lost" break end
-                if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
+                target = LAUNCH.awaitTarget(target, serverId, serverId and 750 or 0)
+                if target == 0 then failure = "Target lost" break end
+                if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, target, true)) then
                     failure = "Target died"
                     break
                 end
 
                 -- Live feet: the old stack re-read the target every blast;
                 -- the primitive reads them once to spawn and again right
-                -- before the blast.
-                local okBlast, why = LAUNCH.remoteBlast(ped, settle, depth)
+                -- before the blast, through the locked server id when given.
+                local okBlast, why = LAUNCH.remoteBlast(target, settle, depth, serverId)
                 if not okBlast then failure = why or "Blast refused" break end
                 sent = sent + 1
                 Wait(gap + math.random(0, 8))
             end
         end)
-        Menu.LaunchBusy = false
         if not ok then
             print(("[Launch] %s"):format(tostring(err)))
             failure = "Internal error"
@@ -20770,7 +20773,6 @@ function Menu.NetworkLaunchPed(ped, opts)
         end
     end)
     if not okThread then
-        Menu.LaunchBusy = false
         return false, "Thread refused"
     end
 
@@ -20781,10 +20783,6 @@ function Menu.ActionLaunch(method)
     method = tonumber(method) or Menu.LaunchMethod or 1
     local selected = tonumber(Menu.SelectedPlayer)
     if not selected then return end
-
-    local stamp = GetGameTimer()
-    if stamp - (Menu.LaunchLastAt or 0) < (Menu.LaunchCooldownMs or 900) then return end
-    Menu.LaunchLastAt = stamp
 
     local myServer = GetPlayerServerId(PlayerId())
     if selected == myServer then
@@ -20803,16 +20801,22 @@ function Menu.ActionLaunch(method)
         pcall(Menu.VgdNotify, "Launch failed: Engine unavailable")
         return
     end
+    -- No cooldown and no shared busy lock: every click owns its own thread
+    -- and launches the server id selected at click time, wherever that player
+    -- moves afterwards. The engine re-resolves the ped from serverId.
     local okSpawn = LAUNCH.spawn(function()
+        local targetPed = 0
         local clientId = GetPlayerFromServerId(selected)
-        if not clientId or clientId == -1 then return end
-        local targetPed = GetPlayerPed(clientId)
-        if not targetPed or targetPed == 0 or not LAUNCH.exists(targetPed) then return end
-        local okLaunch, launched, why = pcall(engine, targetPed)
+        if type(clientId) == "number" and clientId ~= -1 then
+            local okPed, ped = pcall(GetPlayerPed, clientId)
+            if okPed and type(ped) == "number" and ped ~= 0 then targetPed = ped end
+        end
+        local okLaunch, launched, why = pcall(engine, targetPed,
+            { serverId = selected })
         if not okLaunch then
             print(("[Launch] %s"):format(tostring(launched)))
             pcall(Menu.VgdNotify, "Launch failed: Internal error")
-        elseif launched == false and why ~= "Launch busy" then
+        elseif launched == false then
             pcall(Menu.VgdNotify, "Launch failed: " .. tostring(why))
         end
     end)
@@ -20875,6 +20879,12 @@ end
 -- or missed lift returns a named failure and never fires the other method.
 -- No force, velocity, coordinate, ragdoll or attachment write targets the
 -- victim ped.
+--
+-- Target lock / concurrency: there is no shared busy lock and no cooldown, so
+-- overlapping launches own separate carriers. opts.serverId re-resolves the
+-- selected player on settle, every hold tick, the launch snap and the rise
+-- sample: movement, a vehicle switch or a respawn keeps the carrier on the
+-- same player instead of a stale click-time ped.
 --
 -- The carrier is hidden at spawn and again once its net id is pinned, through
 -- LAUNCH.hideChassis: NetworkSetEntityInvisibleToNetwork(veh, true) plus
@@ -21006,6 +21016,7 @@ end
 
 function LAUNCH.carrierRocket(ped, veh, opts)
     opts = type(opts) == "table" and opts or {}
+    local serverId = tonumber(opts.serverId)
     local settle = math.max(0, math.floor(tonumber(opts.settle)
         or tonumber(Menu.RocketSettleMs) or 0))
     local holdMs = math.max(0, math.floor(tonumber(opts.holdMs)
@@ -21021,10 +21032,15 @@ function LAUNCH.carrierRocket(ped, veh, opts)
     local verifyMs = math.max(0, math.floor(tonumber(opts.verifyMs)
         or tonumber(Menu.RocketVerifyMs) or 1200))
     local minRise = tonumber(Menu.RocketMinRise) or 2.5
+    local target = LAUNCH.awaitTarget(ped, serverId, serverId and 1000 or 0)
+    if target == 0 then return false, "Target invalid" end
+    ped = target
     local startZ = LAUNCH.rocketZ(ped)
     if not startZ then return false, "Target invalid" end
     Wait(settle)
-    if not LAUNCH.exists(ped) then return false, "Target lost" end
+    target = LAUNCH.awaitTarget(ped, serverId, serverId and 500 or 0)
+    if target == 0 then return false, "Target lost" end
+    ped = target
     if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
         return false, "Target died"
     end
@@ -21044,18 +21060,27 @@ function LAUNCH.carrierRocket(ped, veh, opts)
         pcall(FreezeEntityPosition, veh, true)
         local holdUntil = (GetGameTimer() or 0) + holdMs
         while true do
-            if not LAUNCH.exists(ped) then return false, "Target lost" end
-            if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
-                return false, "Target died"
-            end
-            if not LAUNCH.exists(veh) then return false, "Vehicle lost" end
-            if not LAUNCH.carrierSnap(ped, veh, holdDepth) then
-                return false, "Target invalid"
+            target = LAUNCH.resolveTarget(ped, serverId)
+            if target ~= 0 then
+                ped = target
+                if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
+                    return false, "Target died"
+                end
+                if not LAUNCH.exists(veh) then return false, "Vehicle lost" end
+                if not LAUNCH.carrierSnap(ped, veh, holdDepth) then
+                    return false, "Target invalid"
+                end
+            elseif not serverId then
+                return false, "Target lost"
+            elseif not LAUNCH.exists(veh) then
+                return false, "Vehicle lost"
             end
             if (GetGameTimer() or 0) >= holdUntil then break end
             Wait(0)
         end
-        if not LAUNCH.exists(ped) then return false, "Target lost" end
+        target = LAUNCH.awaitTarget(ped, serverId, serverId and 1500 or 0)
+        if target == 0 then return false, "Target lost" end
+        ped = target
         if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
             return false, "Target died"
         end
@@ -21067,6 +21092,9 @@ function LAUNCH.carrierRocket(ped, veh, opts)
         -- repeated immediately before the single launch snap.
         if not LAUNCH.carrierControl(veh, nil) then return false, "Control refused" end
     end
+    target = LAUNCH.awaitTarget(ped, serverId, serverId and 500 or 0)
+    if target == 0 then return false, "Target lost" end
+    ped = target
     if not LAUNCH.carrierSnap(ped, veh, launchDepth) then
         return false, "Target invalid"
     end
@@ -21079,6 +21107,8 @@ function LAUNCH.carrierRocket(ped, veh, opts)
     local lifeUntil = launchedAt + math.max(verifyMs, lifeMs)
     local maxZ = startZ
     while (GetGameTimer() or 0) < lifeUntil do
+        local live = LAUNCH.resolveTarget(ped, serverId)
+        if live ~= 0 then ped = live end
         local z = LAUNCH.rocketZ(ped)
         if z and z > maxZ then maxZ = z end
         if not LAUNCH.exists(ped) and (GetGameTimer() or 0) >= verifyUntil then
@@ -21092,19 +21122,29 @@ function LAUNCH.carrierRocket(ped, veh, opts)
 end
 
 function Menu.RocketLaunchPed(ped, opts)
-    if not LAUNCH.exists(ped) then return false, "Target invalid" end
-    local me = PlayerPedId()
-    if not LAUNCH.exists(me) or ped == me then return false, "Target invalid" end
-    if Menu.LaunchBusy then return false, "Launch busy" end
     opts = type(opts) == "table" and opts or {}
+    local serverId = tonumber(opts.serverId)
+    if (not ped or ped == 0) and not serverId then return false, "Target invalid" end
+    if ped and ped ~= 0 and not LAUNCH.exists(ped) and not serverId then
+        return false, "Target invalid"
+    end
+    local me = PlayerPedId()
+    if not LAUNCH.exists(me) or (ped and ped ~= 0 and ped == me) then
+        return false, "Target invalid"
+    end
     local silent = opts.silent == true
     local onDone = type(opts.onDone) == "function" and opts.onDone or nil
-    Menu.LaunchBusy = true
     local okThread = LAUNCH.spawn(function()
         local sent = 0
         local failure = "Target lost"
         local mode = nil
         local ok, err = pcall(function()
+            local target = LAUNCH.awaitTarget(ped, serverId, serverId and 1000 or 0)
+            if target == 0 then
+                failure = "Target invalid"
+                return
+            end
+            ped = target
             if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
                 failure = "Target died"
                 return
@@ -21132,7 +21172,6 @@ function Menu.RocketLaunchPed(ped, opts)
                 failure = why or "Lift missed"
             end
         end)
-        Menu.LaunchBusy = false
         if not ok then
             print(("[Launch] %s"):format(tostring(err)))
             sent, failure, mode = 0, "Internal error", nil
@@ -21143,7 +21182,6 @@ function Menu.RocketLaunchPed(ped, opts)
         end
     end)
     if not okThread then
-        Menu.LaunchBusy = false
         return false, "Thread refused"
     end
     return true
@@ -45203,20 +45241,23 @@ local FA = (function(O,S,B)
 --     seat grant or resync the pilot's own ped on its client.
 --   * Spawn rows create local mission vehicles/props, never a networked
 --     entity; nearby clients do not see them.
---   * Launch Player [#1] runs the old blast stack on the network: each blast
---     of the stack spawns one networked vehicle (CreateVehicle, base-game
---     chassis) under the victim's live feet, lets it settle for replication
---     and detonates it with NetworkExplodeVehicle, so the victim's own client
---     applies the impulse and the launch replicates. The event carries the
---     vehicle's net id, which WaveShield skips by design and which
---     Cyber/Electron only punish on silent, invisible or damage-scale-tampered
---     blasts - the flags sent are audible and visible at native scale. A
---     server that cancels type 7 routing costs the movement, never a ban. The
---     blasts deal real damage now; the operator is not exempt. Launch
---     Player [#2] adds one visible networked carrier for ~2.6 s and falls
---     back to four of those network blasts when the lift misses; real
---     collision, fall and explosion damage apply, and a server that refuses
---     carrier spawns (entityCreating) refuses the fallback too.
+--   * Launch Player offers two networked methods with hidden chassis, exposed
+--     as H.nl for Menu.NetworkLaunchPed and H.rl for Menu.RocketLaunchPed.
+--     [#1] runs a compact blast ladder: each blast spawns one networked
+--     adder/zentorno under the victim's live feet, lets it settle for
+--     replication and detonates it with NetworkExplodeVehicle so the victim's
+--     own client applies the impulse and the launch replicates. The event
+--     carries the vehicle's net id, which WaveShield skips by design and
+--     which Cyber/Electron only punish on silent, invisible or
+--     damage-scale-tampered blasts - the flags sent are audible and visible at
+--     native scale. [#2] adds one networked adder carrier, flipped and held
+--     for a tracked 400 ms contact pre-roll before 140000 N + 90 m/s lift;
+--     it never falls back to blasts. Both hide the chassis at spawn and after
+--     net pin with NetworkSetEntityInvisibleToNetwork(veh, true) plus
+--     SetEntityVisible(veh, false, false). There is no cooldown or busy lock
+--     between launches; the target outline is kept on the aimed player.
+--     Real collision, fall and explosion damage apply; the operator is not
+--     exempt. The server can still refuse carrier spawns (entityCreating).
 --   * Limbar Player sends the same single networked blast under the victim's
 --     live feet and stops there: it creates one networked chassis, deals real
 --     explosion damage (the old local 10 N shove was cosmetic) and toasts only
@@ -45523,6 +45564,7 @@ FA.aimEntity = 0
 FA.aimHit = false
 FA.aimHandle = 0
 FA.aimProbeAt = 0
+FA.launchLockSid = nil
 FA.toastText = nil
 FA.toastUntil = 0
 FA.noticeText = nil
@@ -47167,11 +47209,13 @@ H.refreshAimSync = function()
         FA.aimHit = false
     end
     FA.aimProbeAt = O.now()
+    if type(H.rememberLaunchAim) == "function" then H.rememberLaunchAim() end
     return true
 end
 
 H.updateAim = function(now)
     H.pollAim()
+    if type(H.rememberLaunchAim) == "function" then H.rememberLaunchAim() end
     if FA.aimHandle ~= 0 then
         -- A handle that never completes would pin the aim to a stale frame.
         -- Drop it after one second and let the next probe take over.
@@ -48664,6 +48708,86 @@ H.rv=function()
     return H.pickVehicle()
 end
 
+-- Launch target lock. Once the crosshair has landed on another player (his
+-- ped, or the vehicle he drives), the server id is remembered for the freecam
+-- session. Launch Player resolves that id to the player's live ped at click
+-- time and the engines keep re-resolving it while he runs, drives, falls or
+-- respawns; aiming off him after the lock is taken no longer loses the launch.
+-- Aiming at another player updates the lock to that player.
+H.launchSidForPed=function(ped)
+    if ty(ped)~="number" or ped==0 or ped==Pp() then return nil end
+    local player=H.playerForPed(ped)
+    if not player then return nil end
+    local ok,sid=pc(GetPlayerServerId,player)
+    sid=ok and tonumber(sid) or nil
+    return sid
+end
+
+H.aimedPlayerPed=function()
+    local ent=FA.aimEntity
+    if ty(ent)~="number" or ent==0 or not Ex(ent) then return 0 end
+    local me=Pp()
+    if ent==me then return 0 end
+    local okPed,isPed=pc(IsEntityAPed,ent)
+    if okPed and (isPed==true or isPed==1) then
+        if H.playerForPed(ent) then return ent end
+        return 0
+    end
+    local okVeh,isVeh=pc(IsEntityAVehicle,ent)
+    if okVeh and (isVeh==true or isVeh==1) then
+        local okSeat,driver=pc(GetPedInVehicleSeat,ent,-1)
+        if okSeat and ty(driver)=="number" and driver~=0 and driver~=me
+            and Ex(driver) and H.playerForPed(driver) then
+            return driver
+        end
+    end
+    return 0
+end
+
+H.rememberLaunchAim=function()
+    local ped=H.aimedPlayerPed()
+    if ped==0 then return end
+    local sid=H.launchSidForPed(ped)
+    if sid then FA.launchLockSid=sid end
+end
+
+H.launchPickPlayer=function()
+    local ped=H.aimedPlayerPed()
+    if ped~=0 then
+        local sid=H.launchSidForPed(ped)
+        if sid then
+            FA.launchLockSid=sid
+            return ped,sid
+        end
+    end
+    local locked=tonumber(FA.launchLockSid)
+    if locked then
+        local live=0
+        if type(LAUNCH)=="table" and type(LAUNCH.pedForServerId)=="function" then
+            live=LAUNCH.pedForServerId(locked)
+        end
+        if live~=0 then return live,locked end
+        FA.launchLockSid=nil
+    end
+    local best=H.conePickPlayer()
+    if best==0 then
+        local aim=Ra()
+        local bestD=8.0
+        local players=GetActivePlayers() or {}
+        for i=1,#players do
+            local cand=GetPlayerPed(players[i])
+            if ty(cand)=="number" and cand~=0 and cand~=Pp() and Ex(cand) then
+                local d=O.distance(aim,Co(cand))
+                if d<bestD then bestD,best=d,cand end
+            end
+        end
+    end
+    if best==0 then Ts("Aim at a player") return nil end
+    local sid=H.launchSidForPed(best)
+    if sid then FA.launchLockSid=sid end
+    return best,sid
+end
+
 -- Reference fcResolvePlayerPed: a hit other player answers himself, otherwise
 -- the nearest other active player inside 8 m of the aim point.
 H.qp=function()
@@ -49659,22 +49783,27 @@ D.run.tp_to = function(action)
 end
 
 -- Launch Player [#1]/[#2] both launch over the network: [#1] runs the
--- network blast stack (Menu.NetworkLaunchPed) through H.nl, [#2] runs the
--- networked rocket chassis (Menu.RocketLaunchPed) through H.rl. Both
--- engines own their threads so closing the freecam never cancels a launch
--- already in flight; this shared wrapper only keeps the row busy and
--- reports the engine's real outcome.
-H.netLaunch = function(job, engineName, target, blasts, timeoutMs)
+-- compact blast ladder (Menu.NetworkLaunchPed) through H.nl, [#2] runs the
+-- networked rocket chassis (Menu.RocketLaunchPed) through H.rl. Both engines
+-- own their threads so closing the freecam never cancels a launch already in
+-- flight; this wrapper reports the engine's real outcome. It runs directly in
+-- a job with no per-row busy flag and no cooldown: every click starts another
+-- launch, and the locked server id is handed to the engine so it follows the
+-- player wherever he moves.
+H.netLaunch = function(job, engineName, target, blasts, timeoutMs, serverId)
     if type(Menu) ~= "table" or type(Menu[engineName]) ~= "function" then
         Ts("Launch unavailable")
         return
     end
     local ped = target
-    if not ped or ped == 0 or not Ex(ped) then Ts("Launch unavailable") return end
-    H.bj(job, function(gen)
+    local sid = tonumber(serverId)
+    if (not ped or ped == 0) and not sid then Ts("Launch unavailable") return end
+    if ped and ped ~= 0 and not Ex(ped) and not sid then Ts("Launch unavailable") return end
+    if not Jb(function(gen)
         local done, sent, why = false, 0, nil
         local opts = {
             silent = true,
+            serverId = sid,
             onDone = function(count, failure)
                 sent = tonumber(count) or 0
                 why, done = failure, true
@@ -49689,8 +49818,7 @@ H.netLaunch = function(job, engineName, target, blasts, timeoutMs)
         end
         if started == false then
             if not Al(gen) then return end
-            if reason == "Launch busy" then Ts("Busy")
-            else Ts("Launch failed: " .. tostring(reason or "unavailable")) end
+            Ts("Launch failed: " .. tostring(reason or "unavailable"))
             return
         end
         local deadline = Tm() + (timeoutMs or 16000)
@@ -49702,28 +49830,29 @@ H.netLaunch = function(job, engineName, target, blasts, timeoutMs)
         if not done then Ts("Launch failed: Timeout")
         elseif sent > 0 then Ts("Launch sent")
         else Ts("Launch failed: " .. tostring(why or "unavailable")) end
-    end)
+    end) then Ts("Launch unavailable") end
 end
-H.nl = function(target)
-    H.netLaunch("nl", "NetworkLaunchPed", target, nil, 30000)
+H.nl = function(target, serverId)
+    H.netLaunch("nl", "NetworkLaunchPed", target, nil, 30000, serverId)
 end
-H.rl = function(target)
-    H.netLaunch("rl", "RocketLaunchPed", target, nil, 16000)
+H.rl = function(target, serverId)
+    H.netLaunch("rl", "RocketLaunchPed", target, nil, 16000, serverId)
 end
 
 -- Launch Player: both methods are networked with hidden chassis. [#1]
--- NetworkLaunchPed via H.nl (14 networked vehicle blasts), [#2]
--- RocketLaunchPed via H.rl (flipped rocket chassis, standalone: never falls
--- back to blasts). Neither path writes the victim ped locally.
+-- NetworkLaunchPed via H.nl (compact 3-blast ladder), [#2] RocketLaunchPed
+-- via H.rl (flipped rocket chassis, standalone: never falls back to blasts).
+-- Neither path writes the victim ped locally. One aim locks the target for
+-- the session; the click launches him at his live position wherever he moved.
 D.run.launch_player=function()
-    local ped=H.qp()
+    local ped,sid=H.launchPickPlayer()
     if not ped then return end
     H.oh(ped)
     local choice=H.selectedChoice(D.actions[FA.action])
     if choice=="#2" then
-        H.rl(ped)
+        H.rl(ped,sid)
     else
-        H.nl(ped)
+        H.nl(ped,sid)
     end
 end
 
@@ -50552,6 +50681,7 @@ FA.stop = function(reason)
     FA.holdSuppressUntil = 0
     FA.recallAt = 0
     FA.vehLockBusy = false
+    FA.launchLockSid = nil
 
     H.setIntent(false)
 
@@ -53701,60 +53831,6 @@ local function cmgSync(rec, attack)
             attack.ms, 180.0, 0, 0, 0)
     end
     return ok
-end
-
--- Shared one-shot animation relay for single-pair features (Babayaga). The
--- cmg2/cmg3 handlers forward an arbitrary dict/clip pair to the target's own
--- client; dpemotes only accepts its fixed emote names, so it is not a valid
--- relay for a melee takedown pair. Returns true only when a started cmg
--- provider accepted the event, so the caller can keep the local TaskPlayAnim
--- fallback for servers without one.
-function Menu.__vgdCmgRelay(serverId, dict, selfClip, victimClip, ms)
-    serverId = tonumber(serverId)
-    if not serverId or serverId <= 0 then return false end
-    if type(dict) ~= "string" or type(selfClip) ~= "string"
-        or type(victimClip) ~= "string" then
-        return false
-    end
-    ms = tonumber(ms)
-    if not ms or ms <= 0 then ms = 3000 end
-
-    local providers = {
-        { name = "cmg3", resource = "cmg3_animations" },
-        { name = "cmg31", resource = "cmg3_animations1" },
-        { name = "cmg2", resource = "cmg2_animations" },
-    }
-    if type(GetResourceState) ~= "function" then return false end
-    if type(Susano) ~= "table"
-        or type(Susano.InjectResource) ~= "function" then
-        return false
-    end
-
-    local host = pickHost()
-    emitHost = host or emitHost
-
-    for i = 1, #providers do
-        local provider = providers[i]
-        local okState, state = pcall(GetResourceState, provider.resource)
-        if okState and state == "started" then
-            local ok
-            if provider.name == "cmg3" then
-                ok = emitHosted("cmg3_animations:sync", serverId, dict, selfClip,
-                    victimClip, RELAY_FRONT, 0.0, 0.0, serverId, ms,
-                    180.0, 0, 0, 0)
-            elseif provider.name == "cmg31" then
-                ok = emitHosted("cmg3_animations1:sync", serverId, dict, selfClip,
-                    victimClip, RELAY_FRONT, 0.0, 0.0, serverId, ms,
-                    180.0, 0, 0, 0, 1)
-            else
-                ok = emitHosted("cmg2_animations:sync", serverId, dict, dict,
-                    selfClip, victimClip, RELAY_FRONT, 0.0, 0.0, serverId, ms,
-                    180.0, 0, 0, 0)
-            end
-            if ok then return true end
-        end
-    end
-    return false
 end
 
 local function cmgStop(rec)
@@ -75902,7 +75978,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-23-r273"
+local MENU_REV = "2026-12-23-r276"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
