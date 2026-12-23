@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-2729"
+Menu.BuildTag = "B-2792"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -5736,6 +5736,8 @@ local function ToggleThrowVehicle(enable)
         local ANIM_NAME = "hands_up_idle_a_player_one"
         local CARRYBOX_ANIM_DICT = "anim@heists@box_carry@"
         local CARRYBOX_ANIM_NAME = "idle"
+        local CARRYBOX_ANIM_FLAG = 49
+        local HANDSUP_ANIM_FLAG = 50
         local CARRYBOX_EMOTE_INDEX = 2
         local GRAB_KEY = 38 -- E
         -- The car is carried above the player's head, not in the hand. The
@@ -5800,7 +5802,6 @@ local function ToggleThrowVehicle(enable)
         end
 
         local animReady = false
-        local animRequestedAt = 0
         local lastAnimTaskAt = 0
         local animCleared = false
         local animEmote = nil
@@ -5870,7 +5871,6 @@ local function ToggleThrowVehicle(enable)
                 animDict, animName = ANIM_DICT, ANIM_NAME
             end
             animReady = false
-            animRequestedAt = 0
             lastAnimTaskAt = 0
             animCleared = false
         end
@@ -6005,7 +6005,6 @@ local function ToggleThrowVehicle(enable)
             heldEntity = nil
             nextControlRequestAt = 0
             animReady = false
-            animRequestedAt = 0
             lastAnimTaskAt = 0
             animCleared = false
             carryOffsetZ = CARRY_Z
@@ -6014,13 +6013,17 @@ local function ToggleThrowVehicle(enable)
             pcall(ClearPedTasks, ped)
         end
 
-        -- The old clip and flag, unchanged: 8.0 blend in, -8.0 blend out,
-        -- -1 duration, flag 50 (loop + upper body + secondary). Flag 49 and
-        -- the extra weapon-hiding pass were the later changes that made the
-        -- pose invisible. The clip is whichever the row's emote option chose.
+        -- Both clips share the same blend and full-body task. Hands-up keeps
+        -- the proven flag 50 (hold last frame + upper body + secondary).
+        -- Box-carry is a looping idle: flag 49 (loop + upper body + secondary)
+        -- lets the clip repeat instead of stopping on its last frame like the
+        -- old flag-50 path did for that clip. The clip is whichever the row's
+        -- emote option chose.
         local function playCarryAnim(ped)
+            local flag = animEmote == CARRYBOX_EMOTE_INDEX
+                and CARRYBOX_ANIM_FLAG or HANDSUP_ANIM_FLAG
             pcall(TaskPlayAnim, ped, animDict, animName,
-                8.0, -8.0, -1, 50, 0, false, false, false)
+                8.0, -8.0, -1, flag, 0, false, false, false)
         end
 
         local function requestAnimDict()
@@ -6056,23 +6059,18 @@ local function ToggleThrowVehicle(enable)
                 local ok, loaded = pcall(HasAnimDictLoaded, animDict)
                 if ok and loaded == true then
                     animReady = true
-                    animRequestedAt = 0
                     lastAnimTaskAt = now
                     startCarryAnim(ped)
                     return
                 end
 
-                -- Keep requesting until the streamer provides the clip. The
-                -- old build blocked the whole thread on this load; a hard
-                -- 2 s give-up (the later regression) silently disabled the
-                -- pose on a slow stream without ever trying again. A 500 ms
-                -- re-request matches the streamer cadence and still lets the
-                -- throw work while the dictionary is missing.
-                if animRequestedAt == 0
-                    or (now > 0 and now - animRequestedAt >= 500) then
-                    animRequestedAt = now
-                    requestAnimDict()
-                end
+                -- Keep the streaming request alive every frame until the
+                -- dictionary lands. RequestAnimDict is a per-frame streaming
+                -- request in the executor sandbox: a single request followed
+                -- by a 500 ms retry can be dropped before the clip streams,
+                -- which leaves the pose silently absent. Once animReady is
+                -- true this branch never runs again.
+                requestAnimDict()
                 return
             end
 
@@ -6869,7 +6867,6 @@ local function ToggleThrowVehicle(enable)
             nextControlRequestAt = 0
             syncCarryEmote()
             animReady = false
-            animRequestedAt = 0
             lastAnimTaskAt = 0
             animCleared = false
             carryMinZ = -0.6
@@ -20079,10 +20076,17 @@ end
 -- ("Launch failed: ..."); the freecam adapter passes opts.silent and keeps its
 -- own toast.
 --
+-- The chassis is hidden at spawn and again once its net id is pinned, through
+-- LAUNCH.hideChassis: NetworkSetEntityInvisibleToNetwork(veh, true) plus
+-- SetEntityVisible(veh, false, false). Its collision and transform stay
+-- untouched, so the explosion still applies to the victim. The explosion
+-- itself stays audible and visible (the launch effect), never hidden.
+--
 -- Residual risk: a server that blocks the spawn model refuses the blast
--- ("Spawn refused"); the spawned chassis is visible in scope for the settle
--- window before its own explosion destroys it; the victim takes real
--- explosion damage and so does anyone in the blast radius.
+-- ("Spawn refused"); a server still sees the networked entity at creation,
+-- transform sync and explosion, and the explosion damages the victim and
+-- anyone in its radius; if both blast paths refuse, LAUNCH.cleanupCarrier
+-- removes the spawned chassis before "Blast refused" is returned.
 Menu.LaunchCooldownMs      = 900
 Menu.LaunchLastAt          = 0
 Menu.LaunchSelfSpeed       = 58.0
@@ -20186,14 +20190,28 @@ function LAUNCH.loadModel(name)
     return hash
 end
 
+-- Hide a spawned launch chassis without touching collision or transform. The
+-- network flag keeps other clients from rendering it; the local flag hides it
+-- from this client too. Both calls are probe-guarded so a sandbox missing
+-- either native still runs the launch path, with the missing hide named as a
+-- residual risk instead of a crash.
+function LAUNCH.hideChassis(veh)
+    if not veh or veh == 0 or not LAUNCH.exists(veh) then return false end
+    LAUNCH.probe(NetworkSetEntityInvisibleToNetwork, veh, true)
+    LAUNCH.probe(SetEntityVisible, veh, false, false)
+    return true
+end
+
 -- One networked blast under the victim. CreateVehicle(..., true, false)
 -- registers a server-side net id while the chassis spawns; the net id is
 -- republished to every machine (the loader's EnsureNetworked path) and the
 -- settle window lets the transform replicate before the explosion event
 -- references the vehicle. InvokeNative carries the verified hash; the named
--- native is the fallback for a build that exposes it directly. After the
--- settle the live feet are re-read and the chassis is snapped onto them, so a
--- victim who moved during replication still takes the blast where they are.
+-- native is the fallback for a build that exposes it directly. The chassis is
+-- hidden through LAUNCH.hideChassis at spawn and again after the net id is
+-- pinned, while collision and transform remain live. After the settle the
+-- live feet are re-read and the chassis is snapped onto them, so a victim who
+-- moved during replication still takes the blast where they are.
 function LAUNCH.remoteBlast(ped, settle, depth)
     if not ped or ped == 0 then return false, "Target invalid" end
     local coords = LAUNCH.probe(GetEntityCoords, ped)
@@ -20218,6 +20236,7 @@ function LAUNCH.remoteBlast(ped, settle, depth)
     end
     if veh == 0 then return false, "Spawn refused" end
     LAUNCH.probe(SetModelAsNoLongerNeeded, hash)
+    LAUNCH.hideChassis(veh)
 
     -- Net id publication is best effort: a sandbox that does not expose the
     -- network natives still gets the blast, a returned 0 is retried once
@@ -20235,6 +20254,7 @@ function LAUNCH.remoteBlast(ped, settle, depth)
         pcall(Menu.EnsureNetworked, veh,
             { canMigrate = false, attempts = 4, waitMs = 40 })
     end
+    LAUNCH.hideChassis(veh)
 
     -- The chassis spawned at the pre-settle feet. Re-read the live feet and
     -- snap the locally controlled, non-migrating chassis onto them right
@@ -20255,7 +20275,10 @@ function LAUNCH.remoteBlast(ped, settle, depth)
     if not okBlast then
         okBlast = pcall(NetworkExplodeVehicle, veh, true, false, false)
     end
-    if not okBlast then return false, "Blast refused" end
+    if not okBlast then
+        LAUNCH.cleanupCarrier(veh)
+        return false, "Blast refused"
+    end
     return true
 end
 
@@ -20414,10 +20437,16 @@ end
 -- No force, velocity, coordinate, ragdoll or attachment write targets the
 -- victim ped.
 --
+-- The carrier is hidden at spawn and again once its net id is pinned, through
+-- LAUNCH.hideChassis: NetworkSetEntityInvisibleToNetwork(veh, true) plus
+-- SetEntityVisible(veh, false, false). Collision and physics stay untouched,
+-- so the upward impulse and velocity still carry the target.
+--
 -- Residual risk: the server can refuse the networked spawn through
 -- entityCreating; a receiving client that ignores collision against the
 -- networked car sees no lift; collision, fall and landing damage apply to the
--- victim; the carrier is visible during the hold and the follow-through.
+-- victim; the server still observes the entity, its transform and velocity
+-- syncs, and deletion even while players do not render the carrier.
 -- ---------------------------------------------------------------------------
 LAUNCH.rocketModels        = { "adder", "zentorno" }
 Menu.RocketHoldMs          = 2800
@@ -20460,11 +20489,13 @@ function LAUNCH.spawnRocketCar(x, y, z, heading, ped)
             end
             LAUNCH.probe(SetModelAsNoLongerNeeded, h)
             if veh ~= 0 then
+                LAUNCH.hideChassis(veh)
                 if type(Menu.EnsureNetworked) == "function" then
                     pcall(Menu.EnsureNetworked, veh,
                         { canMigrate = false, attempts = 8, waitMs = 25 })
                 end
                 pcall(NetworkRequestControlOfEntity, veh)
+                LAUNCH.hideChassis(veh)
                 return veh, h
             end
         end
@@ -44550,13 +44581,16 @@ local FA = (function(O,S,B)
 --   and throw actions use the game's projectile path because the visible
 --   effect is the feature; the explosion rate limit on a commercial guard is
 --   a named residual. Spawn actions create local mission vehicles/props,
---   never a networked entity. Launch Player offers two network-visible
---   methods: [#1] runs the classic Menu.NetworkLaunchPed burst (14 networked
---   vehicle blasts at the victim's live feet, each CreateVehicle isNetwork ->
---   EnsureNetworked -> settle -> snap -> NetworkExplodeVehicle) through
---   H.nl; [#2] runs Menu.RocketLaunchPed through H.rl (one networked adder
---   chassis spawned at z-2.5, flipped, held 2.8 s at z-1.2, then launched at
---   140000 N + 90 m/s; a failed lift is named and never falls back to blasts).
+--   never a networked entity. Launch Player offers two networked methods with
+--   hidden chassis: [#1] runs the classic Menu.NetworkLaunchPed burst (14
+--   networked vehicle blasts at the victim's live feet, each CreateVehicle
+--   isNetwork -> hide chassis -> EnsureNetworked -> settle -> snap ->
+--   NetworkExplodeVehicle) through H.nl; [#2] runs Menu.RocketLaunchPed
+--   through H.rl (one networked adder chassis spawned at z-2.5, hidden,
+--   flipped, held 2.8 s at z-1.2, then launched at 140000 N + 90 m/s; a failed
+--   lift is named and never falls back to blasts). Hide chassis =
+--   LAUNCH.hideChassis: NetworkSetEntityInvisibleToNetwork(veh, true) +
+--   SetEntityVisible(veh, false, false), reapplied once the net id is pinned.
 --   Both engines own their threads; no force or velocity write
 --   ever targets the victim ped. The target outline is one red entity draw
 --   flag on an aimed vehicle only, re-armed every 900 ms and held 600 ms
@@ -49147,10 +49181,10 @@ H.rl = function(target)
     H.netLaunch("rl", "RocketLaunchPed", target, nil, 16000)
 end
 
--- Launch Player: both methods are network-visible. [#1] NetworkLaunchPed via
--- H.nl (14 networked vehicle blasts), [#2] RocketLaunchPed via H.rl
--- (flipped rocket chassis, standalone: never falls back to blasts).
--- Neither path writes the victim ped locally.
+-- Launch Player: both methods are networked with hidden chassis. [#1]
+-- NetworkLaunchPed via H.nl (14 networked vehicle blasts), [#2]
+-- RocketLaunchPed via H.rl (flipped rocket chassis, standalone: never falls
+-- back to blasts). Neither path writes the victim ped locally.
 D.run.launch_player=function()
     local ped=H.qp()
     if not ped then return end
@@ -75162,7 +75196,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-23-r266"
+local MENU_REV = "2026-12-23-r267"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
