@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-2996"
+Menu.BuildTag = "B-3043"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -11101,26 +11101,26 @@ local function SpawnVehicle(modelName)
     end
     if not HasModelLoaded(hash) then return end
 
-    -- Local by default: the operator owns the vehicle physics locally and the
-    -- server accepts the ped's movement. The direct network path is opt-in
-    -- (SeedFull.localEntities(false)) and spends one object-budget token.
-    local networked = verdict == "network" and not Menu.VgdLocalEntityMode()
+    -- Network-first (r271): the vehicle is replicated so target and every
+    -- other client see it. The 6 s spacing stays as a rate limit; a dry bucket
+    -- waits for the next token and a refusal aborts instead of localising.
+    local networked = verdict == "network"
     if networked then
         local now = GetGameTimer()
         if Menu._lastVehicleAt and now - Menu._lastVehicleAt < 6000 then
-            networked = false
-        else
-            Menu._lastVehicleAt = now
+            Menu.VgdNotify("Vehicle spawn cooldown")
+            return
         end
-    end
-    if networked and not Menu.VgdNetworkToken() then
-        networked = false
-        Menu._lastVehicleAt = 0
-    end
-    if networked and type(Menu.VgdNetGate) == "function"
-        and not Menu.VgdNetGate("vehicle", hash) then
-        networked = false
-        Menu._lastVehicleAt = 0
+        if type(Menu.VgdNetGate) == "function"
+            and not Menu.VgdNetGate("vehicle", hash) then
+            Menu.VgdNotify("Network gate refused")
+            return
+        end
+        if not Menu.VgdNetworkToken(12000) then
+            Menu.VgdNotify("Network budget busy")
+            return
+        end
+        Menu._lastVehicleAt = now
     end
 
     local ok, gz = GetGroundZFor_3dCoord(x, y, z + 10.0, false)
@@ -11132,7 +11132,11 @@ local function SpawnVehicle(modelName)
 
     if networked then
         SetEntityAsMissionEntity(vehicle, true, true)
-        Menu.EnsureNetworked(vehicle)
+        if Menu.EnsureNetworked(vehicle) <= 0 then
+            pcall(DeleteVehicle, vehicle)
+            Menu.VgdNotify("Network registration failed")
+            return
+        end
     end
     SetVehicleHasBeenOwnedByPlayer(vehicle, true)
     SetVehicleNeedsToBeHotwired(vehicle, false)
@@ -17588,13 +17592,28 @@ function Menu.ActionAirstrike()
                 local spawnY = tc.y + math.random(-3, 3) + 0.0
                 local spawnZ = tc.z + 65.0
 
-                -- Spawn via Susano si dispo, sinon fallback CreateVehicle
+                -- Reseau (r271) : l'helico est replique pour que la cible voie
+                -- la chute. Sans jeton ou registration, on abandonne.
+                local menuRef = rawget(_G, "Menu")
+                if type(menuRef) == "table" and type(menuRef.VgdNetGate) == "function"
+                    and not menuRef.VgdNetGate("vehicle", modelHash) then
+                    SetModelAsNoLongerNeeded(modelHash)
+                    print("[Airstrike] network gate refused")
+                    return
+                end
+                if type(menuRef) == "table" and type(menuRef.VgdNetworkToken) == "function"
+                    and not menuRef.VgdNetworkToken(12000) then
+                    SetModelAsNoLongerNeeded(modelHash)
+                    print("[Airstrike] network budget busy")
+                    return
+                end
                 local susano = rawget(_G, "Susano")
                 local heli = nil
+                local heliNetworked = true
                 if susano and type(susano.CreateSpoofedVehicle) == "function" then
-                    heli = susano.CreateSpoofedVehicle(modelHash, spawnX, spawnY, spawnZ, math.random(0, 360) + 0.0, false, false, false)
+                    heli = susano.CreateSpoofedVehicle(modelHash, spawnX, spawnY, spawnZ, math.random(0, 360) + 0.0, heliNetworked, false, false)
                 else
-                    heli = CreateVehicle(modelHash, spawnX, spawnY, spawnZ, math.random(0, 360) + 0.0, false, false)
+                    heli = CreateVehicle(modelHash, spawnX, spawnY, spawnZ, math.random(0, 360) + 0.0, heliNetworked, false)
                 end
 
                 SetModelAsNoLongerNeeded(modelHash)
@@ -17604,6 +17623,15 @@ function Menu.ActionAirstrike()
                 rawset(_G, '_airstrike_heli', heli)
 
                 SetEntityAsMissionEntity(heli, true, true)
+                if type(menuRef) == "table" and type(menuRef.EnsureNetworked) == "function" then
+                    local registered = menuRef.EnsureNetworked(heli)
+                    if type(registered) ~= "number" or registered <= 0 then
+                        pcall(DeleteVehicle, heli)
+                        rawset(_G, '_airstrike_heli', 0)
+                        print("[Airstrike] network registration failed")
+                        return
+                    end
+                end
                 SetEntityRotation(heli, -70.0, 0.0, math.random(0, 360) + 0.0, 2, true)
 
                 -- NE PAS tuer le vhicule immdiatement
@@ -22437,21 +22465,28 @@ local RAMP_MODEL_FALLBACK = "lts_prop_lts_ramp_01"
 Menu.RampEjectPower = nil
 
 -- Entity mode for the base troll props. The Seed module owns the default
--- (local) and the rolling network budget; this part loads first, so both
--- helpers read Menu.SeedFull lazily at click time. Without the Seed module,
--- stay local: no net id, no entityCreating, no object-limiter entry.
+-- (network-first since r271) and the rolling network budget; this part loads
+-- first, so both helpers read Menu.SeedFull lazily at click time. Without the
+-- Seed module the direct network path is the reference path.
 function Menu.VgdLocalEntityMode()
     local api = type(Menu.SeedFull) == "table" and Menu.SeedFull or nil
     if type(api) == "table" and type(api.localEntities) == "function" then
         return api.localEntities() ~= false
     end
-    return true
+    return false
 end
 
-function Menu.VgdNetworkToken()
+-- Takes one rolling budget token. When the bucket is dry it waits for the next
+-- token (bounded) instead of failing, so a burst of props stays replicated.
+function Menu.VgdNetworkToken(timeoutMs)
     local api = type(Menu.SeedFull) == "table" and Menu.SeedFull or nil
-    if type(api) == "table" and type(api.netTake) == "function" then
-        return api.netTake() == true
+    if type(api) == "table" then
+        if type(api.netTake) == "function" and api.netTake() == true then
+            return true
+        end
+        if type(api.netWait) == "function" then
+            return api.netWait(tonumber(timeoutMs) or 12000) == true
+        end
     end
     return false
 end
@@ -22511,27 +22546,28 @@ function Menu.AttachBuggyRamp()
     local handles = {}
 
     -- Two ramps side by side, planted on the ground just ahead of the bumper.
-    -- Local by default: each ramp is a client-only world prop, so the operator
-    -- drives on it without an entityCreating event. The opt-in network path
-    -- spends one object-budget token per ramp.
+    -- Network-first (r271): each ramp is replicated so every client sees it; a
+    -- dry budget waits for the next token and a refusal aborts the pair.
     for _, offsetX in ipairs({ -rampHalfWidth, rampHalfWidth }) do
         local pos = GetOffsetFromEntityInWorldCoords(veh, offsetX, vMax.y + 2.2, 0.0)
-        local network = not Menu.VgdLocalEntityMode() and Menu.VgdNetworkToken()
-        if network and type(Menu.VgdNetGate) == "function"
+        if type(Menu.VgdNetGate) == "function"
             and not Menu.VgdNetGate("object", hash, "CreateObject") then
-            network = false
+            Menu.VgdNotify("Network gate refused")
+            break
         end
+        if not Menu.VgdNetworkToken(12000) then
+            Menu.VgdNotify("Network budget busy")
+            break
+        end
+        local network = true
         local obj = CreateObject(hash, pos.x, pos.y, pos.z + 0.5, network, network, false)
         if obj and obj ~= 0 and network then
             SetEntityAsMissionEntity(obj, true, true)
             if Menu.EnsureNetworked(obj, { canMigrate = false }) <= 0 then
                 pcall(DeleteObject, obj)
                 obj = 0
-                network = false
+                Menu.VgdNotify("Network registration failed")
             end
-        end
-        if network == false and (not obj or obj == 0) then
-            obj = CreateObject(hash, pos.x, pos.y, pos.z + 0.5, false, false, false)
         end
 
         if obj and obj ~= 0 and DoesEntityExist(obj) then
@@ -22747,12 +22783,25 @@ function Menu.ActionAssaultDriver()
     local spawnX = tc.x - fwd.x * 30.0
     local spawnY = tc.y - fwd.y * 30.0
 
+    if type(Menu.VgdNetGate) == "function" and not Menu.VgdNetGate("vehicle", vehModel) then
+        print("[AssaultDriver] Network gate refused")
+        SetModelAsNoLongerNeeded(vehModel)
+        SetModelAsNoLongerNeeded(pedModel)
+        return
+    end
+    if not Menu.VgdNetworkToken(12000) then
+        print("[AssaultDriver] Network budget busy")
+        SetModelAsNoLongerNeeded(vehModel)
+        SetModelAsNoLongerNeeded(pedModel)
+        return
+    end
+    local assaultNetworked = true
     local veh = nil
     local susano = rawget(_G, "Susano")
     if susano and type(susano.CreateSpoofedVehicle) == "function" then
-        veh = susano.CreateSpoofedVehicle(vehModel, spawnX, spawnY, tc.z, GetEntityHeading(targetPed), false, false, false)
+        veh = susano.CreateSpoofedVehicle(vehModel, spawnX, spawnY, tc.z, GetEntityHeading(targetPed), assaultNetworked, false, false)
     else
-        veh = CreateVehicle(vehModel, spawnX, spawnY, tc.z, GetEntityHeading(targetPed), false, false)
+        veh = CreateVehicle(vehModel, spawnX, spawnY, tc.z, GetEntityHeading(targetPed), assaultNetworked, false)
     end
 
     if not veh or veh == 0 or not DoesEntityExist(veh) then
@@ -22763,6 +22812,13 @@ function Menu.ActionAssaultDriver()
     end
 
     SetEntityAsMissionEntity(veh, true, true)
+    if Menu.EnsureNetworked(veh) <= 0 then
+        print("[AssaultDriver] Vehicle registration failed")
+        pcall(DeleteVehicle, veh)
+        SetModelAsNoLongerNeeded(vehModel)
+        SetModelAsNoLongerNeeded(pedModel)
+        return
+    end
     SetVehicleModKit(veh, 0)
     SetVehicleMod(veh, 11, GetNumVehicleMods(veh, 11) - 1, false)
     SetVehicleMod(veh, 12, GetNumVehicleMods(veh, 12) - 1, false)
@@ -22770,14 +22826,30 @@ function Menu.ActionAssaultDriver()
     SetVehicleMod(veh, 15, GetNumVehicleMods(veh, 15) - 1, false)
     SetVehicleColours(veh, 0, 0)
 
-    local ped = CreatePed(4, pedModel, spawnX, spawnY, tc.z + 1.0, 0.0, false, false)
+    if not Menu.VgdNetworkToken(12000) then
+        print("[AssaultDriver] Network budget busy (ped)")
+        pcall(DeleteVehicle, veh)
+        SetModelAsNoLongerNeeded(vehModel)
+        SetModelAsNoLongerNeeded(pedModel)
+        return
+    end
+    local pedNetworked = true
+    local ped = CreatePed(4, pedModel, spawnX, spawnY, tc.z + 1.0, 0.0, pedNetworked, false)
     if not ped or ped == 0 or not DoesEntityExist(ped) then
         print("[AssaultDriver] Ped spawn failed")
-        DeleteEntity(veh)
+        pcall(DeleteVehicle, veh)
         return
     end
 
     SetEntityAsMissionEntity(ped, true, true)
+    if Menu.EnsureNetworked(ped) <= 0 then
+        print("[AssaultDriver] Ped registration failed")
+        pcall(DeletePed, ped)
+        pcall(DeleteVehicle, veh)
+        SetModelAsNoLongerNeeded(vehModel)
+        SetModelAsNoLongerNeeded(pedModel)
+        return
+    end
     SetPedIntoVehicle(ped, veh, -1)
     SetVehicleEngineOn(veh, true, true, false)
     SetModelAsNoLongerNeeded(vehModel)
@@ -22829,22 +22901,25 @@ local function SpawnTubeProp(model, coords, heading)
         return 0
     end
 
-    local network = not Menu.VgdLocalEntityMode() and Menu.VgdNetworkToken()
-    if network and type(Menu.VgdNetGate) == "function"
+    if type(Menu.VgdNetGate) == "function"
         and not Menu.VgdNetGate("object", hash, "CreateObject") then
-        network = false
+        Menu.VgdNotify("Network gate refused")
+        SetModelAsNoLongerNeeded(hash)
+        return 0
     end
+    if not Menu.VgdNetworkToken(12000) then
+        Menu.VgdNotify("Network budget busy")
+        SetModelAsNoLongerNeeded(hash)
+        return 0
+    end
+    local network = true
     local obj = CreateObject(hash, coords.x, coords.y, coords.z, network, network, false)
     if obj and obj ~= 0 and network then
         SetEntityAsMissionEntity(obj, true, true)
         if Menu.EnsureNetworked(obj) <= 0 then
             pcall(DeleteObject, obj)
             obj = 0
-            network = false
         end
-    end
-    if network == false and (not obj or obj == 0) then
-        obj = CreateObject(hash, coords.x, coords.y, coords.z, false, false, false)
     end
     if obj and obj ~= 0 and DoesEntityExist(obj) then
         SetEntityHeading(obj, heading or 0.0)
@@ -22889,24 +22964,27 @@ function Menu.ActionTrappedInTube()
     while not HasModelLoaded(hash) and t > 0 do Citizen.Wait(10); t = t - 1 end
     if not HasModelLoaded(hash) then return end
 
-    -- Spawn le tube directement sur le joueur. Local by default: the tube is
-    -- visible to the operator only, so no entityCreating reaches the server.
-    local network = not Menu.VgdLocalEntityMode() and Menu.VgdNetworkToken()
-    if network and type(Menu.VgdNetGate) == "function"
+    -- Spawn le tube directement sur le joueur. Reseau (r271) : le tube est
+    -- replique pour que la cible soit vraiment enfermee.
+    if type(Menu.VgdNetGate) == "function"
         and not Menu.VgdNetGate("object", hash, "CreateObject") then
-        network = false
+        Menu.VgdNotify("Network gate refused")
+        SetModelAsNoLongerNeeded(hash)
+        return
     end
+    if not Menu.VgdNetworkToken(12000) then
+        Menu.VgdNotify("Network budget busy")
+        SetModelAsNoLongerNeeded(hash)
+        return
+    end
+    local network = true
     local obj = CreateObject(hash, tc.x, tc.y, tc.z - 1.0, network, network, false)
     if obj and obj ~= 0 and network then
         SetEntityAsMissionEntity(obj, true, true)
         if Menu.EnsureNetworked(obj) <= 0 then
             pcall(DeleteObject, obj)
             obj = 0
-            network = false
         end
-    end
-    if network == false and (not obj or obj == 0) then
-        obj = CreateObject(hash, tc.x, tc.y, tc.z - 1.0, false, false, false)
     end
     if obj and obj ~= 0 and DoesEntityExist(obj) then
         -- Rotation X=90 : tube pos  l'horizontale autour du joueur
@@ -22992,25 +23070,26 @@ function Menu.ActionAttachToilet()
     end
 
     local tc = GetEntityCoords(targetPed)
-    -- Local by default: the toilet is a client-side attachment, so it never
-    -- produces an entityCreating event. The opt-in network path spends one
-    -- object-budget token.
-    local network = not Menu.VgdLocalEntityMode() and Menu.VgdNetworkToken()
-    if network and type(Menu.VgdNetGate) == "function"
+    -- Network-first (r271): the toilet is replicated so the target sees it.
+    if type(Menu.VgdNetGate) == "function"
         and not Menu.VgdNetGate("object", hash, "CreateObject") then
-        network = false
+        Menu.VgdNotify("Network gate refused")
+        SetModelAsNoLongerNeeded(hash)
+        return
     end
+    if not Menu.VgdNetworkToken(12000) then
+        Menu.VgdNotify("Network budget busy")
+        SetModelAsNoLongerNeeded(hash)
+        return
+    end
+    local network = true
     local obj = CreateObject(hash, tc.x, tc.y, tc.z + 1.0, network, network, false)
     if obj and obj ~= 0 and network then
         SetEntityAsMissionEntity(obj, true, true)
         if Menu.EnsureNetworked(obj) <= 0 then
             pcall(DeleteObject, obj)
             obj = 0
-            network = false
         end
-    end
-    if network == false and (not obj or obj == 0) then
-        obj = CreateObject(hash, tc.x, tc.y, tc.z + 1.0, false, false, false)
     end
 
     if not obj or obj == 0 or not DoesEntityExist(obj) then
@@ -23203,13 +23282,11 @@ local S = {
     attachTarget = true,
     attachBone   = 1,   -- 1 = back, 2 = head, 3 = right hand
 
-    -- Entity creation is local by default. A local object has no net id, no
-    -- owner, no entityCreating event and no entry in the server's rolling
-    -- object limiter. The WaveShield profile is the exception: its whitelist
-    -- is the server-accepted path. The direct path can be opted into with
-    -- Menu.SeedFull.localEntities(false); it is capped by the same 5/5 s
-    -- window the server uses and downgrades to local when the budget is dry.
-    localEntities = true,
+    -- Network-first since r271. Every prop is replicated so the target sees it.
+    -- The direct path is capped by the same 5/5 s window the server uses and
+    -- waits for the next token instead of downgrading to local. The legacy
+    -- local path stays reachable only through Menu.SeedFull.localEntities(true).
+    localEntities = false,
 
     -- protection: all on once the Seed entry is clicked; the individual
     -- checks are internal defaults, they are not exposed in the menu
@@ -23387,6 +23464,20 @@ local function NetBudgetTake()
     if NET_BUDGET.tokens >= 1 then
         NET_BUDGET.tokens = NET_BUDGET.tokens - 1
         return true
+    end
+    return false
+end
+
+-- Waits for the next rolling token instead of letting a burst of spawns fall
+-- back to local. Fail-closed when the caller cannot yield: pcall catches the
+-- non-yieldable error and returns false rather than crashing the menu.
+local function NetBudgetWait(timeoutMs)
+    if NetBudgetTake() then return true end
+    local deadline = GetGameTimer() + math.max(0, tonumber(timeoutMs) or 12000)
+    while GetGameTimer() < deadline do
+        local ok = pcall(Citizen.Wait, 25)
+        if not ok then return false end
+        if NetBudgetTake() then return true end
     end
     return false
 end
@@ -24202,7 +24293,6 @@ local function SpawnProp(entry, extra, target, attachToTarget)
     -- other profile is local unless the operator opted into the direct path.
     local wsRoute = WaveShieldRoute()
     local urptRoute = UrptProfileRoute()
-    local networkIntent = wsRoute or urptRoute or NetworkedEntities()
 
     Citizen.CreateThread(function()
         -- Randomised start: when a burst is sent to several players, the
@@ -24330,22 +24420,23 @@ local function SpawnProp(entry, extra, target, attachToTarget)
             spawnPos = GetOffsetFromEntityInWorldCoords(ped, 0.0, 3.0 + (extra or 0.0), 0.0)
         end
 
-        -- Local is the default: no net id, no owner, no entityCreating and no
-        -- server object-limiter entry. WaveShield is the guard's own accepted
-        -- path and always networks. URPTGuard also always networks and refuses
-        -- on a dry budget or failed registration instead of falling back to a
-        -- local prop the other clients cannot see. The direct path networks
-        -- only when the operator opted in and the rolling budget has a token.
-        local network = wsRoute
-        local localReason = "local"
-        if not wsRoute and networkIntent then
-            network = NetBudgetTake()
-            if not network then localReason = "local (budget)" end
-        end
-        if urptRoute and not network then
-            UrptNetWarn(("URPTGuard network budget busy: %s"):format(model))
-            SetModelAsNoLongerNeeded(hash)
-            return
+        -- Network-first (r271): every prop is a replicated object so the
+        -- target's own client sees it. WaveShield keeps its guard-accepted
+        -- route; the direct path waits for a rolling budget token and refuses
+        -- on a dry bucket or a failed registration instead of downgrading to a
+        -- local prop the other clients cannot see.
+        local network = wsRoute or NetworkedEntities()
+        local networkAttempt = network
+        if network and not wsRoute then
+            if not NetBudgetWait(12000) then
+                if urptRoute then
+                    UrptNetWarn(("URPTGuard network budget busy: %s"):format(model))
+                else
+                    Notify(("Network budget busy: %s"):format(model), C.red)
+                end
+                SetModelAsNoLongerNeeded(hash)
+                return
+            end
         end
 
         local obj, netId = 0, 0
@@ -24366,12 +24457,16 @@ local function SpawnProp(entry, extra, target, attachToTarget)
                 network = false
             end
         end
-        if not network or obj == 0 then
+        if networkAttempt and obj == 0 then
             if urptRoute then
                 UrptNetWarn(("URPTGuard network spawn failed: %s"):format(model))
-                SetModelAsNoLongerNeeded(hash)
-                return
+            else
+                Notify(("Network spawn failed: %s"):format(model), C.red)
             end
+            SetModelAsNoLongerNeeded(hash)
+            return
+        end
+        if not networkAttempt then
             obj = LocalObject(model, spawnPos.x, spawnPos.y, spawnPos.z,
                 heading, pitch, roll, false, false)
         end
@@ -24422,7 +24517,7 @@ local function SpawnProp(entry, extra, target, attachToTarget)
 
         local route = (network and whitelisted) and ", ws"
             or (network and urptRoute and ", urpt" or "")
-        local mode = network and ("net " .. tostring(netId)) or localReason
+        local mode = network and ("net " .. tostring(netId)) or "local"
         Notify(("Spawned %s%s (%s%s)"):format(model, suffix, mode, route), C.green)
         SetModelAsNoLongerNeeded(hash)
     end)
@@ -24843,7 +24938,6 @@ local function FxProp(model, x, y, z, heading, freeze)
     local hash = GetHashKey(model)
     local wsRoute = WaveShieldRoute()
     local urptRoute = UrptProfileRoute()
-    local networkIntent = wsRoute or urptRoute or NetworkedEntities()
 
     if urptRoute then
         local allowed, pstatus, preason = ProfilePropAllowed(model)
@@ -24872,11 +24966,18 @@ local function FxProp(model, x, y, z, heading, freeze)
         end
     end
 
-    local network = wsRoute or (networkIntent and NetBudgetTake())
-    if urptRoute and not network then
-        UrptNetWarn(("URPTGuard network budget busy: %s"):format(model))
-        SetModelAsNoLongerNeeded(hash)
-        return 0
+    local network = wsRoute or NetworkedEntities()
+    local networkAttempt = network
+    if network and not wsRoute then
+        if not NetBudgetWait(12000) then
+            if urptRoute then
+                UrptNetWarn(("URPTGuard network budget busy: %s"):format(model))
+            else
+                Notify(("Network budget busy: %s"):format(model), C.red)
+            end
+            SetModelAsNoLongerNeeded(hash)
+            return 0
+        end
     end
     local obj, netId = 0, 0
     if network then
@@ -24893,12 +24994,16 @@ local function FxProp(model, x, y, z, heading, freeze)
             network = false
         end
     end
-    if not network or obj == 0 then
+    if networkAttempt and obj == 0 then
         if urptRoute then
             UrptNetWarn(("URPTGuard network spawn failed: %s"):format(model))
-            SetModelAsNoLongerNeeded(hash)
-            return 0
+        else
+            Notify(("Network spawn failed: %s"):format(model), C.red)
         end
+        SetModelAsNoLongerNeeded(hash)
+        return 0
+    end
+    if not networkAttempt then
         obj = LocalObject(model, x, y, z, heading, 0.0, 0.0, freeze, freeze)
     end
     if not obj or obj == 0 then
@@ -25292,8 +25397,8 @@ local function SpawnClone()
         return
     end
 
-    -- One clone at a time: each one is an extra ped in the local pool or, when
-    -- opted in, on the network.
+    -- One clone at a time: each one is an extra ped in the local pool or on the
+    -- network when the legacy flag explicitly asks for it.
     for i = #Clones, 1, -1 do
         DeleteClone(Clones[i].ped)
         table.remove(Clones, i)
@@ -25303,28 +25408,32 @@ local function SpawnClone()
     local heading = GetEntityHeading(ped)
     local at = GetOffsetFromEntityInWorldCoords(ped, 1.2, 0.4, 0.0)
 
-    -- Local clone by default. A networked clone is a new ped the server can
-    -- count; the direct path is opt-in and spends one object-budget token. The
-    -- shared helper publishes the net id; if it fails, the clone is recreated
-    -- locally instead of leaving a half-registered ped behind.
-    local network = NetworkedEntities() and NetBudgetTake()
-    local ok, clone = pcall(Api.CreateSpoofedPed, 4, model,
-        at.x, at.y, at.z, heading, network, false)
-
-    if ok and network and type(clone) == "number" and clone ~= 0 then
-        if Menu.EnsureNetworked(clone) <= 0 then
-            pcall(DeletePed, clone)
-            clone = 0
-            network = false
+    -- Network-first (r271): the decoy is a replicated ped. A dry budget waits
+    -- for the next token; a failed registration refuses the clone instead of
+    -- leaving a local copy only the operator can see.
+    local network = NetworkedEntities()
+    local clone = 0
+    if network then
+        if not NetBudgetWait(12000) then
+            Notify("Network budget busy - clone refused", C.red)
+            return
         end
-    end
-    if ok and not network and (type(clone) ~= "number" or clone == 0) then
+        local ok, created = pcall(Api.CreateSpoofedPed, 4, model,
+            at.x, at.y, at.z, heading, true, false)
+        if ok and type(created) == "number" and created ~= 0 then
+            clone = created
+            if Menu.EnsureNetworked(clone) <= 0 then
+                pcall(DeletePed, clone)
+                clone = 0
+            end
+        end
+    else
         local okLocal, localClone = pcall(Api.CreateSpoofedPed, 4, model,
             at.x, at.y, at.z, heading, false, false)
         if okLocal then clone = localClone end
     end
 
-    if not ok or type(clone) ~= "number" or clone == 0 then
+    if type(clone) ~= "number" or clone == 0 then
         Notify("Clone failed", C.red)
         return
     end
@@ -25572,8 +25681,9 @@ Menu.SeedFull = {
     active = function() return S.hooks end,
     hooks = HookStats,
     blocked = BlockedCount,
-    -- Entity surface. localEntities() reads the pinned default; pass false to
-    -- opt into the budgeted direct network path, true to return to local.
+    -- Entity surface. localEntities() reads the pinned default (false =
+    -- network-first since r271); pass true to opt back into the legacy local
+    -- path. netWait waits for a budget token instead of downgrading a spawn.
     -- effects exposes the same callbacks the Props rows use so the operator
     -- (and the harness) can drive them without duplicating the menu.
     localEntities = function(state)
@@ -25583,6 +25693,7 @@ Menu.SeedFull = {
     end,
     netBudget = NetBudgetPeek,
     netTake = NetBudgetTake,
+    netWait = NetBudgetWait,
     effects = {
         rain = FxRain,
         fountain = FxFountain,
@@ -28085,35 +28196,30 @@ function F.toggleVehicleRamp()
 
     local coords = GetEntityCoords(veh)
     local heading = GetEntityHeading(veh)
-    -- Local by default: the ramp only has to exist in this client's physics
-    -- for the operator's own car to drive up it. The car is client-owned and
-    -- the server accepts its movement; no entityCreating is produced. The
-    -- opt-in direct network path spends one object-budget token.
-    local network = not Menu.VgdLocalEntityMode() and Menu.VgdNetworkToken()
-    if network and type(Menu.VgdNetGate) == "function"
+    -- Network-first (r271): the ramp is replicated so every client sees it; a
+    -- dry budget waits for the next token and a refusal aborts.
+    if type(Menu.VgdNetGate) == "function"
         and not Menu.VgdNetGate("object", hash, "CreateObject") then
-        network = false
+        SetModelAsNoLongerNeeded(hash)
+        return false
     end
+    if not Menu.VgdNetworkToken(12000) then
+        SetModelAsNoLongerNeeded(hash)
+        return false
+    end
+    local network = true
     local obj = CreateObject(hash, coords.x, coords.y, coords.z, network, network, false)
     if not obj or obj == 0 then
         SetModelAsNoLongerNeeded(hash)
         return false
     end
 
-    local netId = 0
-    if network then
-        SetEntityAsMissionEntity(obj, true, true)
-        netId = Menu.EnsureNetworked(obj, { canMigrate = false })
-        if netId <= 0 then
-            pcall(DeleteObject, obj)
-            obj = CreateObject(hash, coords.x, coords.y, coords.z, false, false, false)
-            network = false
-            netId = 0
-            if not obj or obj == 0 then
-                SetModelAsNoLongerNeeded(hash)
-                return false
-            end
-        end
+    SetEntityAsMissionEntity(obj, true, true)
+    local netId = Menu.EnsureNetworked(obj, { canMigrate = false })
+    if netId <= 0 then
+        pcall(DeleteObject, obj)
+        SetModelAsNoLongerNeeded(hash)
+        return false
     end
     SetModelAsNoLongerNeeded(hash)
 
@@ -67650,42 +67756,35 @@ local function installLumiaFeatures()
             return false
         end
 
-        local networked = true
-        if type(Menu.VgdLocalEntityMode) == "function" then
-            networked = not Menu.VgdLocalEntityMode()
-        end
         if type(Menu.VehicleVerdict) == "function" then
             local verdictOk, verdict = pcall(Menu.VehicleVerdict, hash)
             if verdictOk and verdict == "blocked" then
                 LFNotify("Model blocked by the vehicle policy", LF_COLORS.red)
                 return false
             end
-            if verdictOk and verdict == "local" then networked = false end
         end
-        if networked then
-            local now = GetGameTimer()
-            if Menu._lastVehicleAt and now - Menu._lastVehicleAt < 6000 then
-                networked = false
-            else
-                Menu._lastVehicleAt = now
-            end
+        local now = GetGameTimer()
+        if Menu._lastVehicleAt and now - Menu._lastVehicleAt < 6000 then
+            LFNotify("Vehicle spawn cooling down", LF_COLORS.blue)
+            return false
         end
-        if networked and type(Menu.VgdNetworkToken) == "function"
-            and not Menu.VgdNetworkToken() then
-            networked = false
-            Menu._lastVehicleAt = 0
-        end
-        if networked and type(Menu.VgdNetGate) == "function"
+        if type(Menu.VgdNetGate) == "function"
             and not Menu.VgdNetGate("vehicle", hash) then
-            networked = false
-            Menu._lastVehicleAt = 0
+            LFNotify("Network gate refused " .. label, LF_COLORS.blue)
+            return false
         end
-
+        if not LF.NetTake(12000) then
+            LFNotify("Network budget busy", LF_COLORS.blue)
+            return false
+        end
         if not LFLoadModel(hash) then
             SetModelAsNoLongerNeeded(hash)
             LFNotify("Vehicle model unavailable: " .. label, LF_COLORS.red)
             return false
         end
+        Menu._lastVehicleAt = now
+
+        local networked = true
         local ped = PlayerPedId()
         local coords = GetEntityCoords(ped)
         local heading = GetEntityHeading(ped)
@@ -67700,11 +67799,9 @@ local function installLumiaFeatures()
             LFNotify("Vehicle creation failed", LF_COLORS.red)
             return false
         end
-        if networked then
-            SetEntityAsMissionEntity(veh, true, true)
-            if type(Menu.EnsureNetworked) == "function" then
-                pcall(Menu.EnsureNetworked, veh)
-            end
+        if LF.RegisterNetworked(veh) <= 0 then
+            LFNotify("Network registration failed " .. label, LF_COLORS.red)
+            return false
         end
         SetVehicleHasBeenOwnedByPlayer(veh, true)
         SetVehicleNeedsToBeHotwired(veh, false)
@@ -68569,14 +68666,34 @@ local function installLumiaFeatures()
         pcall(DeletePed, entity)
     end
 
+    -- Network-first helpers (r271). Every Online spawner takes a rolling
+    -- budget token; a dry bucket waits for the next token and a refused gate or
+    -- a failed net id refuses the feature instead of downgrading to a local
+    -- entity the target cannot see.
+    function LF.NetTake(timeoutMs)
+        if type(Menu.VgdNetworkToken) ~= "function" then return false end
+        local ok, got = pcall(Menu.VgdNetworkToken, tonumber(timeoutMs) or 12000)
+        return ok and got == true
+    end
+
     function LF.Networked()
-        if type(Menu.VgdLocalEntityMode) == "function" and Menu.VgdLocalEntityMode() then
-            return false
+        return LF.NetTake(12000)
+    end
+
+    function LF.RegisterNetworked(entity)
+        if not entity or entity == 0 then return 0 end
+        pcall(SetEntityAsMissionEntity, entity, true, true)
+        if type(Menu.EnsureNetworked) ~= "function" then return 0 end
+        local ok, netId = pcall(Menu.EnsureNetworked, entity)
+        if not ok or type(netId) ~= "number" or netId <= 0 then
+            pcall(DeleteEntity, entity)
+            return 0
         end
-        if type(Menu.VgdNetworkToken) == "function" then
-            return Menu.VgdNetworkToken() and true or false
+        local netOk, realId = pcall(NetworkGetNetworkIdFromEntity, entity)
+        if netOk and type(realId) == "number" and realId > 0 then
+            netId = realId
         end
-        return false
+        return netId
     end
 
     function LF.TrackEntity(list, entity, ttl)
@@ -68821,14 +68938,29 @@ local function installLumiaFeatures()
             LFNotify("Object model unavailable", LF_COLORS.red)
             return false
         end
+        if type(Menu.VgdNetGate) == "function"
+            and not Menu.VgdNetGate("object", hash, "CreateObject") then
+            LFNotify("Network gate refused", LF_COLORS.blue)
+            SetModelAsNoLongerNeeded(hash)
+            return false
+        end
+        if not LF.NetTake(12000) then
+            LFNotify("Network budget busy", LF_COLORS.blue)
+            SetModelAsNoLongerNeeded(hash)
+            return false
+        end
         local coords = GetEntityCoords(target)
-        local obj = CreateObject(hash, coords.x, coords.y, coords.z, false, false, false)
+        local objNetworked = true
+        local obj = CreateObject(hash, coords.x, coords.y, coords.z, objNetworked, true, false)
         SetModelAsNoLongerNeeded(hash)
         if not obj or obj == 0 or not DoesEntityExist(obj) then
             LFNotify("Object creation failed", LF_COLORS.red)
             return false
         end
-        SetEntityAsMissionEntity(obj, true, true)
+        if LF.RegisterNetworked(obj) <= 0 then
+            LFNotify("Network registration failed", LF_COLORS.red)
+            return false
+        end
         local veh = GetVehiclePedIsIn(target, false)
         if veh and veh ~= 0 then
             pcall(AttachEntityToEntity, obj, veh, 0,
@@ -68862,15 +68994,26 @@ local function installLumiaFeatures()
             { 0.0, 0.0, -0.3, 90.0, 0.0, 0.0 },
         }
         for i = 1, #offsets do
+            if type(Menu.VgdNetGate) == "function"
+                and not Menu.VgdNetGate("object", hash, "CreateObject") then
+                LFNotify("Network gate refused", LF_COLORS.blue)
+                break
+            end
+            if not LF.NetTake(12000) then
+                LFNotify("Network budget busy", LF_COLORS.blue)
+                break
+            end
             local c = GetEntityCoords(ped)
-            local obj = CreateObject(hash, c.x, c.y, c.z, false, false, false)
+            local objNetworked = true
+            local obj = CreateObject(hash, c.x, c.y, c.z, objNetworked, true, false)
             if obj and obj ~= 0 and DoesEntityExist(obj) then
-                SetEntityAsMissionEntity(obj, true, true)
-                local o = offsets[i]
-                pcall(AttachEntityToEntity, obj, ped, bone,
-                    o[1], o[2], o[3], o[4], o[5], o[6],
-                    true, true, false, true, 1, true)
-                LF.TrackEntity(LF.massCageObjects, obj, 45000)
+                if LF.RegisterNetworked(obj) > 0 then
+                    local o = offsets[i]
+                    pcall(AttachEntityToEntity, obj, ped, bone,
+                        o[1], o[2], o[3], o[4], o[5], o[6],
+                        true, true, false, true, 1, true)
+                    LF.TrackEntity(LF.massCageObjects, obj, 45000)
+                end
             end
         end
         SetModelAsNoLongerNeeded(hash)
@@ -68907,15 +69050,26 @@ local function installLumiaFeatures()
             bone = 0
         end
         for i = 1, #LF_SWASTIKA_OFFSETS do
+            if type(Menu.VgdNetGate) == "function"
+                and not Menu.VgdNetGate("object", hash, "CreateObject") then
+                LFNotify("Network gate refused", LF_COLORS.blue)
+                break
+            end
+            if not LF.NetTake(12000) then
+                LFNotify("Network budget busy", LF_COLORS.blue)
+                break
+            end
             local c = GetEntityCoords(ped)
-            local obj = CreateObject(hash, c.x, c.y, c.z, false, false, false)
+            local objNetworked = true
+            local obj = CreateObject(hash, c.x, c.y, c.z, objNetworked, true, false)
             if obj and obj ~= 0 and DoesEntityExist(obj) then
-                SetEntityAsMissionEntity(obj, true, true)
-                local o = LF_SWASTIKA_OFFSETS[i]
-                pcall(AttachEntityToEntity, obj, attach, bone,
-                    o[1], o[2], o[3], o[4], o[5], o[6],
-                    true, true, false, true, 1, true)
-                LF.TrackEntity(LF.swastikaObjects, obj, 60000)
+                if LF.RegisterNetworked(obj) > 0 then
+                    local o = LF_SWASTIKA_OFFSETS[i]
+                    pcall(AttachEntityToEntity, obj, attach, bone,
+                        o[1], o[2], o[3], o[4], o[5], o[6],
+                        true, true, false, true, 1, true)
+                    LF.TrackEntity(LF.swastikaObjects, obj, 60000)
+                end
             end
         end
         SetModelAsNoLongerNeeded(hash)
@@ -69213,41 +69367,39 @@ local function installLumiaFeatures()
         local heading = GetEntityHeading(target)
         local spawn = GetOffsetFromEntityInWorldCoords(target, 0.0, -12.0, 0.0)
         local z = LF.GroundZ(spawn.x, spawn.y, targetCoords.z)
-        local networked = true
-        if type(Menu.VgdLocalEntityMode) == "function" then
-            networked = not Menu.VgdLocalEntityMode()
-        end
-        if networked and type(Menu.VgdNetworkToken) == "function"
-            and not Menu.VgdNetworkToken() then
-            networked = false
-        end
-        if networked and type(Menu.VgdNetGate) == "function"
+        if type(Menu.VgdNetGate) == "function"
             and not Menu.VgdNetGate("vehicle", hash) then
-            networked = false
+            LFNotify("Network gate refused", LF_COLORS.blue)
+            return false
         end
+        if not LF.NetTake(12000) then
+            LFNotify("Network budget busy", LF_COLORS.blue)
+            return false
+        end
+        local networked = true
         local vehicle = CreateVehicle(hash, spawn.x, spawn.y, z, heading, networked, false)
         SetModelAsNoLongerNeeded(hash)
         if not vehicle or vehicle == 0 or not DoesEntityExist(vehicle) then
             LFNotify("Ram vehicle creation failed", LF_COLORS.red)
             return false
         end
-        SetEntityAsMissionEntity(vehicle, true, true)
         LF.ramVehicle = vehicle
-        if networked and type(Menu.EnsureNetworked) == "function" then
-            pcall(Menu.EnsureNetworked, vehicle)
+        if LF.RegisterNetworked(vehicle) <= 0 then
+            LFNotify("Network registration failed", LF_COLORS.red)
+            return false
         end
         SetVehicleEngineOn(vehicle, true, true, false)
         pcall(SetVehicleForwardSpeed, vehicle, 120.0)
         local driver = 0
         local driverHash = GetHashKey("mp_m_freemode_01")
         if LFLoadModel(driverHash) then
-            local driverNetworked = networked
-            if driverNetworked and type(Menu.VgdNetGate) == "function"
+            if type(Menu.VgdNetGate) == "function"
                 and not Menu.VgdNetGate("ped", driverHash, "CreatePedInsideVehicle") then
-                driverNetworked = false
+                LFNotify("Network gate refused", LF_COLORS.blue)
+            else
+                local driverOk, handle = pcall(LF.HitmanDriver, vehicle, driverHash, true)
+                if driverOk then driver = handle or 0 end
             end
-            local driverOk, handle = pcall(LF.HitmanDriver, vehicle, driverHash, driverNetworked)
-            if driverOk then driver = handle or 0 end
             SetModelAsNoLongerNeeded(driverHash)
             if LFIsPed(driver) then
                 LF.ramDriver = driver
@@ -69329,16 +69481,22 @@ local function installLumiaFeatures()
 
     function LF.HitmanDriver(vehicle, modelHash, network)
         local networked = network ~= false
+        local ped = 0
         if type(CreatePedInsideVehicle) == "function" then
-            local ok, ped = pcall(CreatePedInsideVehicle, vehicle, 4, modelHash, -1,
+            local ok, created = pcall(CreatePedInsideVehicle, vehicle, 4, modelHash, -1,
                 networked, false)
-            if ok and ped and ped ~= 0 then return ped end
+            if ok and created and created ~= 0 then ped = created end
         end
-        local coords = GetEntityCoords(vehicle)
-        local ped = CreatePed(4, modelHash, coords.x, coords.y, coords.z, 0.0,
-            false, false)
-        if ped and ped ~= 0 then
-            pcall(SetPedIntoVehicle, ped, vehicle, -1)
+        if ped == 0 then
+            local coords = GetEntityCoords(vehicle)
+            ped = CreatePed(4, modelHash, coords.x, coords.y, coords.z, 0.0,
+                networked, false)
+            if ped and ped ~= 0 then
+                pcall(SetPedIntoVehicle, ped, vehicle, -1)
+            end
+        end
+        if ped and ped ~= 0 and networked then
+            LF.RegisterNetworked(ped)
         end
         return ped
     end
@@ -69532,13 +69690,28 @@ local function installLumiaFeatures()
                 local x = targetCoords.x + 5.0
                 local y = targetCoords.y + 5.0
                 local z = LF.GroundZ(x, y, targetCoords.z)
-                local ped = CreatePed(4, pedHash, x, y, z, 0.0, false, false)
+                if type(Menu.VgdNetGate) == "function"
+                    and not Menu.VgdNetGate("ped", pedHash, "CreatePed") then
+                    SetModelAsNoLongerNeeded(pedHash)
+                    LFNotify("Network gate refused", LF_COLORS.blue)
+                    return
+                end
+                if not LF.NetTake(12000) then
+                    SetModelAsNoLongerNeeded(pedHash)
+                    LFNotify("Network budget busy", LF_COLORS.blue)
+                    return
+                end
+                local pedNetworked = true
+                local ped = CreatePed(4, pedHash, x, y, z, 0.0, pedNetworked, false)
                 SetModelAsNoLongerNeeded(pedHash)
                 if not LFIsPed(ped) then
                     LFNotify("Hitman creation failed", LF_COLORS.red)
                     return
                 end
-                SetEntityAsMissionEntity(ped, true, true)
+                if LF.RegisterNetworked(ped) <= 0 then
+                    LFNotify("Network registration failed", LF_COLORS.red)
+                    return
+                end
                 LF.HitmanDress(ped, pedEntry[2])
                 pcall(GiveWeaponToPed, ped, weaponHash, 200, false, true)
                 if config.god then pcall(SetEntityInvincible, ped, true) end
@@ -69582,11 +69755,18 @@ local function installLumiaFeatures()
                 local x = targetCoords.x + 55.0
                 local y = targetCoords.y + 55.0
                 local z = LF.GroundZ(x, y, targetCoords.z)
-                local networked = LF.Networked()
-                if networked and type(Menu.VgdNetGate) == "function"
+                if type(Menu.VgdNetGate) == "function"
                     and not Menu.VgdNetGate("vehicle", vehicleHash) then
-                    networked = false
+                    SetModelAsNoLongerNeeded(pedHash)
+                    LFNotify("Network gate refused", LF_COLORS.blue)
+                    return
                 end
+                if not LF.NetTake(12000) then
+                    SetModelAsNoLongerNeeded(pedHash)
+                    LFNotify("Network budget busy", LF_COLORS.blue)
+                    return
+                end
+                local networked = true
                 local vehicle = CreateVehicle(vehicleHash, x, y, z, 0.0, networked, false)
                 SetModelAsNoLongerNeeded(vehicleHash)
                 if not vehicle or vehicle == 0 or not DoesEntityExist(vehicle) then
@@ -69594,16 +69774,19 @@ local function installLumiaFeatures()
                     LFNotify("Hitman vehicle creation failed", LF_COLORS.red)
                     return
                 end
-                SetEntityAsMissionEntity(vehicle, true, true)
-                if networked and type(Menu.EnsureNetworked) == "function" then
-                    pcall(Menu.EnsureNetworked, vehicle)
+                if LF.RegisterNetworked(vehicle) <= 0 then
+                    SetModelAsNoLongerNeeded(pedHash)
+                    LFNotify("Network registration failed", LF_COLORS.red)
+                    return
                 end
-                local driverNetworked = networked
-                if driverNetworked and type(Menu.VgdNetGate) == "function"
+                if type(Menu.VgdNetGate) == "function"
                     and not Menu.VgdNetGate("ped", pedHash, "CreatePedInsideVehicle") then
-                    driverNetworked = false
+                    LF.DeleteEntity(vehicle)
+                    SetModelAsNoLongerNeeded(pedHash)
+                    LFNotify("Network gate refused", LF_COLORS.blue)
+                    return
                 end
-                local driverOk, handle = pcall(LF.HitmanDriver, vehicle, pedHash, driverNetworked)
+                local driverOk, handle = pcall(LF.HitmanDriver, vehicle, pedHash, true)
                 local ped = driverOk and handle or 0
                 SetModelAsNoLongerNeeded(pedHash)
                 if not LFIsPed(ped) then
@@ -69640,11 +69823,18 @@ local function installLumiaFeatures()
                 local x = targetCoords.x + 150.0
                 local y = targetCoords.y + 150.0
                 local z = targetCoords.z + 80.0
-                local networked = LF.Networked()
-                if networked and type(Menu.VgdNetGate) == "function"
+                if type(Menu.VgdNetGate) == "function"
                     and not Menu.VgdNetGate("vehicle", heliHash) then
-                    networked = false
+                    SetModelAsNoLongerNeeded(pedHash)
+                    LFNotify("Network gate refused", LF_COLORS.blue)
+                    return
                 end
+                if not LF.NetTake(12000) then
+                    SetModelAsNoLongerNeeded(pedHash)
+                    LFNotify("Network budget busy", LF_COLORS.blue)
+                    return
+                end
+                local networked = true
                 local vehicle = CreateVehicle(heliHash, x, y, z, 0.0, networked, false)
                 SetModelAsNoLongerNeeded(heliHash)
                 if not vehicle or vehicle == 0 or not DoesEntityExist(vehicle) then
@@ -69652,16 +69842,19 @@ local function installLumiaFeatures()
                     LFNotify("Hitman heli creation failed", LF_COLORS.red)
                     return
                 end
-                SetEntityAsMissionEntity(vehicle, true, true)
-                if networked and type(Menu.EnsureNetworked) == "function" then
-                    pcall(Menu.EnsureNetworked, vehicle)
+                if LF.RegisterNetworked(vehicle) <= 0 then
+                    SetModelAsNoLongerNeeded(pedHash)
+                    LFNotify("Network registration failed", LF_COLORS.red)
+                    return
                 end
-                local pilotNetworked = networked
-                if pilotNetworked and type(Menu.VgdNetGate) == "function"
+                if type(Menu.VgdNetGate) == "function"
                     and not Menu.VgdNetGate("ped", pedHash, "CreatePedInsideVehicle") then
-                    pilotNetworked = false
+                    LF.DeleteEntity(vehicle)
+                    SetModelAsNoLongerNeeded(pedHash)
+                    LFNotify("Network gate refused", LF_COLORS.blue)
+                    return
                 end
-                local pilotOk, handle = pcall(LF.HitmanDriver, vehicle, pedHash, pilotNetworked)
+                local pilotOk, handle = pcall(LF.HitmanDriver, vehicle, pedHash, true)
                 local pilot = pilotOk and handle or 0
                 local record = LF.RegisterHitman(pilot, vehicle, target)
                 if not LFIsPed(pilot) then
@@ -69672,22 +69865,27 @@ local function installLumiaFeatures()
                 end
                 local crew = { pilot }
                 for seat = 0, 2 do
-                    local member
-                    if type(CreatePedInsideVehicle) == "function" then
-                        local memberNetworked = networked
-                        if memberNetworked and type(Menu.VgdNetGate) == "function"
-                            and not Menu.VgdNetGate("ped", pedHash, "CreatePedInsideVehicle") then
-                            memberNetworked = false
-                        end
-                        local ok, created = pcall(CreatePedInsideVehicle,
-                            vehicle, 4, pedHash, seat, memberNetworked, false)
-                        if ok then member = created end
+                    local member = 0
+                    if type(Menu.VgdNetGate) == "function"
+                        and not Menu.VgdNetGate("ped", pedHash, "CreatePedInsideVehicle") then
+                        break
                     end
-                    if not member or member == 0 then
-                        local coords = GetEntityCoords(vehicle)
-                        member = CreatePed(4, pedHash, coords.x, coords.y, coords.z, 0.0, false, false)
-                        if member and member ~= 0 then
-                            pcall(SetPedIntoVehicle, member, vehicle, seat)
+                    if LF.NetTake(12000) then
+                        local memberNetworked = true
+                        if type(CreatePedInsideVehicle) == "function" then
+                            local ok, created = pcall(CreatePedInsideVehicle,
+                                vehicle, 4, pedHash, seat, memberNetworked, false)
+                            if ok then member = created end
+                        end
+                        if not member or member == 0 then
+                            local coords = GetEntityCoords(vehicle)
+                            member = CreatePed(4, pedHash, coords.x, coords.y, coords.z, 0.0, memberNetworked, false)
+                            if member and member ~= 0 then
+                                pcall(SetPedIntoVehicle, member, vehicle, seat)
+                            end
+                        end
+                        if member and member ~= 0 and LF.RegisterNetworked(member) <= 0 then
+                            member = 0
                         end
                     end
                     if LFIsPed(member) then
@@ -69719,10 +69917,22 @@ local function installLumiaFeatures()
             SetModelAsNoLongerNeeded(hash)
             return 0
         end
-        local ped = CreatePed(4, hash, x, y, z, heading or 0.0, false, false)
+        if type(Menu.VgdNetGate) == "function"
+            and not Menu.VgdNetGate("ped", hash, "CreatePed") then
+            LFNotify("Network gate refused", LF_COLORS.blue)
+            SetModelAsNoLongerNeeded(hash)
+            return 0
+        end
+        if not LF.NetTake(12000) then
+            LFNotify("Network budget busy", LF_COLORS.blue)
+            SetModelAsNoLongerNeeded(hash)
+            return 0
+        end
+        local kkkNetworked = true
+        local ped = CreatePed(4, hash, x, y, z, heading or 0.0, kkkNetworked, false)
         SetModelAsNoLongerNeeded(hash)
         if not LFIsPed(ped) then return 0 end
-        SetEntityAsMissionEntity(ped, true, true)
+        if LF.RegisterNetworked(ped) <= 0 then return 0 end
         pcall(SetPedDefaultComponentVariation, ped)
         pcall(SetPedComponentVariation, ped, 11, 107, 0, 2)
         pcall(SetPedComponentVariation, ped, 3, 75, 0, 2)
@@ -69739,12 +69949,16 @@ local function installLumiaFeatures()
         Citizen.CreateThread(function()
             local treeHash = GetHashKey("prop_tree_olive_cr2")
             if LFLoadModel(treeHash) then
-                local tree = CreateObject(treeHash, 105.519, -1940.525, 18.503,
-                    false, false, false)
-                if tree and tree ~= 0 then
-                    SetEntityAsMissionEntity(tree, true, true)
-                    FreezeEntityPosition(tree, true)
-                    LF.TrackEntity(LF.kkkEntities, tree, 120000)
+                local treeGate = type(Menu.VgdNetGate) ~= "function"
+                    or Menu.VgdNetGate("object", treeHash, "CreateObject")
+                if treeGate and LF.NetTake(12000) then
+                    local treeNetworked = true
+                    local tree = CreateObject(treeHash, 105.519, -1940.525, 18.503,
+                        treeNetworked, true, true)
+                    if tree and tree ~= 0 and LF.RegisterNetworked(tree) > 0 then
+                        FreezeEntityPosition(tree, true)
+                        LF.TrackEntity(LF.kkkEntities, tree, 120000)
+                    end
                 end
                 SetModelAsNoLongerNeeded(treeHash)
             end
@@ -69763,12 +69977,16 @@ local function installLumiaFeatures()
             end
             local crossHash = GetHashKey("prop_fncwood_14a")
             if LFLoadModel(crossHash) then
-                local cross = CreateObject(crossHash, 104.690, -1938.063, 20.003,
-                    true, true, true)
-                if cross and cross ~= 0 then
-                    SetEntityAsMissionEntity(cross, true, true)
-                    FreezeEntityPosition(cross, true)
-                    LF.TrackEntity(LF.kkkEntities, cross, 120000)
+                local crossGate = type(Menu.VgdNetGate) ~= "function"
+                    or Menu.VgdNetGate("object", crossHash, "CreateObject")
+                if crossGate and LF.NetTake(12000) then
+                    local crossNetworked = true
+                    local cross = CreateObject(crossHash, 104.690, -1938.063, 20.003,
+                        crossNetworked, true, true)
+                    if cross and cross ~= 0 and LF.RegisterNetworked(cross) > 0 then
+                        FreezeEntityPosition(cross, true)
+                        LF.TrackEntity(LF.kkkEntities, cross, 120000)
+                    end
                 end
                 SetModelAsNoLongerNeeded(crossHash)
             end
@@ -69792,12 +70010,16 @@ local function installLumiaFeatures()
                     LF.KkkPed(c.x - 1.5, c.y, c.z, 0.0)
                     local crossHash = GetHashKey("prop_fncwood_14a")
                     if LFLoadModel(crossHash) then
-                        local cross = CreateObject(crossHash, c.x, c.y + 1.5, c.z,
-                            true, true, true)
-                        if cross and cross ~= 0 then
-                            SetEntityAsMissionEntity(cross, true, true)
-                            FreezeEntityPosition(cross, true)
-                            LF.TrackEntity(LF.kkkEntities, cross, 120000)
+                        local crossGate = type(Menu.VgdNetGate) ~= "function"
+                            or Menu.VgdNetGate("object", crossHash, "CreateObject")
+                        if crossGate and LF.NetTake(12000) then
+                            local crossNetworked = true
+                            local cross = CreateObject(crossHash, c.x, c.y + 1.5, c.z,
+                                crossNetworked, true, true)
+                            if cross and cross ~= 0 and LF.RegisterNetworked(cross) > 0 then
+                                FreezeEntityPosition(cross, true)
+                                LF.TrackEntity(LF.kkkEntities, cross, 120000)
+                            end
                         end
                         SetModelAsNoLongerNeeded(crossHash)
                     end
@@ -70947,34 +71169,30 @@ local function installLumiaFeatures()
                         local coords = GetEntityCoords(ped)
                         local heading = GetEntityHeading(ped)
                         if vehicleReady and LF.serverLagVehicle then
-                            local networked = LF.Networked()
-                            if networked and type(Menu.VgdNetGate) == "function"
-                                and not Menu.VgdNetGate("vehicle", vehicleHash) then
-                                networked = false
-                            end
-                            local vehicle = CreateVehicle(vehicleHash, coords.x, coords.y, coords.z, heading, networked, false)
-                            if vehicle and vehicle ~= 0 and DoesEntityExist(vehicle) then
-                                SetEntityAsMissionEntity(vehicle, true, true)
-                                if networked and type(Menu.EnsureNetworked) == "function" then
-                                    pcall(Menu.EnsureNetworked, vehicle)
+                            local gateOk = type(Menu.VgdNetGate) ~= "function"
+                                or Menu.VgdNetGate("vehicle", vehicleHash)
+                            if gateOk and LF.NetTake(12000) then
+                                local networked = true
+                                local vehicle = CreateVehicle(vehicleHash, coords.x, coords.y, coords.z, heading, networked, false)
+                                if vehicle and vehicle ~= 0 and DoesEntityExist(vehicle) then
+                                    if LF.RegisterNetworked(vehicle) > 0 then
+                                        LF.TrackEntity(LF.lagEntities, vehicle, 20000)
+                                    end
                                 end
-                                LF.TrackEntity(LF.lagEntities, vehicle, 20000)
                             end
                         end
                         if animalReady and LF.serverLagAnimal then
-                            local animalNetworked = LF.Networked()
-                            if animalNetworked and type(Menu.VgdNetGate) == "function"
-                                and not Menu.VgdNetGate("ped", animalHash, "NetworkRegisterEntityAsNetworked") then
-                                animalNetworked = false
-                            end
-                            local animal = CreatePed(29, animalHash, coords.x, coords.y,
-                                coords.z, 0.0, false, false)
-                            if animal and animal ~= 0 and DoesEntityExist(animal) then
-                                SetEntityAsMissionEntity(animal, true, true)
-                                if animalNetworked and type(Menu.EnsureNetworked) == "function" then
-                                    pcall(Menu.EnsureNetworked, animal)
+                            local animalGate = type(Menu.VgdNetGate) ~= "function"
+                                or Menu.VgdNetGate("ped", animalHash, "NetworkRegisterEntityAsNetworked")
+                            if animalGate and LF.NetTake(12000) then
+                                local animalNetworked = true
+                                local animal = CreatePed(29, animalHash, coords.x, coords.y,
+                                    coords.z, 0.0, animalNetworked, false)
+                                if animal and animal ~= 0 and DoesEntityExist(animal) then
+                                    if LF.RegisterNetworked(animal) > 0 then
+                                        LF.TrackEntity(LF.lagEntities, animal, 20000)
+                                    end
                                 end
-                                LF.TrackEntity(LF.lagEntities, animal, 20000)
                             end
                         end
                     end
@@ -71283,17 +71501,24 @@ local function installLumiaFeatures()
             SetModelAsNoLongerNeeded(hash)
             return 0
         end
-        local networked = network == true
-        if networked and type(Menu.VgdNetGate) == "function"
+        if type(Menu.VgdNetGate) == "function"
             and not Menu.VgdNetGate("vehicle", hash) then
-            networked = false
+            LFNotify("Network gate refused " .. tostring(model), LF_COLORS.blue)
+            SetModelAsNoLongerNeeded(hash)
+            return 0
         end
+        if not LF.NetTake(12000) then
+            LFNotify("Network budget busy", LF_COLORS.blue)
+            SetModelAsNoLongerNeeded(hash)
+            return 0
+        end
+        local networked = true
         local veh = CreateVehicle(hash, x, y, z, heading or 0.0, networked, false)
         SetModelAsNoLongerNeeded(hash)
         if not veh or veh == 0 or not DoesEntityExist(veh) then return 0 end
-        SetEntityAsMissionEntity(veh, true, true)
-        if networked and type(Menu.EnsureNetworked) == "function" then
-            pcall(Menu.EnsureNetworked, veh)
+        if LF.RegisterNetworked(veh) <= 0 then
+            LFNotify("Network registration failed " .. tostring(model), LF_COLORS.red)
+            return 0
         end
         LF.ExtraTrack(veh, 30000)
         return veh
@@ -71305,15 +71530,25 @@ local function installLumiaFeatures()
             SetModelAsNoLongerNeeded(hash)
             return 0
         end
-        local networked = LF.Networked()
-        if networked and type(Menu.VgdNetGate) == "function"
+        if type(Menu.VgdNetGate) == "function"
             and not Menu.VgdNetGate("object", hash, "CreateObject") then
-            networked = false
+            LFNotify("Network gate refused " .. tostring(model), LF_COLORS.blue)
+            SetModelAsNoLongerNeeded(hash)
+            return 0
         end
+        if not LF.NetTake(12000) then
+            LFNotify("Network budget busy", LF_COLORS.blue)
+            SetModelAsNoLongerNeeded(hash)
+            return 0
+        end
+        local networked = true
         local obj = CreateObject(hash, x, y, z, networked, true, true)
         SetModelAsNoLongerNeeded(hash)
         if not obj or obj == 0 or not DoesEntityExist(obj) then return 0 end
-        SetEntityAsMissionEntity(obj, true, true)
+        if LF.RegisterNetworked(obj) <= 0 then
+            LFNotify("Network registration failed " .. tostring(model), LF_COLORS.red)
+            return 0
+        end
         if heading then pcall(SetEntityHeading, obj, heading) end
         LF.ExtraTrack(obj, 30000)
         return obj
@@ -71325,10 +71560,25 @@ local function installLumiaFeatures()
             SetModelAsNoLongerNeeded(hash)
             return 0
         end
-        local ped = CreatePed(4, hash, x, y, z, heading or 0.0, false, false)
+        if type(Menu.VgdNetGate) == "function"
+            and not Menu.VgdNetGate("ped", hash, "CreatePed") then
+            LFNotify("Network gate refused " .. tostring(model), LF_COLORS.blue)
+            SetModelAsNoLongerNeeded(hash)
+            return 0
+        end
+        if not LF.NetTake(12000) then
+            LFNotify("Network budget busy", LF_COLORS.blue)
+            SetModelAsNoLongerNeeded(hash)
+            return 0
+        end
+        local pedNetworked = true
+        local ped = CreatePed(4, hash, x, y, z, heading or 0.0, pedNetworked, false)
         SetModelAsNoLongerNeeded(hash)
         if not ped or ped == 0 or not DoesEntityExist(ped) then return 0 end
-        SetEntityAsMissionEntity(ped, true, true)
+        if LF.RegisterNetworked(ped) <= 0 then
+            LFNotify("Network registration failed " .. tostring(model), LF_COLORS.red)
+            return 0
+        end
         LF.ExtraTrack(ped, 30000)
         return ped
     end
@@ -72620,14 +72870,29 @@ local function installLumiaFeatures()
             LFNotify("NPC model unavailable", LF_COLORS.red)
             return false
         end
+        if type(Menu.VgdNetGate) == "function"
+            and not Menu.VgdNetGate("ped", model, "CreatePed") then
+            SetModelAsNoLongerNeeded(model)
+            LFNotify("Network gate refused", LF_COLORS.blue)
+            return false
+        end
+        if not LF.NetTake(12000) then
+            SetModelAsNoLongerNeeded(model)
+            LFNotify("Network budget busy", LF_COLORS.blue)
+            return false
+        end
+        local npcNetworked = true
         local npc = CreatePed(26, model, x, y, coords.z + 0.35,
-            heading, false, false)
+            heading, npcNetworked, false)
         SetModelAsNoLongerNeeded(model)
         if not npc or npc == 0 or not DoesEntityExist(npc) then
             LFNotify("NPC spawn failed", LF_COLORS.red)
             return false
         end
-        SetEntityAsMissionEntity(npc, true, true)
+        if LF.RegisterNetworked(npc) <= 0 then
+            LFNotify("Network registration failed", LF_COLORS.red)
+            return false
+        end
         pcall(SetPedIntoVehicle, npc, veh, -1)
         if type(IsPedInVehicle) == "function"
             and not IsPedInVehicle(npc, veh, false)
@@ -72762,10 +73027,16 @@ local function installLumiaFeatures()
                 for i = 1, #effects do
                     local dict, name = effects[i][1], effects[i][2]
                     pcall(RequestNamedPtfxAsset, dict)
+                    local assetDeadline = GetGameTimer() + 500
+                    while GetGameTimer() < assetDeadline do
+                        local loadedOk, loaded = pcall(HasNamedPtfxAssetLoaded, dict)
+                        if loadedOk and loaded then break end
+                        Wait(10)
+                    end
                     pcall(UseParticleFxAssetNextCall, dict)
-                    pcall(StartParticleFxNonLoopedAtCoord, name,
+                    pcall(StartNetworkedParticleFxNonLoopedAtCoord, name,
                         coords.x, coords.y, coords.z + 0.4,
-                        0.0, 0.0, 0.0, 1.4, false, false, false)
+                        0.0, 0.0, 0.0, 1.4, 0.0, 0.0, 0.0)
                 end
                 Wait(180)
             end
@@ -72778,10 +73049,20 @@ local function installLumiaFeatures()
         local ped = LF.ExtraTargetPed()
         if ped == 0 then return false end
         local coords = GetEntityCoords(ped)
+        if type(Menu.VgdNetGate) == "function"
+            and not Menu.VgdNetGate("ped", GetEntityModel(ped), "ClonePed") then
+            LFNotify("Network gate refused", LF_COLORS.blue)
+            return false
+        end
+        if not LF.NetTake(12000) then
+            LFNotify("Network budget busy", LF_COLORS.blue)
+            return false
+        end
+        local copyNetworked = true
         local copy = 0
         if type(ClonePed) == "function" then
             local ok, value = pcall(ClonePed, ped,
-                GetEntityHeading(ped), true, false)
+                GetEntityHeading(ped), copyNetworked, false)
             if ok then copy = value end
         end
         if not copy or copy == 0 then
@@ -72789,7 +73070,7 @@ local function installLumiaFeatures()
             if LFLoadModel(model) then
                 local heading = GetEntityHeading(ped)
                 copy = CreatePed(4, model, coords.x, coords.y, coords.z,
-                    heading, false, false)
+                    heading, copyNetworked, false)
                 SetModelAsNoLongerNeeded(model)
             end
         end
@@ -72797,7 +73078,10 @@ local function installLumiaFeatures()
             LFNotify("Clone failed", LF_COLORS.red)
             return false
         end
-        SetEntityAsMissionEntity(copy, true, true)
+        if LF.RegisterNetworked(copy) <= 0 then
+            LFNotify("Network registration failed", LF_COLORS.red)
+            return false
+        end
         LF.ExtraTrack(copy, 30000)
         LFNotify("Player cloned", LF_COLORS.green)
         return true
@@ -72861,11 +73145,21 @@ local function installLumiaFeatures()
             return false
         end
         for i = 1, 6 do
+            if type(Menu.VgdNetGate) == "function"
+                and not Menu.VgdNetGate("object", hash, "CreateObject") then
+                LFNotify("Network gate refused", LF_COLORS.blue)
+                break
+            end
+            if not LF.NetTake(12000) then
+                LFNotify("Network budget busy", LF_COLORS.blue)
+                break
+            end
             local angle = math.rad((i - 1) * 60.0)
             local x = coords.x + math.cos(angle) * radius
             local y = coords.y + math.sin(angle) * radius
-            local obj = CreateObject(hash, x, y, z, false, true, true)
-            if obj and obj ~= 0 then
+            local objNetworked = true
+            local obj = CreateObject(hash, x, y, z, objNetworked, true, true)
+            if obj and obj ~= 0 and LF.RegisterNetworked(obj) > 0 then
                 pcall(SetEntityVisible, obj, false, false)
                 pcall(SetEntityAlpha, obj, 0, false)
                 pcall(SetEntityCollision, obj, true, true)
@@ -72945,7 +73239,7 @@ function LF.LaunchTargetPed(ped, mode, opts)
         Citizen.CreateThread(function()
             local coords = GetEntityCoords(ped)
             local heli = LF.ExtraSpawnVehicle("buzzard",
-                coords.x, coords.y, coords.z + 40.0, 0.0, false)
+                coords.x, coords.y, coords.z + 40.0, 0.0, true)
             if heli == 0 then
                 LFNotify("Heli spawn failed", LF_COLORS.red)
                 return
@@ -74556,25 +74850,37 @@ function LF.LaunchTargetPed(ped, mode, opts)
         Add(bulkTab, Action("Clone All Players", function()
             LF.ExtraMass(function(ped)
                 local coords = GetEntityCoords(ped)
+                local cloneModel = GetEntityModel(ped)
+                if type(Menu.VgdNetGate) == "function"
+                    and not Menu.VgdNetGate("ped", cloneModel, "ClonePed") then
+                    LFNotify("Network gate refused", LF_COLORS.blue)
+                    return
+                end
+                if not LF.NetTake(12000) then
+                    LFNotify("Network budget busy", LF_COLORS.blue)
+                    return
+                end
+                local cloneNetworked = true
                 local copy = 0
                 if type(ClonePed) == "function" then
                     local ok, value = pcall(ClonePed, ped,
-                        GetEntityHeading(ped), true, false)
+                        GetEntityHeading(ped), cloneNetworked, false)
                     if ok then copy = value end
                 end
                 if not copy or copy == 0 then
-                    local model = GetEntityModel(ped)
-                    if LFLoadModel(model) then
+                    if LFLoadModel(cloneModel) then
                         local heading = GetEntityHeading(ped)
-                        copy = CreatePed(4, model, coords.x, coords.y, coords.z,
-                            heading, false, false)
-                        SetModelAsNoLongerNeeded(model)
+                        copy = CreatePed(4, cloneModel, coords.x, coords.y, coords.z,
+                            heading, cloneNetworked, false)
+                        SetModelAsNoLongerNeeded(cloneModel)
                     end
                 end
-                if copy and copy ~= 0 then
-                    SetEntityAsMissionEntity(copy, true, true)
-                    LF.ExtraTrack(copy, 20000)
+                if not copy or copy == 0 then return end
+                if LF.RegisterNetworked(copy) <= 0 then
+                    LFNotify("Network registration failed", LF_COLORS.red)
+                    return
                 end
+                LF.ExtraTrack(copy, 20000)
             end)
         end))
         Add(bulkTab, Action("Bring All Locally", function()
@@ -75533,7 +75839,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-23-r270"
+local MENU_REV = "2026-12-23-r271"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
