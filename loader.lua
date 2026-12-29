@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-4284"
+Menu.BuildTag = "B-4351"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -44965,6 +44965,14 @@ C.TOSS_TIMEOUT_MS = 15000
 -- closed on its own deadline by the frame tick (H.shieldTick).
 C.BLAST_SHIELD_MS        = 2500
 C.BLAST_SHIELD_LAUNCH_MS = 9000
+-- Forced return monitor: after an Explode Vehicle the body is put back on its
+-- anchor, then the server can still resync it to the last seat/vehicle spot
+-- (the target depopped mid-handoff or the blast round trip moved it). While
+-- the freecam session stays active, the anchor is re-asserted on drift for
+-- this bounded window; a new handoff cancels the monitor.
+C.FORCE_RETURN_MS        = 2500
+C.FORCE_RETURN_POLL_MS   = 80
+C.FORCE_RETURN_EPS       = 0.45
 -- Freecam ghost confirmation: how long the solo window waits for the V2
 -- ghost to really spoof one outgoing sector write before the warp. Bounded,
 -- 8 ms per step in SoloSession.ghostWait.
@@ -45173,6 +45181,7 @@ FA.pinNet = 0
 FA.pinTag = nil
 FA.seatVeh = 0
 FA.dance = nil
+FA.forceReturn = nil
 -- Operator ped hidden on the network for the seat window (H.netHide /
 -- H.netShow): the ghost spoofs the sector, but remote clients still attach the
 -- seat occupant to the chassis, so the ped needs the replicated invisible
@@ -47434,6 +47443,7 @@ H.beginDance = function(veh, gen)
     local ped = PlayerPedId()
     if not ped or ped == 0 or not DoesEntityExist(ped) then return false, "ped" end
     if not H.seatAvailable(veh) then return false, "busy" end
+    FA.forceReturn = nil
     -- A menu steal in flight (FA.msToken) owns the seat lane: a freecam row
     -- clicked meanwhile answers Busy instead of seating the same body for a
     -- second job. The menu steal itself passes its own token and goes through.
@@ -47571,6 +47581,115 @@ H.endDance = function(keepChassis)
     -- body is back on its baseline (H.sv keeps its own explicit clear order:
     -- its endDance calls land before the explicit H.xdrClear no-op).
     if type(H.xdrClear) == "function" then H.xdrClear(veh) end
+end
+
+-- Forced tp back: capture the operator's baseline before an effect and keep
+-- pulling the ped back onto it for a bounded window after the return. The
+-- body teleport in H.endDance lands once; a server resync after the target
+-- vehicle depopped mid-handoff, or the blast damage round trip, can move the
+-- ped back to the car spot on the next snapshot. This monitor only acts when
+-- the ped drifts from the anchor or sits in the wrong vehicle, never while
+-- another handoff owns the body, and stops when the freecam session closes.
+H.anchorPoint = function()
+    local x, y, z = FA.bodyX, FA.bodyY, FA.bodyZ
+    local heading = FA.bodyHeading or 0.0
+    if type(x) ~= "number" or type(y) ~= "number" or type(z) ~= "number"
+        or (x == 0.0 and y == 0.0 and z == 0.0) then
+        local ped = PlayerPedId()
+        if ped and ped ~= 0 and DoesEntityExist(ped) then
+            local ok, coords = pcall(GetEntityCoords, ped)
+            if ok and coords and type(coords.x) == "number" then
+                x, y, z = coords.x, coords.y, coords.z
+            end
+        end
+    end
+    return {
+        x = x or 0.0, y = y or 0.0, z = z or 0.0,
+        heading = tonumber(heading) or 0.0,
+        veh = FA.bodyVeh or 0,
+        seat = (type(FA.bodySeat) == "number") and FA.bodySeat or -2,
+    }
+end
+
+H.forceReturnTick = function(now)
+    local r = FA.forceReturn
+    if not r then return end
+    now = tonumber(now) or O.now()
+    if now >= (r.untilAt or 0) or not FA.active then
+        FA.forceReturn = nil
+        return
+    end
+    if FA.dance ~= nil or FA.seatVeh ~= 0 or FA.msToken ~= nil then
+        FA.forceReturn = nil
+        return
+    end
+    if now < (r.nextAt or 0) then return end
+    r.nextAt = now + C.FORCE_RETURN_POLL_MS
+    local ped = PlayerPedId()
+    if not ped or ped == 0 or not DoesEntityExist(ped) then
+        FA.forceReturn = nil
+        return
+    end
+    if type(IsPedDeadOrDying) == "function" then
+        local okDead, dead = pcall(IsPedDeadOrDying, ped, true)
+        if okDead and (dead == true or dead == 1) then
+            FA.forceReturn = nil
+            return
+        end
+    end
+    local moved = false
+    local okC, coords = pcall(GetEntityCoords, ped)
+    if okC and coords and type(coords.x) == "number" then
+        local dx, dy, dz = coords.x - r.x, coords.y - r.y, coords.z - r.z
+        if dx * dx + dy * dy + dz * dz > (C.FORCE_RETURN_EPS * C.FORCE_RETURN_EPS) then
+            moved = true
+        end
+    end
+    local inVeh = 0
+    if type(GetVehiclePedIsIn) == "function" then
+        local okV, value = pcall(GetVehiclePedIsIn, ped, false)
+        if okV and type(value) == "number" then inVeh = value end
+    end
+    if r.veh ~= 0 then
+        if inVeh ~= r.veh then moved = true end
+    elseif inVeh ~= 0 then
+        moved = true
+    end
+    if not moved then return end
+    H.declareTeleport()
+    pcall(ClearPedTasksImmediately, ped)
+    if type(RemovePedFromVehicle) == "function" then
+        pcall(RemovePedFromVehicle, ped)
+    end
+    pcall(SetEntityVelocity, ped, 0.0, 0.0, 0.0)
+    pcall(SetEntityCoordsNoOffset, ped, r.x, r.y, r.z, false, false, false)
+    pcall(SetEntityVelocity, ped, 0.0, 0.0, 0.0)
+    pcall(SetEntityHeading, ped, r.heading or 0.0)
+    FA.bodyX, FA.bodyY, FA.bodyZ = r.x, r.y, r.z
+    FA.bodyHeading = r.heading or 0.0
+    FA.bodyVeh = r.veh or 0
+    FA.bodySeat = (type(r.seat) == "number") and r.seat or -2
+    if FA.bodyVeh ~= 0 and DoesEntityExist(FA.bodyVeh)
+        and type(FA.bodySeat) == "number" and FA.bodySeat >= -1 then
+        pcall(SetPedIntoVehicle, ped, FA.bodyVeh, FA.bodySeat)
+    end
+    if type(H.netShow) == "function" then H.netShow() end
+end
+
+H.forceTpBack = function(anchor, ms)
+    if type(anchor) ~= "table" then return false end
+    local ax, ay, az = tonumber(anchor.x), tonumber(anchor.y), tonumber(anchor.z)
+    if not ax or not ay or not az then return false end
+    FA.forceReturn = {
+        x = ax, y = ay, z = az,
+        heading = tonumber(anchor.heading) or 0.0,
+        veh = tonumber(anchor.veh) or 0,
+        seat = (type(anchor.seat) == "number") and anchor.seat or -2,
+        untilAt = O.now() + (tonumber(ms) or C.FORCE_RETURN_MS),
+        nextAt = 0,
+    }
+    H.forceReturnTick(O.now())
+    return true
 end
 
 -- Operator blast shield. The rows that detonate next to the operator arm a
@@ -47743,6 +47862,7 @@ H.beginPassengerDance = function(veh, gen)
     local ped = PlayerPedId()
     if not ped or ped == 0 or not DoesEntityExist(ped) then return false, "ped" end
     if not H.seatAvailable(veh) then return false, "busy" end
+    FA.forceReturn = nil
     if FA.seatVeh == veh then
         -- Same car already under this session: kept only while the body is
         -- still in this car and still owns the entity.
@@ -48973,49 +49093,70 @@ end
 -- NETWORK_EXPLODE_VEHICLE (server path), EXPLODE_VEHICLE (local engine
 -- blast), EXPLODE_VEHICLE_IN_CUTSCENE, then a rocket blast on the chassis.
 H.explodeVehicle = function(veh)
+    -- Capture the operator's baseline before the handoff can move the body.
+    -- The anchor survives a target that depops mid-handoff: the forced return
+    -- below re-asserts it after the blast / abort while the freecam is live.
+    local anchor = H.anchorPoint()
     H.job(function(gen)
-        if not H.alive(gen) or not DoesEntityExist(veh) then return end
+        if not H.alive(gen) then return end
+        if not DoesEntityExist(veh) then
+            H.forceTpBack(anchor)
+            return
+        end
         local seatHeld = false
         if not H.hasControl(veh) then
             local seated, why = H.beginDance(veh, gen)
             if not seated then
                 if H.alive(gen) then
-                    if why == "busy" then H.toast("Busy")
-                    else H.toast("Carjack failed") end
+                    if why == "busy" then
+                        H.toast("Busy")
+                    else
+                        H.toast("Carjack failed")
+                        H.forceTpBack(anchor)
+                    end
                 end
                 return
             end
             seatHeld = true
-            if not H.alive(gen) or not DoesEntityExist(veh) then
-                H.endDance(true)
-                return
+        end
+        local effectRan = false
+        local okJob, err = pcall(function()
+            if not H.alive(gen) or not DoesEntityExist(veh) then return end
+            effectRan = true
+            -- beginDance only returns true once the body holds the seat AND the
+            -- client owns the entity, so the native's control check is already
+            -- satisfied: no pre-blast settle wait is needed.
+            -- The blast lands next to the operator's anchor: open the shield
+            -- before the native so the explosion damage that returns a round
+            -- trip later finds the ped invincible (video 22/12: the operator
+            -- collapsed at his anchor, killed by his own blast).
+            H.shieldArm(C.BLAST_SHIELD_MS)
+            local ok = pcall(NetworkExplodeVehicle, veh, true, false, false)
+            if not ok and type(ExplodeVehicle) == "function" then
+                ok = pcall(ExplodeVehicle, veh, true, false)
             end
-        end
-        -- beginDance only returns true once the body holds the seat AND the
-        -- client owns the entity, so the native's control check is already
-        -- satisfied: no pre-blast settle wait is needed.
-        -- The blast lands next to the operator's anchor: open the shield
-        -- before the native so the explosion damage that returns a round
-        -- trip later finds the ped invincible (video 22/12: the operator
-        -- collapsed at his anchor, killed by his own blast).
-        H.shieldArm(C.BLAST_SHIELD_MS)
-        local ok = pcall(NetworkExplodeVehicle, veh, true, false, false)
-        if not ok and type(ExplodeVehicle) == "function" then
-            ok = pcall(ExplodeVehicle, veh, true, false)
-        end
-        if not ok and type(ExplodeVehicleInCutscene) == "function" then
-            ok = pcall(ExplodeVehicleInCutscene, veh, true)
-        end
-        if not ok and type(AddExplosion) == "function" then
-            local c = GetEntityCoords(veh)
-            pcall(AddExplosion, c.x, c.y, c.z + 0.6, 2, 1.0, true, false, 1.0)
-        end
+            if not ok and type(ExplodeVehicleInCutscene) == "function" then
+                ok = pcall(ExplodeVehicleInCutscene, veh, true)
+            end
+            if not ok and type(AddExplosion) == "function" then
+                local okC, c = pcall(GetEntityCoords, veh)
+                if okC and c and type(c.x) == "number" then
+                    pcall(AddExplosion, c.x, c.y, c.z + 0.6, 2, 1.0, true, false, 1.0)
+                end
+            end
+        end)
+        if not okJob then H.emit("explode vehicle: %s", tostring(err)) end
         -- Same rule as Launch/Shoot: the blast is a physics write on the
         -- chassis. The return path must not re-snap it and zero the impulse.
-        -- endDance runs right after the blast call - same frame, no wait -
-        -- so the body is back at its anchor before the explosion damage lands.
-        if seatHeld then H.endDance(true) end
-        H.toast("Vehicle exploded")
+        -- endDance runs right after the blast call - same frame, no wait - so
+        -- the body is back at its anchor before the explosion damage lands.
+        -- Every exit (blast sent, target depopped, native error) closes the
+        -- seat and arms the forced tp-back monitor on the captured anchor.
+        if seatHeld or FA.seatVeh == veh then H.endDance(true) end
+        H.forceTpBack(anchor)
+        if effectRan and okJob and H.alive(gen) then
+            H.toast("Vehicle exploded")
+        end
     end)
 end
 
@@ -49451,7 +49592,8 @@ end
 --     at camera yaw - tracked every frame as the camera moves and turns.
 --   * Shoot Vehicle (cam): the adder ghost C.SHOOT_VEHICLE_PREVIEW (12 m) down
 --     the view line, aligned to the camera rotation (pitch/roll/yaw) exactly
---     like the real spawn (which lands at C.SHOOT_VEHICLE_DIST, 6 m).
+--     like the real spawn (which lands at C.SHOOT_VEHICLE_DIST, 6 m). Ghost
+--     only: no blue zone / ring is drawn for this row (noZone).
 --   * Spawn Objects / Destroy Map (prop): a ghost prop on the aim surface,
 --     ground-snapped like H.createProp, deleted through DeleteObject.
 --   * Launch Vehicle: the aimed chassis gets the landing ring and rising
@@ -49469,7 +49611,7 @@ D.dpFixed = {
     heli_rain = { id = "heli_rain", kind = "drop", model = "supervolito2", height = 30.0, radius = C.DP_RADIUS_HELI }, plane_rain = { id = "plane_rain", kind = "drop", model = "vestra", height = 30.0, radius = C.DP_RADIUS_PLANE },
     launch_veh = { id = "launch_veh", kind = "launch" }, shoot_plane = { id = "shoot_plane", kind = "cam", modelKind = "plane", radius = C.DP_RADIUS_PLANE },
     shoot_boat = { id = "shoot_boat", kind = "cam", modelKind = "boat", dz = -1.0, radius = C.DP_RADIUS_BOAT }, shoot_tank = { id = "shoot_tank", kind = "cam", modelKind = "tank", dz = 0.5, radius = C.DP_RADIUS_TANK },
-    shoot_vehicle = { id = "shoot_vehicle", kind = "cam", model = "adder", dist = C.SHOOT_VEHICLE_PREVIEW, rot = true, radius = C.DP_RADIUS_VEH }, spawn_objects = { id = "spawn_objects", kind = "prop", modelKind = "prop", radius = C.DP_RADIUS_PROP },
+    shoot_vehicle = { id = "shoot_vehicle", kind = "cam", model = "adder", dist = C.SHOOT_VEHICLE_PREVIEW, rot = true, radius = C.DP_RADIUS_VEH, noZone = true }, spawn_objects = { id = "spawn_objects", kind = "prop", modelKind = "prop", radius = C.DP_RADIUS_PROP },
     destroy_map = { id = "destroy_map", kind = "prop", modelKind = "destroy", radius = C.DP_RADIUS_DESTROY },
 }
 H.dpSpec = function(id)
@@ -49597,7 +49739,10 @@ H.dpRender = function(now, w, h, s)
         return
     end
     local radius = spec.radius or C.DP_RADIUS_HELI
-    if spec.kind == "cam" then local cx, cy, cz = H.dpCamPos(spec); H.dpZone(now, w, h, ui, cx, cy, cz + 0.06, radius, R, G, B); return end
+    if spec.kind == "cam" then
+        if spec.noZone then return end
+        local cx, cy, cz = H.dpCamPos(spec); H.dpZone(now, w, h, ui, cx, cy, cz + 0.06, radius, R, G, B); return
+    end
     if not FA.aimHit then return end
     local ax, ay, az = FA.aimX, FA.aimY, FA.aimZ
     H.dpZone(now, w, h, ui, ax, ay, az + 0.06, radius, R, G, B)
@@ -50426,6 +50571,7 @@ FA.arm = function()
     pc(H.unpinVeh)
     FA.seatVeh = 0
     FA.dance = nil
+    FA.forceReturn = nil
     FA.holdSuppressUntil = 0
     FA.recallAt = 0
     FA.vehLockBusy = false
@@ -50562,6 +50708,7 @@ FA.stop = function(reason)
     FA.bodySeat = -2
     FA.seatVeh = 0
     FA.dance = nil
+    FA.forceReturn = nil
     FA.holdSuppressUntil = 0
     FA.recallAt = 0
     FA.vehLockBusy = false
@@ -50858,6 +51005,7 @@ H.tick = function(now, dt)
     -- Blast shield deadline: runs on the frame loop even with the freecam
     -- closed (FA.stop leaves an open window to its own deadline).
     pcall(H.shieldTick, now)
+    pcall(H.forceReturnTick, now)
     local api = H.susano()
     dt = tonumber(dt) or 0.016
     if dt < 0.0 then dt = 0.0 end
@@ -76072,7 +76220,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-29-r293"
+local MENU_REV = "2026-12-29-r294"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
