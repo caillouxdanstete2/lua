@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-4560"
+Menu.BuildTag = "B-4763"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -5998,7 +5998,6 @@ local function ToggleThrowVehicle(enable)
             holdingEntity = false
             heldEntity = nil
             nextControlRequestAt = 0
-            animReady = false
             lastAnimTaskAt = 0
             lastAnimRequestAt = 0
             carryMinZ = -0.6
@@ -6023,6 +6022,22 @@ local function ToggleThrowVehicle(enable)
             end
             lastAnimRequestAt = now or 0
             pcall(RequestAnimDict, animDict)
+        end
+
+        -- Stream the dictionary while Throw Vehicle is armed, before the grab.
+        -- This is only the dictionary request: no TaskPlayAnim is issued until
+        -- a car is actually held, and no pose is restarted afterwards.
+        local function preloadCarryAnim()
+            if animPreloaded then return end
+            if selectedEmote() ~= CARRY_EMOTE_INDEX then return end
+            if type(HasAnimDictLoaded) == "function" then
+                local ok, value = pcall(HasAnimDictLoaded, ANIM_DICT)
+                if ok and value == true then
+                    animPreloaded = true
+                    return
+                end
+            end
+            requestAnimDict(nowMs())
         end
 
         -- The pose is laid directly in this VM once the dictionary is loaded.
@@ -6884,6 +6899,8 @@ local function ToggleThrowVehicle(enable)
             end
         end
 
+        preloadCarryAnim()
+
         while throwVehicleActive and throwVehicleGeneration == generation do
             Citizen.Wait(0)
             -- The while condition was evaluated before the wait. If the
@@ -6892,6 +6909,7 @@ local function ToggleThrowVehicle(enable)
             if not throwVehicleActive or throwVehicleGeneration ~= generation then
                 break
             end
+            preloadCarryAnim()
             updateThrowCalibration()
             local playerPed = PlayerPedId()
             -- The free camera owns its keys. While it is armed, the grab
@@ -44944,9 +44962,14 @@ C.KEY_CONTROL = {
 -- the camera owns the body, so no key may seat or unseat the operator mid
 -- session - every vehicle action seats the ped through SetPedIntoVehicle and
 -- returns it through H.endDance, never through the game's enter/exit path.
+-- Vehicle controls (59-64, 71-72, 75-76, 106) are in the block so holding the
+-- camera's WASD/Space cannot reach the car: without them the engine revs and
+-- steers while the free camera flies. With them the ped and its vehicle stay
+-- in their natural idle state - the freecam no longer freezes anything.
 C.SCRIPT_CONTROLS = {
     1, 2, 14, 15, 16, 17, 21, 22, 23, 24, 25,
     30, 31, 32, 33, 34, 35, 36, 37, 38, 44, 45,
+    59, 60, 61, 62, 63, 64, 71, 72, 75, 76, 106,
     68, 69, 70, 91, 92,
     99, 100, 115, 116, 140, 141, 142,
     241, 242, 257, 261, 262, 263, 264,
@@ -44954,6 +44977,7 @@ C.SCRIPT_CONTROLS = {
 C.NATIVE_CONTROLS = {
     14, 15, 16, 17, 21, 22, 23, 24, 25,
     30, 31, 32, 33, 34, 35, 36, 37, 38, 44, 45,
+    59, 60, 61, 62, 63, 64, 71, 72, 75, 76, 106,
     68, 69, 70, 91, 92,
     99, 100, 115, 116, 140, 141, 142,
     241, 242, 257, 261, 262, 263, 264,
@@ -45374,45 +45398,18 @@ H.releaseBody = function()
     H.releaseHeldVehicle()
 end
 
+-- Freecam no longer freezes the body or its vehicle. The camera is detached
+-- from the ped and the control block keeps every camera key away from the
+-- character, so the ped stays in its natural idle (breathing, idle anims,
+-- engine at idle) instead of being anchored by FreezeEntityPosition. The
+-- release calls stay so a session torn down mid-hold always hands the entity
+-- back unfrozen.
 H.holdBody = function(ped, now)
-    if not ped or ped == 0 or not DoesEntityExist(ped) then return end
-    if FA.heldPed ~= ped then
-        H.releaseHeldPed()
-        FA.heldPed = ped
-        FA.heldAt = 0
-    end
-    now = now or O.now()
-    if now - FA.heldAt < C.HOLD_MS then return end
-    FA.heldAt = now
-    local okRead, frozen = pcall(IsEntityPositionFrozen, ped)
-    if okRead and frozen == true then
-        FA.heldOwn = false
-        return
-    end
-    local okFreeze = pcall(FreezeEntityPosition, ped, true)
-    if okFreeze then FA.heldOwn = true end
+    H.releaseHeldPed()
 end
 
--- In a vehicle the ped is held by the chassis, so the chassis is the object
--- that must stop. Freezing the ped itself would not stop the vehicle. The
--- hold is owned and released only when this module set it.
 H.holdVehicle = function(veh, now)
-    if not veh or veh == 0 or not DoesEntityExist(veh) then return end
-    if FA.heldVeh ~= veh then
-        H.releaseHeldVehicle()
-        FA.heldVeh = veh
-        FA.heldVehAt = 0
-    end
-    now = now or O.now()
-    if now - FA.heldVehAt < C.HOLD_MS then return end
-    FA.heldVehAt = now
-    local okRead, frozen = pcall(IsEntityPositionFrozen, veh)
-    if okRead and frozen == true then
-        FA.heldVehOwn = false
-        return
-    end
-    local okFreeze = pcall(FreezeEntityPosition, veh, true)
-    if okFreeze then FA.heldVehOwn = true end
+    H.releaseHeldVehicle()
 end
 
 H.maintainBody = function(now, ped)
@@ -46004,7 +46001,6 @@ H.startNative = function(ped, policy)
         return false
     end
 
-    if not H.inVehicle(ped) then H.holdBody(ped, O.now()) end
     H.holdAlpha(ped, O.now())
     H.focus(O.now())
     H.updateListeners()
@@ -46110,7 +46106,6 @@ H.goLiveScript = function(now)
         H.unhookFov()
     end
 
-    if not H.inVehicle(PlayerPedId()) then H.holdBody(PlayerPedId(), now) end
     H.holdAlpha(PlayerPedId(), now)
     FA.nextFocus = 0
     FA.nextCollision = 0
@@ -73128,7 +73123,6 @@ local function installLumiaFeatures()
         gapMax = 55,
         holdMin = 2400,
         holdMax = 3600,
-        minDistance = 120.0,
     }
 
     function LF.ParachuteCrash(targetPed)
@@ -73176,12 +73170,6 @@ local function installLumiaFeatures()
         local target, me = pickTarget()
         if target == 0 or target == me then
             LFNotify("Select another player in Online > Player List", LF_COLORS.blue)
-            return false
-        end
-        local distance = LF.Distance(GetEntityCoords(me), GetEntityCoords(target))
-        if distance < C.minDistance then
-            LFNotify(("Parachute crasher: target %.0f m away, need %.0f m"):format(
-                distance, C.minDistance), LF_COLORS.blue)
             return false
         end
 
@@ -76124,7 +76112,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-29-r296"
+local MENU_REV = "2026-12-29-r298"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -84348,7 +84336,6 @@ local function installSynapsePort()
     end)
 
     SynToggle(lumiaVehicle, "wheelie", "Always Wheelie", function(on) return on end)
-    SynToggle(lumiaVehicle, "sticky", "Sticky Car", function(on) return on end)
 
     -- -----------------------------------------------------------------------
     -- ONLINE (target actions)
@@ -84401,9 +84388,16 @@ local function installSynapsePort()
                 if okG and type(grp) == "number" then playerGroup = grp end
             end
             local playerHash = GetHashKey("PLAYER")
+            if type(Menu.VgdNetGate) == "function"
+                and not Menu.VgdNetGate("ped", model, "CreatePed") then
+                SetModelAsNoLongerNeeded(model)
+                return
+            end
+            local networkedGuard = true
             for i = 1, 4 do
                 local c = GetEntityCoords(target)
-                local guard = CreatePed(21, model, c.x + (i * 0.8), c.y, c.z, 0.0, true, true)
+                local guard = CreatePed(21, model, c.x + (i * 0.8), c.y, c.z, 0.0,
+                    networkedGuard, true)
                 if DoesEntityExist(guard) then
                     local rel = 0
                     local okRel, r = pcall(GetPedRelationshipGroupHash, guard)
@@ -84435,9 +84429,16 @@ local function installSynapsePort()
         if not (IsModelValid(model) and IsModelAVehicle(model)) then return end
         Citizen.CreateThread(function()
             if not SynLoadModel(model) then return end
+            if type(Menu.VgdNetGate) == "function"
+                and not Menu.VgdNetGate("vehicle", model) then
+                SetModelAsNoLongerNeeded(model)
+                return
+            end
             local me = PlayerPedId()
             local c = GetEntityCoords(me)
-            local copy = CreateVehicle(model, c.x, c.y, c.z, GetEntityHeading(me), true, false)
+            local copyNetworked = true
+            local copy = CreateVehicle(model, c.x, c.y, c.z,
+                GetEntityHeading(me), copyNetworked, false)
             if DoesEntityExist(copy) then
                 pcall(SetPedIntoVehicle, me, copy, -1)
             end
@@ -84516,12 +84517,26 @@ local function installSynapsePort()
                 SetModelAsNoLongerNeeded(pedModel)
                 return
             end
+            if type(Menu.VgdNetGate) == "function"
+                and (not Menu.VgdNetGate("vehicle", heliModel)
+                    or not Menu.VgdNetGate("ped", pedModel,
+                        "CreatePedInsideVehicle")) then
+                SetModelAsNoLongerNeeded(heliModel)
+                SetModelAsNoLongerNeeded(pedModel)
+                return
+            end
             local c = GetEntityCoords(target)
-            local heli = CreateVehicle(heliModel, c.x, c.y, c.z + 35.0, 0.0, true, true)
+            local heliNetworked = true
+            local crewNetworked = true
+            local heli = CreateVehicle(heliModel, c.x, c.y, c.z + 35.0, 0.0,
+                heliNetworked, true)
             if heli and heli ~= 0 and DoesEntityExist(heli) then
-                local pilot = CreatePedInsideVehicle(heli, 4, pedModel, -1, true, true)
-                local gunner1 = CreatePedInsideVehicle(heli, 4, pedModel, 1, true, true)
-                local gunner2 = CreatePedInsideVehicle(heli, 4, pedModel, 2, true, true)
+                local pilot = CreatePedInsideVehicle(heli, 4, pedModel, -1,
+                    crewNetworked, true)
+                local gunner1 = CreatePedInsideVehicle(heli, 4, pedModel, 1,
+                    crewNetworked, true)
+                local gunner2 = CreatePedInsideVehicle(heli, 4, pedModel, 2,
+                    crewNetworked, true)
                 local playerHash = GetHashKey("PLAYER")
                 for _, occupant in ipairs({ pilot, gunner1, gunner2 }) do
                     if occupant and occupant ~= 0 and DoesEntityExist(occupant) then
@@ -84566,8 +84581,15 @@ local function installSynapsePort()
                 SetModelAsNoLongerNeeded(model)
                 return
             end
+            if type(Menu.VgdNetGate) == "function"
+                and not Menu.VgdNetGate("ped", model, "CreatePed") then
+                SetModelAsNoLongerNeeded(model)
+                return
+            end
             local c = GetEntityCoords(ped)
-            local shooter = CreatePed(4, model, c.x, c.y, c.z - 40.0, 0.0, true, true)
+            local shooterNetworked = true
+            local shooter = CreatePed(4, model, c.x, c.y, c.z - 40.0, 0.0,
+                shooterNetworked, true)
             if DoesEntityExist(shooter) then
                 pcall(ShootSingleBulletBetweenCoords,
                     c.x, c.y, c.z,
@@ -84936,7 +84958,7 @@ local function installSynapsePort()
     end, 0)
 
     O.every("syn_vehicle", 0, function()
-        if not (SP.flags.drift or SP.flags.wheelie or SP.flags.sticky or SP.flags.vehicleFly) then return end
+        if not (SP.flags.drift or SP.flags.wheelie or SP.flags.vehicleFly) then return end
         local ped = PlayerPedId()
         if not DoesEntityExist(ped) then return end
         local veh = GetVehiclePedIsIn(ped, false)
@@ -84954,11 +84976,6 @@ local function installSynapsePort()
             if GetPedInVehicleSeat(veh, -1) == ped then
                 pcall(SetVehicleWheelieState, veh, 129)
             end
-        end
-
-        if SP.flags.sticky then
-            pcall(ApplyForceToEntity, veh, 1, 0.0, 0.0, -0.4,
-                0.0, 0.0, 0.0, 1, true, true, true, true, true)
         end
 
         if SP.flags.vehicleFly then
@@ -84983,8 +85000,15 @@ local function installSynapsePort()
         local target = SynTarget()
         if target == 0 then return end
         if not SP.sirenVeh or SP.sirenVeh == 0 or not DoesEntityExist(SP.sirenVeh) then
+            if type(Menu.VgdNetGate) == "function"
+                and not Menu.VgdNetGate("vehicle", model) then
+                SetModelAsNoLongerNeeded(model)
+                return
+            end
             local c = GetEntityCoords(target)
-            SP.sirenVeh = CreateVehicle(model, c.x, c.y, c.z + 5.0, 0.0, true, true)
+            local sirenNetworked = true
+            SP.sirenVeh = CreateVehicle(model, c.x, c.y, c.z + 5.0, 0.0,
+                sirenNetworked, true)
         end
         local veh = SP.sirenVeh
         if veh and veh ~= 0 and DoesEntityExist(veh) then
