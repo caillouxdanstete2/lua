@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-4148"
+Menu.BuildTag = "B-4284"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -5719,13 +5719,6 @@ local function ToggleThrowVehicle(enable)
         -- the attach do not depend on it. Gating the grab on ownership was the
         -- deviation that made the feature feel dead on busy OneSync servers.
         local nextControlRequestAt = 0
-        -- Occupied-car grab: the car being kicked, the stage number and the
-        -- stage clock. Stage 0 is idle. While the sequence runs the aim branch
-        -- is skipped, the E release is consumed by the kick, and the ordinary
-        -- carry starts by itself the moment the car is free.
-        local kickVehicle = 0
-        local kickStage = 0
-        local kickStageAt = 0
 
         -- Carry pose. The row's emote selector is read live: Left/Right
         -- changes .selected without firing onClick. Option 2 is the default
@@ -5736,7 +5729,7 @@ local function ToggleThrowVehicle(enable)
         local ANIM_NAME = "hands_up_idle_a_player_one"
         local CARRYBOX_ANIM_DICT = "anim@heists@box_carry@"
         local CARRYBOX_ANIM_NAME = "idle"
-        local CARRYBOX_ANIM_FLAG = 50
+        local CARRYBOX_ANIM_FLAG = 49
         local HANDSUP_ANIM_FLAG = 50
         local CARRYBOX_EMOTE_INDEX = 2
         local GRAB_KEY = 38 -- E
@@ -5769,14 +5762,6 @@ local function ToggleThrowVehicle(enable)
         -- front and avoids attaching a vehicle from the other side of the
         -- map, which is both obvious and easy to attribute.
         local MAX_GRAB_DISTANCE = 50.0
-        -- Occupied-car grab timings, taken from the proven kick vehicle #2
-        -- sequence: enter a seat, 10 ms, take control and delete the occupant,
-        -- take the wheel, 25 ms, leave, then the reference's 450 ms exit
-        -- settle and 100 ms of quiet before the freed car is touched again.
-        local KICK_CONTROL_DELAY_MS = 10
-        local KICK_EXIT_DELAY_MS = 25
-        local KICK_LEAVE_SETTLE_MS = 450
-        local KICK_GRAB_DELAY_MS = 100
 
         -- Throw preview sampling. The carry thread only measures the path and
         -- writes Menu.ThrowPreview; the drawing runs from the render callbacks
@@ -5911,8 +5896,8 @@ local function ToggleThrowVehicle(enable)
         -- player's client. Attaching it locally makes two clients fight over
         -- the same network entity: the car snaps back, the occupant is yanked
         -- and the carry is unusable. Those cars are never attached while an
-        -- occupant sits in them; E first runs the proven kick #2 sequence to
-        -- free the car (see beginKickGrab). The scan is read-only, only runs
+        -- occupant sits in them; E runs the shared seat handoff chain to free
+        -- the car (see Menu.__vgd_throwGrab). The scan is read-only, only runs
         -- while aiming at a vehicle, and is cached for half a second so it
         -- adds no per-frame native burst. The grab itself bypasses the cache,
         -- so an occupant who leaves is seen immediately.
@@ -6014,6 +5999,10 @@ local function ToggleThrowVehicle(enable)
             end
             if type(SetEntityHasGravity) == "function" then
                 pcall(SetEntityHasGravity, entity, true)
+            end
+            if type(Menu) == "table"
+                and type(Menu.__vgd_throwRelease) == "function" then
+                pcall(Menu.__vgd_throwRelease, entity)
             end
         end
 
@@ -6893,160 +6882,24 @@ local function ToggleThrowVehicle(enable)
             animReady = false
             lastAnimTaskAt = 0
             lastAnimRequestAt = 0
+            requestAnimDict(nowMs())
             carryMinZ = -0.6
             carryOffsetZ = carryHeight(ped, entity)
             invalidatePreview()
-            -- No ClearPedTasks here or before the first pose: the reference
-            -- layers the flag-50 clip over the current task. Clearing on the
+            -- No ClearPedTasks here or before the first pose: the clips are
+            -- layered (upper-body flag) over the current task. Clearing on the
             -- same frame as TaskPlayAnim can drop the new pose before it
             -- takes the skeleton.
             tryAttach(ped, entity)
         end
 
-        -- Occupied-car grab. Port of the proven kick vehicle #2 body (the
-        -- menu's DeletePed sequence) into this thread: a networked car held by
-        -- another player cannot be attached, so E frees it first and the
-        -- ordinary carry starts on the frame it comes free. The steps are the
-        -- reference's, not a variant: enter a free seat, request control,
-        -- delete the occupant peds, take the wheel, leave. Timings come from
-        -- the same reference.
-        local function kickFreeSeat(vehicle)
-            if type(IsVehicleSeatFree) ~= "function" then return 0 end
-            -- Seat 0 is the reference's entry seat. A passenger may hold it;
-            -- the first free passenger or rear seat keeps the entry landing.
-            for seat = 0, 3 do
-                local ok, free = pcall(IsVehicleSeatFree, vehicle, seat)
-                if ok and free == true then return seat end
-            end
-            return 0
-        end
-
-        -- Deletes every ped still holding the car: the driver seat with the
-        -- reference's exact native first, then any other real player inside.
-        -- A player ped leaves this client's vehicle and its owner's client
-        -- re-creates it elsewhere, which is what hands the network entity
-        -- back. An NPC shares the same delete so the wheel is always free.
-        -- Entity deletion is the reference's primitive; a seat write alone is
-        -- what the server reverts (the old blocked path), so it is not used.
-        local function kickDeleteOccupants(ped, vehicle)
-            local okDriver, driver = pcall(GetPedInVehicleSeat, vehicle, -1)
-            if okDriver and type(driver) == "number" and driver ~= 0
-                and driver ~= ped and DoesEntityExist(driver) then
-                pcall(DeletePed, driver)
-            end
-            if type(GetActivePlayers) ~= "function"
-                or type(GetPlayerPed) ~= "function"
-                or type(GetVehiclePedIsIn) ~= "function" then
-                return
-            end
-            local okPlayers, players = pcall(GetActivePlayers)
-            if not okPlayers or type(players) ~= "table" then return end
-            for _, playerIndex in ipairs(players) do
-                if playerIndex ~= localPlayerId then
-                    local okPed, otherPed = pcall(GetPlayerPed, playerIndex)
-                    if okPed and type(otherPed) == "number" and otherPed ~= 0
-                        and otherPed ~= driver and DoesEntityExist(otherPed) then
-                        local okVeh, otherVeh =
-                            pcall(GetVehiclePedIsIn, otherPed, false)
-                        if okVeh and otherVeh == vehicle then
-                            pcall(DeletePed, otherPed)
-                        end
-                    end
-                end
-            end
-        end
-
-        -- Stage 1 of the reference, on the click frame: the operator takes a
-        -- free seat and control is requested while sitting in the car. Seat
-        -- entry is what hands the entity to this client; the request alone
-        -- from the street is not enough on busy OneSync servers. The aim
-        -- outline is dropped here: the car is being taken, not blocked.
-        local function beginKickGrab(ped, vehicle)
-            if not vehicle or vehicle == 0 then return end
-            kickVehicle = vehicle
-            kickStage = 2
-            kickStageAt = nowMs()
-            clearOutline()
-            pcall(SetPedIntoVehicle, ped, vehicle, kickFreeSeat(vehicle))
-            pcall(NetworkRequestControlOfEntity, vehicle)
-        end
-
-        -- The rest of the reference, one stage per frame clock:
-        --   2 +10 ms: request control again, delete the occupants, take the wheel
-        --   3 +25 ms: leave the car like a normal driver
-        --   4 +450 ms: let the exit clear
-        --   5 +100 ms: the car is free; attach and carry it
-        -- A car that dies or streams out mid-sequence clears the state and is
-        -- never grabbed. The final grab re-scans the occupants fresh; if the
-        -- server re-syncs one, the car is left alone and another E runs the
-        -- sequence again. A ped still seated after the settle (a fast car can
-        -- swallow the exit task) is never attached to its own car.
-        local function tickKickGrab(ped)
-            if kickStage == 0 then return end
-            if kickVehicle == 0 or not DoesEntityExist(kickVehicle) then
-                kickVehicle = 0
-                kickStage = 0
-                return
-            end
-            local elapsed = nil
-            local now = nowMs()
-            if now > 0 and kickStageAt > 0 then
-                elapsed = now - kickStageAt
-            end
-            if kickStage == 2 then
-                if elapsed ~= nil and elapsed < KICK_CONTROL_DELAY_MS then
-                    return
-                end
-                pcall(NetworkRequestControlOfEntity, kickVehicle)
-                kickDeleteOccupants(ped, kickVehicle)
-                pcall(SetPedIntoVehicle, ped, kickVehicle, -1)
-                kickStage = 3
-                kickStageAt = now
-                return
-            end
-            if kickStage == 3 then
-                if elapsed ~= nil and elapsed < KICK_EXIT_DELAY_MS then return end
-                pcall(TaskLeaveVehicle, ped, kickVehicle, 16)
-                kickStage = 4
-                kickStageAt = now
-                return
-            end
-            if kickStage == 4 then
-                if elapsed ~= nil and elapsed < KICK_LEAVE_SETTLE_MS then return end
-                kickStage = 5
-                kickStageAt = now
-                return
-            end
-            if elapsed ~= nil and elapsed < KICK_GRAB_DELAY_MS then return end
-            local vehicle = kickVehicle
-            kickVehicle = 0
-            kickStage = 0
-            if type(GetVehiclePedIsIn) == "function" then
-                local okVeh, pedVeh = pcall(GetVehiclePedIsIn, ped, false)
-                if okVeh and type(pedVeh) == "number" and pedVeh ~= 0
-                    and pedVeh == vehicle then
-                    pcall(TaskLeaveVehicle, ped, vehicle, 16)
-                    return
-                end
-            end
-            if DoesEntityExist(vehicle)
-                and not vehicleHasRemotePlayer(vehicle, true) then
-                beginCarry(ped, vehicle)
-            end
-        end
-
-        -- Disabling the feature mid-kick must not leave the operator sitting
-        -- in someone else's car. The car itself is not touched again: the
-        -- moment this client stops requesting control, its owner's client and
-        -- the server take it back.
-        local function abortKickGrab(ped)
-            if kickStage == 0 then return end
-            if kickVehicle ~= 0 and DoesEntityExist(kickVehicle) then
-                pcall(TaskLeaveVehicle, ped, kickVehicle, 16)
-            end
-            kickVehicle = 0
-            kickStage = 0
-        end
+        -- Occupied-car grab. A real player's car is freed through the shared
+        -- seat chain (Menu.__vgd_throwGrab, r292): exclusive-driver claim,
+        -- Solo Session ghost window, network-hidden operator, driver seat
+        -- handoff (H.beginDance/H.takeSeat/H.endDance) and the same ownership
+        -- pin as Steal Vehicle / the freecam rows. The body returns to its
+        -- anchor on the handoff frame; the ordinary carry starts at once with
+        -- the chassis already owned by this client.
 
         -- The old throw: detach, restore physics, one physics impulse in the
         -- camera direction. No SetEntityVelocity write, no network event and
@@ -7152,11 +7005,7 @@ local function ToggleThrowVehicle(enable)
                 and type(Menu.__vgd_towActive) == "function"
                 and Menu.__vgd_towActive() == true
 
-            if kickStage > 0 then
-                -- The occupied-car grab owns the frame until the car is free:
-                -- aiming and the E release are not read during the sequence.
-                tickKickGrab(playerPed)
-            elseif holdingEntity then
+            if holdingEntity then
                 if not heldEntity or heldEntity == 0 or not DoesEntityExist(heldEntity) then
                     -- The server deleted the car or it streamed out. Clear the
                     -- dead handle without trying to throw it.
@@ -7278,12 +7127,25 @@ local function ToggleThrowVehicle(enable)
                         and IsControlJustReleased(0, GRAB_KEY) then
                             -- Re-scan with the cache bypassed: an occupant can
                             -- enter between two cached scans. An occupied car
-                            -- cannot be attached while the occupant's client
-                            -- owns and re-simulates it, so E runs the proven
-                            -- kick #2 sequence; the carry starts by itself on
-                            -- the frame the car comes free.
+                            -- held by a real player goes through the shared
+                            -- handoff chain (claim, Solo Session, ghost,
+                            -- network-hidden ped, seat handoff, body return);
+                            -- the chassis is then already owned and the carry
+                            -- starts on the same frame.
                             if vehicleHasRemotePlayer(target, true) then
-                                beginKickGrab(playerPed, target)
+                                clearOutline()
+                                local grabFn = type(Menu) == "table"
+                                    and Menu.__vgd_throwGrab or nil
+                                local grabbed = false
+                                if type(grabFn) == "function" then
+                                    local okGrab, free = pcall(grabFn, target)
+                                    grabbed = okGrab and free == true
+                                end
+                                if grabbed and throwVehicleActive
+                                    and throwVehicleGeneration == generation
+                                    and DoesEntityExist(target) then
+                                    beginCarry(playerPed, target)
+                                end
                             else
                                 -- Immediate attach, exactly like the old
                                 -- build. NetworkRequestControlOfEntity is
@@ -7305,7 +7167,6 @@ local function ToggleThrowVehicle(enable)
 
         clearOutline()
         if heldEntity then releaseHeld(heldEntity, PlayerPedId()) end
-        if kickStage > 0 then abortKickGrab(PlayerPedId()) end
         holdingEntity = false
         heldEntity = nil
         nextControlRequestAt = 0
@@ -18735,7 +18596,7 @@ Menu.TPLocation = "Ocean"
 -- visible to the server, and the vehicle position write is replicated. The
 -- destination is only reported after the local readback holds; a refusal is
 -- named instead of toasted as success.
-local TP_TO_REV = "r159-tp-to-passenger-instant-return"
+local TP_TO_REV = "r293-tp-to-full-car-seat-fallback"
 
 function Menu.ActionTPTo(targetServerId, tpLocation)
     local sid = tonumber(targetServerId) or tonumber(Menu.SelectedPlayer)
@@ -18813,7 +18674,20 @@ return function(targetServerId, tpLocation)
             break
         end
     end
-    if not freeSeat then return "No free seat in target vehicle" end
+    if not freeSeat then
+        -- Full car: free the first passenger seat (teleport-into fallback) so
+        -- a full vehicle is no longer blocked by "No free seat".
+        local passengerPed = GetPedInVehicleSeat(targetVehicle, 0)
+        if passengerPed and passengerPed ~= 0 and DoesEntityExist(passengerPed) then
+            TaskLeaveVehicle(passengerPed, targetVehicle, 16)
+            Wait(500)
+        end
+        if IsVehicleSeatFree(targetVehicle, 0) then
+            freeSeat = 0
+        else
+            return "No free seat in target vehicle"
+        end
+    end
 
     local function putOnFoot()
         TaskLeaveVehicle(playerPed, targetVehicle, 16)
@@ -48050,34 +47924,34 @@ H.pedInVehicle=function(ped,veh)
     return false
 end
 
-H.hasRemoteOccupant=function(veh)
-    if not veh or veh==0 then return false end
-    if ty(GetActivePlayers)~="function" or ty(GetPlayerPed)~="function" then
-        return false
-    end
+-- Remote player check: a ped handle belongs to an active player slot other
+-- than ours. Only a remote player's own client can contest a seat, so the
+-- Steal settle tracks the original remote driver; passengers stay aboard and
+-- travel with the stolen chassis (no more free-seat block on a full car).
+H.remotePlayerPed=function(ped)
+    if not ped or ped==0 or ped==Pp() then return false end
+    if ty(GetActivePlayers)~="function" or ty(GetPlayerPed)~="function" then return false end
     local ok,players=pc(GetActivePlayers)
     if not ok or ty(players)~="table" then return false end
     local me=PlayerId()
     for i=1,#players do
         local player=players[i]
         if player~=me then
-            local okPed,ped=pc(GetPlayerPed,player)
-            if okPed and ty(ped)=="number" and ped~=0 and Ex(ped)
-                and H.pedInVehicle(ped,veh) then
-                return true
-            end
+            local okPed,p=pc(GetPlayerPed,player)
+            if okPed and p==ped then return true end
         end
     end
     return false
 end
 
--- Wait for the remote cabin to clear before the chassis write. When a remote
--- player was aboard at the start (or entered during the handoff), the seat is
--- only clear after no remote player is observed inside for one continuous
--- settle window; the absolute deadline aborts a stuck passenger. An empty or
--- NPC-only car answers at once, keeping the empty-car click frame.
-H.waitStealClear=function(veh,hadRemote,gen)
-    if not hadRemote and not H.hasRemoteOccupant(veh) then return true end
+-- Wait for the original remote driver to leave the car before the chassis
+-- write (the victim's client applies the ejection a round-trip later, so an
+-- instant write used to carry them). Remote passengers never block: a full car
+-- can be stolen, they ride along and are named residual. An empty driver seat
+-- or an NPC/local driver answers at once; a remote driver who never leaves
+-- aborts at the bounded deadline.
+H.waitStealClear=function(veh,driverPed,gen)
+    if not driverPed or driverPed==0 or not H.remotePlayerPed(driverPed) then return true end
     local start=Tm()
     local clearAt=nil
     while true do
@@ -48085,11 +47959,11 @@ H.waitStealClear=function(veh,hadRemote,gen)
         if not Ex(veh) then return false,"entity" end
         local now=Tm()
         -- Exclusive-driver refresh: the engine drops an exclusive driver on
-        -- its own; re-claim while the remote settle runs (claim's chassis only).
+        -- its own; re-claim while the remote driver settle runs (chassis only).
         if FA.exclVeh==veh and now-(FA.exclAt or 0)>=C.XDR_REFRESH_MS then
             pc(H.xdrClaim,veh,Pp())
         end
-        if H.hasRemoteOccupant(veh) then
+        if H.pedInVehicle(driverPed,veh) then
             clearAt=nil
         else
             clearAt=clearAt or now
@@ -48139,12 +48013,16 @@ end
 -- from the seat snapshot), momentum cleared and the engine switched on. The
 -- body baseline moves onto the stolen car, so the operator stays behind the
 -- wheel and drives it away without being TP'd across the map. No door lock.
--- The chassis write waits for the remote cabin to clear (H.waitStealClear):
--- the victim's own client applies the leave task a round-trip later, so an
--- instant write used to carry the target to the operator. A stuck passenger
--- aborts the steal with H.endDance restoring the body; the chassis never moves.
+-- The chassis write waits for the original remote driver to leave the car
+-- (H.waitStealClear): the victim's own client applies the ejection a
+-- round-trip later, so an instant write used to carry them to the operator.
+-- Remote passengers never block the steal: a full car is taken with them
+-- aboard, they travel with the stolen chassis (named residual) and no
+-- "Passengers inside" abort fires. A remote driver who never leaves still
+-- aborts with H.endDance restoring the body; the chassis never moves.
 H.sv=function(veh,gen)
-    local hadRemote=H.hasRemoteOccupant(veh)
+    local driverPed=H.dv(veh)
+    if not H.remotePlayerPed(driverPed) then driverPed=0 end
     -- Already owned (local spawn or sticky grant): no seat handoff. The pilot
     -- leaves through the owned kick, the body takes the wheel directly on the
     -- same frame, and the chassis is written after the cabin clears.
@@ -48158,11 +48036,11 @@ H.sv=function(veh,gen)
         H.releaseBody()
         if type(H.netHide) == "function" then H.netHide() end
         pc(SetPedIntoVehicle,Pp(),veh,-1)
-        local clear,why=H.waitStealClear(veh,hadRemote,gen)
+        local clear,why=H.waitStealClear(veh,driverPed,gen)
         if not clear then
             if Al(gen) then
                 Ed()
-                if why=="occupied" then Ts("Passengers inside") else Ts("Carjack failed") end
+                if why=="occupied" then Ts("Driver stuck") else Ts("Carjack failed") end
             end
             return false
         end
@@ -48195,12 +48073,12 @@ H.sv=function(veh,gen)
     end
     local snap=FA.dance
     if not snap then H.xdrClear(veh) Ed() Ts("Carjack failed") return false end
-    local clear,clearWhy=H.waitStealClear(veh,hadRemote,gen)
+    local clear,clearWhy=H.waitStealClear(veh,driverPed,gen)
     if not clear then
         H.xdrClear(veh)
         if Al(gen) then
             Ed()
-            if clearWhy=="occupied" then Ts("Passengers inside") else Ts("Carjack failed") end
+            if clearWhy=="occupied" then Ts("Driver stuck") else Ts("Carjack failed") end
         end
         return false
     end
@@ -48340,6 +48218,51 @@ H.stealSelected=function(serverId)
         return false
     end
     return H.msv(veh)
+end
+
+-- Self > Throw Vehicle occupied-car grab (r292): the same seat chain as the
+-- freecam rows and Online > Vehicle > Steal Vehicle. A car held by a real
+-- player takes the exclusive-driver claim, the Solo Session ghost window and
+-- the network-hidden operator around the driver-seat handoff, then the body
+-- returns to its anchor while the chassis stays pinned to this client for the
+-- carry (tag "throw"; H.throwRelease drops the pin when the carry ends).
+-- Replaces the visible kick #2 sequence. No seat is taken when the client
+-- already owns the car.
+H.throwGrab = function(veh)
+    if not veh or veh == 0 or not Ex(veh) then return false, "entity" end
+    local ped = Pp()
+    if not ped or ped == 0 or not Ex(ped) then return false, "ped" end
+    if H.hasControl(veh) then return true end
+    if FA.active or FA.pending or FA.dance ~= nil or FA.seatVeh ~= 0
+        or FA.msToken ~= nil or FA.vab
+        or rawget(_G, "warp_boost_busy") then
+        return false, "busy"
+    end
+    H.saveBody(ped)
+    local token = {}
+    FA.msToken = token
+    local ok, seated, why = pcall(function()
+        local s, w = H.beginDance(veh, token)
+        if not s then return false, w end
+        -- Keep the chassis pinned for the carry: tag "throw" is not "seat",
+        -- so H.endDance leaves the pin alone; H.throwRelease drops it.
+        H.pinVeh(veh, "throw")
+        H.endDance()
+        return true, nil
+    end)
+    if FA.msToken == token then FA.msToken = nil end
+    if not ok then
+        if FA.seatVeh == veh then H.endDance() end
+        return false, "error"
+    end
+    return seated, why
+end
+
+H.throwRelease = function(veh)
+    if veh and veh ~= 0 and FA.pinVeh == veh and FA.pinTag == "throw" then
+        return H.unpinVeh(veh)
+    end
+    return false
 end
 
 -- Punch Player's fallback only: the network ragdoll request. No local fallback
@@ -51178,6 +51101,9 @@ if type(Menu) == "table" then
     -- Online > Vehicle > Steal Vehicle seam: Menu.ActionStealVehicle resolves
     -- the selected server id and calls this (H.stealSelected -> H.msv -> H.sv).
     Menu.__vgd_stealSelectedVehicle = H.stealSelected
+    -- Self > Throw Vehicle occupied-car handoff and pin release.
+    Menu.__vgd_throwGrab = H.throwGrab
+    Menu.__vgd_throwRelease = H.throwRelease
     -- The live tow link owns its chassis: the Throw Vehicle grab must never
     -- kick, grab or throw the car that is already following the camera.
     Menu.__vgd_towActive = function()
@@ -76146,7 +76072,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-29-r291"
+local MENU_REV = "2026-12-29-r293"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
