@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-4039"
+Menu.BuildTag = "B-4076"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -45066,11 +45066,13 @@ C.OUTLINE_HOLD_MS = 600
 -- while the model streams or fails to load. Launch Vehicle keeps the
 -- entity-less aim ring and rising chevrons.
 C.DP_ALPHA, C.DP_MODEL_MS, C.DP_MAX_TRIES, C.DP_AFTER_MS = 140, 4000, 3, 900
--- Shoot Vehicle view-line spawn and preview distance: 2.0 put the adder's body
--- around the camera (the preview filled the whole FOV and was unreadable).
--- 6.0 clears the camera and matches the other cam rows (spawnAtCam 6 m); the
--- preview and the real spawn read the same constant so the ghost stays exact.
+-- Shoot Vehicle view-line spawn distance: 2.0 put the adder's body around the
+-- camera; 6.0 clears the camera and matches the other cam rows (spawnAtCam
+-- 6 m). The preview ghost sits further down the same line (PREVIEW, 12 m) so
+-- the winding adder stays readable and never fills the FOV; the real spawn
+-- keeps the 6 m distance at click.
 C.SHOOT_VEHICLE_DIST = 6.0
+C.SHOOT_VEHICLE_PREVIEW = 12.0
 C.DP_RING_SEGS, C.DP_RADIUS_HELI, C.DP_RADIUS_PLANE, C.DP_RADIUS_VEH = 40, 5.0, 6.6, 3.4
 C.DP_RADIUS_BOAT, C.DP_RADIUS_TANK, C.DP_RADIUS_PROP, C.DP_RADIUS_DESTROY = 4.0, 4.6, 2.4, 5.4
 C.DP_RGB = { 0.235, 0.62, 1.0 }
@@ -45245,6 +45247,10 @@ FA.range = C.LISTEN_MAX
 FA.action = 1
 FA.targetMode = "manual"
 FA.choices = {}
+-- Inline selector suffix (" - [value]") is hidden in the default state and
+-- only appears once the operator has cycled that selector (pad key, mode key
+-- or choice key). Keyed by pad name, "targetMode", or action id.
+FA.selShown = {}
 FA.models = { plane = 1, tank = 1, boat = 1, prop = 1, destroy = 1 }
 FA.hoverPed = 0
 FA.hoverVeh = 0
@@ -45297,6 +45303,11 @@ FA.pinNet = 0
 FA.pinTag = nil
 FA.seatVeh = 0
 FA.dance = nil
+-- Operator ped hidden on the network for the seat window (H.netHide /
+-- H.netShow): the ghost spoofs the sector, but remote clients still attach the
+-- seat occupant to the chassis, so the ped needs the replicated invisible
+-- flag while the handoff holds the seat. 0 = not hidden.
+FA.netHidden = 0
 -- Menu steal job token (H.msv): the Online > Vehicle > Steal Vehicle action
 -- owns its own job outside the freecam; nil = no menu steal in flight.
 FA.msToken = nil
@@ -46774,6 +46785,7 @@ end
 
 H.setTargetMode = function(mode)
     FA.targetMode = (mode == "automatic") and "automatic" or "manual"
+    FA.selShown.targetMode = true
     H.toast(FA.targetMode == "automatic" and "Mode: Automatic (all players)"
         or "Mode: Manual (aimed target)")
     return FA.targetMode
@@ -46810,7 +46822,10 @@ H.cp=function(d)
     elseif a.pad=="heli" then
         FA.hi=((FA.hi-1+d)%#D.helis)+1
         Ts("Heli: "..H.pl(a))
+    else
+        return
     end
+    if ty(FA.selShown)=="table" then FA.selShown[a.pad]=true end
 end
 
 -- Choice rows (currently TP to) use Left/Right as an inline selector. The
@@ -46838,6 +46853,7 @@ H.cycleChoice = function(delta)
     local _, index = H.selectedChoice(action)
     index = ((index - 1 + delta) % count) + 1
     FA.choices[action.id] = index
+    if ty(FA.selShown)=="table" then FA.selShown[action.id]=true end
     H.toast(action.label .. ": " .. action.choices[index])
 end
 
@@ -47386,6 +47402,56 @@ H.soloClose = function()
     return true
 end
 
+-- Network invisibility for the operator ped during a seat handoff. The V2
+-- ghost spoofs the outgoing player sector, but a ped seated in a vehicle is
+-- rendered by remote clients from the seat attachment, so the ghost alone
+-- still showed the operator inside the targeted car (video 29/12, Break
+-- Wheels: the poseur saw the body at the car while the operator was back on
+-- the anchor). NetworkSetEntityInvisibleToNetwork marks the ped invisible to
+-- remote clients and SetEntityVisible hides it locally (the camera is on the
+-- freecam); both are cleared after the body is back and the ghost released.
+-- Residual: the replicated invisible flag for the seat window only.
+H.netHide = function()
+    local ped = PlayerPedId()
+    if not ped or ped == 0 or not DoesEntityExist(ped) then return false end
+    if FA.netHidden == ped then return true end
+    if type(NetworkSetEntityInvisibleToNetwork) == "function" then
+        pcall(NetworkSetEntityInvisibleToNetwork, ped, true)
+    end
+    if type(SetEntityVisible) == "function" then
+        pcall(SetEntityVisible, ped, false, false)
+    end
+    FA.netHidden = ped
+    return true
+end
+
+H.netShow = function()
+    local ped = FA.netHidden
+    local cur = PlayerPedId()
+    FA.netHidden = 0
+    if (type(ped) ~= "number" or ped == 0)
+        and (type(cur) ~= "number" or cur == 0) then
+        return false
+    end
+    if type(ped) == "number" and ped ~= 0 and DoesEntityExist(ped) then
+        if type(SetEntityVisible) == "function" then
+            pcall(SetEntityVisible, ped, true, false)
+        end
+        if type(NetworkSetEntityInvisibleToNetwork) == "function" then
+            pcall(NetworkSetEntityInvisibleToNetwork, ped, false)
+        end
+    end
+    if type(cur) == "number" and cur ~= 0 and cur ~= ped and DoesEntityExist(cur) then
+        if type(SetEntityVisible) == "function" then
+            pcall(SetEntityVisible, cur, true, false)
+        end
+        if type(NetworkSetEntityInvisibleToNetwork) == "function" then
+            pcall(NetworkSetEntityInvisibleToNetwork, cur, false)
+        end
+    end
+    return true
+end
+
 -- Kick row: the warp classic (r233, proven live) - passenger seat, ONE
 -- control request on the chassis (never on the pilot ped: a request on
 -- another player's ped was dropped by the server's sv_filterRequestControl=4
@@ -47551,6 +47617,7 @@ H.beginDance = function(veh, gen)
     -- released first: a frozen body cannot be seated cleanly.
     H.declareTeleport()
     H.releaseBody()
+    if type(H.netHide) == "function" then H.netHide() end
     H.soloOpen()
     if not H.takeSeat(veh, gen) then
         H.endDance()
@@ -47629,6 +47696,9 @@ H.endDance = function(keepChassis)
     if not (veh ~= 0 and veh == FA.tow) then
         H.soloClose()
     end
+    -- The seat relation is gone and the ghost is released: the operator ped
+    -- becomes visible again on the anchor, never inside the car.
+    if type(H.netShow) == "function" then H.netShow() end
     -- Exclusive-driver claim ends with the handoff: every row that took the
     -- claim through H.beginDance hands the wheel back to the game once the
     -- body is back on its baseline (H.sv keeps its own explicit clear order:
@@ -47821,6 +47891,7 @@ H.beginPassengerDance = function(veh, gen)
     end
     H.declareTeleport()
     H.releaseBody()
+    if type(H.netHide) == "function" then H.netHide() end
     -- Same Solo seat window as the driver handoff: the passenger warp and the
     -- write that follows are hidden from the players around; H.endDance
     -- closes it with the forced STOP.
@@ -48092,6 +48163,7 @@ H.sv=function(veh,gen)
         H.kickOwned(veh)
         H.declareTeleport()
         H.releaseBody()
+        if type(H.netHide) == "function" then H.netHide() end
         pc(SetPedIntoVehicle,Pp(),veh,-1)
         local clear,why=H.waitStealClear(veh,hadRemote,gen)
         if not clear then
@@ -48110,6 +48182,7 @@ H.sv=function(veh,gen)
         FA.bodyX,FA.bodyY,FA.bodyZ=x,y,z
         FA.bodyHeading,FA.bodyVeh,FA.bodySeat,FA.seatVeh,FA.dance=h,veh,-1,0,nil
         H.soloClose()
+        if type(H.netShow)=="function" then H.netShow() end
         Ts("Vehicle stolen")
         return true
     end
@@ -48152,6 +48225,7 @@ H.sv=function(veh,gen)
     -- drives away in the public session (forced STOP, never left solo).
     if FA.pinVeh==veh and FA.pinTag=="seat" then H.unpinVeh(veh) end
     H.soloClose()
+    if type(H.netShow)=="function" then H.netShow() end
     H.xdrClear(veh)
     Ts("Vehicle stolen")
     return true
@@ -49459,9 +49533,9 @@ end
 --   * Shoot Plane / Boat / Tank (cam): a ghost of the selected model at the
 --     exact H.spawnAtCam point - 6 m down the view line (+0 m / -1 m / +0.5 m)
 --     at camera yaw - tracked every frame as the camera moves and turns.
---   * Shoot Vehicle (cam): the adder ghost C.SHOOT_VEHICLE_DIST (6 m) down
+--   * Shoot Vehicle (cam): the adder ghost C.SHOOT_VEHICLE_PREVIEW (12 m) down
 --     the view line, aligned to the camera rotation (pitch/roll/yaw) exactly
---     like the real spawn.
+--     like the real spawn (which lands at C.SHOOT_VEHICLE_DIST, 6 m).
 --   * Spawn Objects / Destroy Map (prop): a ghost prop on the aim surface,
 --     ground-snapped like H.createProp, deleted through DeleteObject.
 --   * Launch Vehicle: the aimed chassis gets the landing ring and rising
@@ -49479,7 +49553,7 @@ D.dpFixed = {
     heli_rain = { id = "heli_rain", kind = "drop", model = "supervolito2", height = 30.0, radius = C.DP_RADIUS_HELI }, plane_rain = { id = "plane_rain", kind = "drop", model = "vestra", height = 30.0, radius = C.DP_RADIUS_PLANE },
     launch_veh = { id = "launch_veh", kind = "launch" }, shoot_plane = { id = "shoot_plane", kind = "cam", modelKind = "plane", radius = C.DP_RADIUS_PLANE },
     shoot_boat = { id = "shoot_boat", kind = "cam", modelKind = "boat", dz = -1.0, radius = C.DP_RADIUS_BOAT }, shoot_tank = { id = "shoot_tank", kind = "cam", modelKind = "tank", dz = 0.5, radius = C.DP_RADIUS_TANK },
-    shoot_vehicle = { id = "shoot_vehicle", kind = "cam", model = "adder", dist = C.SHOOT_VEHICLE_DIST, rot = true, radius = C.DP_RADIUS_VEH }, spawn_objects = { id = "spawn_objects", kind = "prop", modelKind = "prop", radius = C.DP_RADIUS_PROP },
+    shoot_vehicle = { id = "shoot_vehicle", kind = "cam", model = "adder", dist = C.SHOOT_VEHICLE_PREVIEW, rot = true, radius = C.DP_RADIUS_VEH }, spawn_objects = { id = "spawn_objects", kind = "prop", modelKind = "prop", radius = C.DP_RADIUS_PROP },
     destroy_map = { id = "destroy_map", kind = "prop", modelKind = "destroy", radius = C.DP_RADIUS_DESTROY },
 }
 H.dpSpec = function(id)
@@ -49488,7 +49562,7 @@ H.dpSpec = function(id)
 end
 
 -- Exact spawn point of the cam rows: the H.spawnAtCam view-line offset
--- (6 m, dz) or the Shoot Vehicle 2 m view-line offset (dist). H.dpPose
+-- (6 m, dz) or the Shoot Vehicle preview offset (dist = 12 m). H.dpPose
 -- mirrors the real spawn alignment: rotation (pitch, 0, yaw) for Shoot
 -- Vehicle, heading yaw for the plane/boat/tank spawns.
 H.dpCamPos = function(spec)
@@ -50533,6 +50607,7 @@ FA.stop = function(reason)
     -- The solo seat window is closed by clearTow / endDance above; this is the
     -- belt-and-braces close for a job killed mid-flight (forced STOP).
     pcall(H.soloClose)
+    pcall(H.netShow)
     -- Belt and braces for the migration pin: clearTow releases the tow link's
     -- pin, endDance the seat handoff's; a kept "hijack" pin (or anything left
     -- by a job killed mid-flight) is released here before the state reset.
@@ -50804,11 +50879,12 @@ H.render=function(now)
         if ad<=C.CAR_VISIBLE then
             local row=D.actions[i]
             local label=row.label
+            local shown=ty(FA.selShown)=="table" and FA.selShown or {}
             local choice=H.selectedChoice(row)
             local pad=row.pad and H.pl(row)
-            if choice~=nil then label=label.." - ["..choice.."]"
-            elseif row.mode then label=label..(FA.targetMode=="automatic" and " - [Automatic]" or " - [Manual]")
-            elseif pad then label=label.." - ["..pad.."]" end
+            if choice~=nil and shown[row.id] then label=label.." - ["..choice.."]"
+            elseif row.mode and shown.targetMode then label=label..(FA.targetMode=="automatic" and " - [Automatic]" or " - [Manual]")
+            elseif pad and shown[row.pad] then label=label.." - ["..pad.."]" end
             H.carRow(label,cx,baseY+d*line,C.CAR_SIZE*s,CAR_ALPHA[ad+1] or 0,i==FA.action)
         end
     end
@@ -76078,7 +76154,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-28-r289"
+local MENU_REV = "2026-12-29-r290"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
