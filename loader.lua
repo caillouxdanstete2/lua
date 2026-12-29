@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-4351"
+Menu.BuildTag = "B-4512"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -5722,16 +5722,13 @@ local function ToggleThrowVehicle(enable)
 
         -- Carry pose. The row's emote selector is read live: Left/Right
         -- changes .selected without firing onClick. Option 2 is the default
-        -- and plays the box-carry idle from the reference
-        -- (anim@heists@box_carry@ / idle) on the same rig; option 1 keeps
-        -- the previous hands-up idle.
+        -- and plays the vehicle overhead clip from the reference
+        -- (anim@mp_rollarcoaster / hands_up_idle_a_player_one, flag 50);
+        -- option 1 plays no carry animation.
         local ANIM_DICT = "anim@mp_rollarcoaster"
         local ANIM_NAME = "hands_up_idle_a_player_one"
-        local CARRYBOX_ANIM_DICT = "anim@heists@box_carry@"
-        local CARRYBOX_ANIM_NAME = "idle"
-        local CARRYBOX_ANIM_FLAG = 49
-        local HANDSUP_ANIM_FLAG = 50
-        local CARRYBOX_EMOTE_INDEX = 2
+        local CARRY_ANIM_FLAG = 50
+        local CARRY_EMOTE_INDEX = 2
         local GRAB_KEY = 38 -- E
         -- The car is carried above the player's head, not in the hand. The
         -- old hand rig put the chassis in front of the chest: it covered the
@@ -5827,18 +5824,18 @@ local function ToggleThrowVehicle(enable)
 
         local function selectedEmote()
             local row = throwVehicleRow()
-            if not row then return CARRYBOX_EMOTE_INDEX end
-            local selected = tonumber(row.selected) or CARRYBOX_EMOTE_INDEX
+            if not row then return CARRY_EMOTE_INDEX end
+            local selected = tonumber(row.selected) or CARRY_EMOTE_INDEX
             local options = row.options
             if type(options) == "table" then
                 local label = options[selected]
                 if label == "Sans emote" then return 1 end
                 if label == "Emote" then
-                    return CARRYBOX_EMOTE_INDEX
+                    return CARRY_EMOTE_INDEX
                 end
             end
-            if selected == CARRYBOX_EMOTE_INDEX then
-                return CARRYBOX_EMOTE_INDEX
+            if selected == CARRY_EMOTE_INDEX then
+                return CARRY_EMOTE_INDEX
             end
             return 1
         end
@@ -5862,20 +5859,27 @@ local function ToggleThrowVehicle(enable)
         -- sent only after the loaded check (or the first forced attempt), and
         -- no ClearPedTasks precedes it: the reference plays this clip as a
         -- secondary layer over the current task, and a same-frame clear has
-        -- no frame to settle before the new task is applied.
-        local function syncCarryEmote()
+        -- no frame to settle before the new task is applied. Selecting
+        -- "Sans emote" mid-carry stops only this animation task.
+        local function stopCarryAnim(ped)
+            if type(StopAnimTask) ~= "function" then return end
+            if type(ped) ~= "number" or ped == 0 then return end
+            pcall(StopAnimTask, ped, ANIM_DICT, ANIM_NAME, 1.0)
+        end
+
+        local function syncCarryEmote(ped)
             local choice = selectedEmote()
             if animEmote == choice then return end
+            local hadEmote = animEmote == CARRY_EMOTE_INDEX
             animEmote = choice
-            if choice == CARRYBOX_EMOTE_INDEX then
-                animDict, animName = CARRYBOX_ANIM_DICT, CARRYBOX_ANIM_NAME
-            else
-                animDict, animName = ANIM_DICT, ANIM_NAME
-            end
+            animDict, animName = ANIM_DICT, ANIM_NAME
             animReady = false
             lastAnimTaskAt = 0
             lastAnimRequestAt = 0
             animFirstRequestAt = 0
+            if choice ~= CARRY_EMOTE_INDEX and hadEmote then
+                stopCarryAnim(ped)
+            end
         end
 
         local function nowMs()
@@ -6020,16 +6024,14 @@ local function ToggleThrowVehicle(enable)
             pcall(ClearPedTasks, ped)
         end
 
-        -- Both clips share the reference's proven call: 8.0 blend in, -8.0
-        -- blend out, -1 duration, flag 50 (hold last frame + upper body +
-        -- secondary). Playback rate 1.0 matches the working No Clip repair
-        -- loop instead of the reference's frozen rate 0.
+        -- The vehicle overhead clip uses the reference's proven call: 8.0
+        -- blend in, -8.0 blend out, -1 duration, flag 50 (hold last frame +
+        -- upper body + move). Playback rate 1.0 matches the working No Clip
+        -- repair loop instead of the reference's frozen rate 0.
         local function playCarryAnim(ped)
-            local flag = animEmote == CARRYBOX_EMOTE_INDEX
-                and CARRYBOX_ANIM_FLAG or HANDSUP_ANIM_FLAG
             lastAnimTaskAt = nowMs()
             pcall(TaskPlayAnim, ped, animDict, animName,
-                8.0, -8.0, -1, flag, 1.0, false, false, false)
+                8.0, -8.0, -1, CARRY_ANIM_FLAG, 1.0, false, false, false)
         end
 
         local function requestAnimDict(now)
@@ -6057,7 +6059,8 @@ local function ToggleThrowVehicle(enable)
         -- already playing, the attempt is skipped so it is never restarted.
         local function updateCarryAnim(ped)
             local now = nowMs()
-            syncCarryEmote()
+            syncCarryEmote(ped)
+            if animEmote ~= CARRY_EMOTE_INDEX then return end
 
             if not animReady then
                 local loaded = false
@@ -6878,11 +6881,13 @@ local function ToggleThrowVehicle(enable)
             heldEntity = entity
             nextControlRequestAt = 0
             animEmote = nil
-            syncCarryEmote()
+            syncCarryEmote(ped)
             animReady = false
             lastAnimTaskAt = 0
             lastAnimRequestAt = 0
-            requestAnimDict(nowMs())
+            if animEmote == CARRY_EMOTE_INDEX then
+                requestAnimDict(nowMs())
+            end
             carryMinZ = -0.6
             carryOffsetZ = carryHeight(ped, entity)
             invalidatePreview()
@@ -49590,6 +49595,7 @@ end
 --   * Shoot Plane / Boat / Tank (cam): a ghost of the selected model at the
 --     exact H.spawnAtCam point - 6 m down the view line (+0 m / -1 m / +0.5 m)
 --     at camera yaw - tracked every frame as the camera moves and turns.
+--     Ghost only: no blue zone / ring is drawn for these rows (noZone).
 --   * Shoot Vehicle (cam): the adder ghost C.SHOOT_VEHICLE_PREVIEW (12 m) down
 --     the view line, aligned to the camera rotation (pitch/roll/yaw) exactly
 --     like the real spawn (which lands at C.SHOOT_VEHICLE_DIST, 6 m). Ghost
@@ -49609,8 +49615,8 @@ end
 -- preview can never become another row's target.
 D.dpFixed = {
     heli_rain = { id = "heli_rain", kind = "drop", model = "supervolito2", height = 30.0, radius = C.DP_RADIUS_HELI }, plane_rain = { id = "plane_rain", kind = "drop", model = "vestra", height = 30.0, radius = C.DP_RADIUS_PLANE },
-    launch_veh = { id = "launch_veh", kind = "launch" }, shoot_plane = { id = "shoot_plane", kind = "cam", modelKind = "plane", radius = C.DP_RADIUS_PLANE },
-    shoot_boat = { id = "shoot_boat", kind = "cam", modelKind = "boat", dz = -1.0, radius = C.DP_RADIUS_BOAT }, shoot_tank = { id = "shoot_tank", kind = "cam", modelKind = "tank", dz = 0.5, radius = C.DP_RADIUS_TANK },
+    launch_veh = { id = "launch_veh", kind = "launch" }, shoot_plane = { id = "shoot_plane", kind = "cam", modelKind = "plane", radius = C.DP_RADIUS_PLANE, noZone = true },
+    shoot_boat = { id = "shoot_boat", kind = "cam", modelKind = "boat", dz = -1.0, radius = C.DP_RADIUS_BOAT, noZone = true }, shoot_tank = { id = "shoot_tank", kind = "cam", modelKind = "tank", dz = 0.5, radius = C.DP_RADIUS_TANK, noZone = true },
     shoot_vehicle = { id = "shoot_vehicle", kind = "cam", model = "adder", dist = C.SHOOT_VEHICLE_PREVIEW, rot = true, radius = C.DP_RADIUS_VEH, noZone = true }, spawn_objects = { id = "spawn_objects", kind = "prop", modelKind = "prop", radius = C.DP_RADIUS_PROP },
     destroy_map = { id = "destroy_map", kind = "prop", modelKind = "destroy", radius = C.DP_RADIUS_DESTROY },
 }
@@ -76220,7 +76226,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-29-r294"
+local MENU_REV = "2026-12-29-r296"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -84045,6 +84051,1153 @@ end)()
 end
 
 -- ---------------------------------------------------------------------------
+-- SYNAPSE PORT
+--
+-- Features ported from the Synapse source: self/movement, vehicle, target
+-- actions, voice exploits, visuals, weapons and world extras. Rows live in
+-- the Lumia tabs and in Exploit > Voice. Every loop is driven by O.every and
+-- checks its own flag first, so nothing runs while the feature is off.
+-- ---------------------------------------------------------------------------
+local function installSynapsePort()
+    if type(Menu) ~= "table" or type(Menu.Categories) ~= "table" then return false end
+
+    if type(O.tasks) == "table" then
+        for i = #O.tasks, 1, -1 do
+            local task = O.tasks[i]
+            if task and type(task.name) == "string" and task.name:sub(1, 4) == "syn_" then
+                table.remove(O.tasks, i)
+            end
+        end
+    end
+
+    local SP = {
+        flags = {}, vals = {}, items = {},
+        asteroids = {}, sirenVeh = nil,
+        cam = nil, camMode = nil, fireReady = false,
+        detectorRunning = false, hiddenWeapon = 0, lastDoubleTap = 0,
+    }
+    local previous = Menu.__vgdSynapse
+    if type(previous) == "table" and type(previous.cleanup) == "function" then
+        pcall(previous.cleanup)
+    end
+    Menu.__vgdSynapse = SP
+
+    function SP.cleanup()
+        local ped = 0
+        pcall(function() ped = PlayerPedId() end)
+        if ped and ped ~= 0 then
+            pcall(SetPedCapsule, ped, 0.3)
+            pcall(SetPedMoveRateOverride, ped, 1.0)
+            pcall(SetEntityRotation, ped, 0.0, 0.0, 0.0, 1, true)
+            pcall(GivePlayerRagdollControl, PlayerId(), false)
+            pcall(SetPedCanRagdoll, ped, true)
+            local okV, veh = pcall(GetVehiclePedIsIn, ped, false)
+            if okV and type(veh) == "number" and veh ~= 0 then
+                pcall(SetVehicleReduceGrip, veh, false)
+            end
+        end
+        pcall(SetRunSprintMultiplierForPlayer, PlayerId(), 1.0)
+        pcall(SetForcePedFootstepsTracks, false)
+        pcall(SetForceVehicleTrails, false)
+        if SP.hiddenWeapon and SP.hiddenWeapon ~= 0 then
+            pcall(SetEntityVisible, SP.hiddenWeapon, true, false)
+            pcall(SetEntityAlpha, SP.hiddenWeapon, 255, false)
+            SP.hiddenWeapon = 0
+        end
+        if SP.sirenVeh then
+            pcall(DeleteEntity, SP.sirenVeh)
+            SP.sirenVeh = nil
+        end
+        for _, obj in ipairs(SP.asteroids or {}) do
+            pcall(DeleteEntity, obj)
+        end
+        SP.asteroids = {}
+        if SP.cam then
+            pcall(DestroyCam, SP.cam, false)
+            SP.cam = nil
+        end
+        if SP.camMode then
+            pcall(RenderScriptCams, false, false, 0, true, 0)
+            pcall(SetFocusEntity, PlayerPedId())
+            SP.camMode = nil
+        end
+        for k in pairs(SP.flags) do SP.flags[k] = false end
+    end
+
+    local function SynTab(categoryName, tabName)
+        if type(Menu.FindTab) == "function" then
+            local ok, tab = pcall(Menu.FindTab, categoryName, tabName)
+            if ok and type(tab) == "table" then return tab end
+        end
+        for _, category in ipairs(Menu.Categories or {}) do
+            if category.name == categoryName and type(category.tabs) == "table" then
+                for _, tab in ipairs(category.tabs) do
+                    if tab.name == tabName then return tab end
+                end
+            end
+        end
+        return nil
+    end
+
+    local lumiaSelf = SynTab("Lumia", "Self")
+    local lumiaVehicle = SynTab("Lumia", "Vehicle")
+    local lumiaOnline = SynTab("Lumia", "Online")
+    local lumiaMisc = SynTab("Lumia", "Misc")
+    local voiceTab = SynTab("Exploit", "Voice")
+
+    for _, tab in ipairs({ lumiaSelf, lumiaVehicle, lumiaOnline, lumiaMisc, voiceTab }) do
+        if type(tab) == "table" and type(tab.items) == "table" then
+            for i = #tab.items, 1, -1 do
+                local item = tab.items[i]
+                if type(item) == "table" and item.__syn then
+                    table.remove(tab.items, i)
+                end
+            end
+        end
+    end
+
+    local function SynAppend(tab, item)
+        item.__syn = true
+        if tab and type(tab.items) == "table" then
+            tab.items[#tab.items + 1] = item
+        end
+        return item
+    end
+
+    local function SynSep(tab, text)
+        return SynAppend(tab, { name = "", isSeparator = true, separatorText = text })
+    end
+
+    local function SynToggle(tab, key, name, handler)
+        local row
+        row = {
+            name = name, type = "toggle", value = false,
+            onClick = function(value)
+                local on = value == true
+                local ok, result = pcall(handler, on)
+                if not ok then
+                    O.log("synapse %s: %s", key, tostring(result))
+                    on = false
+                elseif result ~= nil then
+                    on = result == true
+                end
+                SP.flags[key] = on
+                row.value = on
+                return on
+            end,
+        }
+        SP.flags[key] = false
+        SP.items[key] = row
+        return SynAppend(tab, row)
+    end
+
+    local function SynAction(tab, key, name, handler)
+        local row = {
+            name = name, type = "action",
+            onClick = function()
+                local ok, err = pcall(handler)
+                if not ok then O.log("synapse action %s: %s", key, tostring(err)) end
+            end,
+        }
+        SP.items[key] = row
+        return SynAppend(tab, row)
+    end
+
+    local function SynSlider(tab, key, name, value, minV, maxV, step, handler)
+        local row
+        row = {
+            name = name, type = "slider", value = value,
+            min = minV, max = maxV, step = step,
+            onClick = function(v)
+                v = tonumber(v) or value
+                if v < minV then v = minV end
+                if v > maxV then v = maxV end
+                row.value = v
+                SP.vals[key] = v
+                if handler then
+                    local ok, err = pcall(handler, v)
+                    if not ok then O.log("synapse slider %s: %s", key, tostring(err)) end
+                end
+                return v
+            end,
+        }
+        SP.vals[key] = value
+        SP.items[key] = row
+        return SynAppend(tab, row)
+    end
+
+    local function SynSelector(tab, key, name, options, selected)
+        local row = {
+            name = name, type = "selector", options = options,
+            selected = selected or 1,
+        }
+        SP.items[key] = row
+        return SynAppend(tab, row)
+    end
+
+    local function SynTarget()
+        local sid = tonumber(Menu.SelectedPlayer)
+        if not sid then return 0, 0 end
+        for _, player in ipairs(GetActivePlayers() or {}) do
+            if GetPlayerServerId(player) == sid then
+                local ped = GetPlayerPed(player)
+                if DoesEntityExist(ped) then return ped, player end
+            end
+        end
+        return 0, 0
+    end
+
+    local function SynLoadModel(hash)
+        if type(hash) ~= "number" or hash == 0 then return false end
+        if HasModelLoaded(hash) then return true end
+        RequestModel(hash)
+        local deadline = GetGameTimer() + 3000
+        while not HasModelLoaded(hash) and GetGameTimer() < deadline do
+            Wait(10)
+            RequestModel(hash)
+        end
+        return HasModelLoaded(hash) == true
+    end
+
+    local function SynCamRay(distance)
+        local cam = GetGameplayCamCoord()
+        local rot = GetGameplayCamRot(2)
+        local rz = math.rad(rot.z)
+        local rx = math.rad(rot.x)
+        local dx = -math.sin(rz) * math.abs(math.cos(rx))
+        local dy = math.cos(rz) * math.abs(math.cos(rx))
+        local dz = math.sin(rx)
+        local tx = cam.x + dx * distance
+        local ty = cam.y + dy * distance
+        local tz = cam.z + dz * distance
+        local ok, handle = pcall(StartShapeTestRay, cam.x, cam.y, cam.z, tx, ty, tz, -1, PlayerPedId(), 1)
+        if ok and type(handle) == "number" and handle ~= 0 then
+            local rok, _, hit, endCoords = pcall(GetShapeTestResult, handle)
+            if rok and hit and endCoords then
+                local ex, ey, ez = endCoords.x, endCoords.y, endCoords.z
+                if type(ex) == "number" and type(ey) == "number" and type(ez) == "number"
+                    and (ex ~= 0.0 or ey ~= 0.0 or ez ~= 0.0) then
+                    return ex, ey, ez
+                end
+            end
+        end
+        return tx, ty, tz
+    end
+
+    local function SynDrawHudText(text, x, y)
+        pcall(SetTextFont, 4)
+        pcall(SetTextScale, 0.3, 0.3)
+        pcall(SetTextColour, 255, 255, 255, 255)
+        pcall(SetTextCentre, false)
+        pcall(SetTextOutline, 0)
+        pcall(SetTextEntry, "STRING")
+        pcall(AddTextComponentString, tostring(text))
+        pcall(DrawText, x, y)
+    end
+
+    function SP.detectorLoop()
+        if SP.detectorRunning then return end
+        SP.detectorRunning = true
+        Citizen.CreateThread(function()
+            while SP.flags.roadDetector or SP.flags.vehicleDetector do
+                if SP.flags.roadDetector then
+                    local okC, c = pcall(GetEntityCoords, PlayerPedId())
+                    if okC and c then
+                        local streetHash = 0
+                        local okStreet, street = pcall(GetStreetNameAtCoord, c.x, c.y, c.z)
+                        if okStreet and type(street) == "number" then streetHash = street end
+                        local roadName = ""
+                        if streetHash ~= 0 then
+                            local okName, name = pcall(GetStreetNameFromHashKey, streetHash)
+                            if okName and type(name) == "string" then roadName = name end
+                        end
+                        if roadName == "" then roadName = "Unknown road" end
+                        pcall(DrawRect, 0.21 + 0.01, 0.798, 0.1, 0.025, 0, 0, 0, 200)
+                        pcall(DrawRect, 0.161 + 0.01, 0.798, 0.003, 0.025, 8, 105, 204, 200)
+                        SynDrawHudText(roadName, 0.175, 0.785)
+                    end
+                end
+                if SP.flags.vehicleDetector then
+                    local veh = 0
+                    pcall(function() veh = GetVehiclePedIsIn(PlayerPedId(), false) end)
+                    if veh and veh ~= 0 then
+                        local model = GetEntityModel(veh)
+                        local okModel, display = pcall(GetDisplayNameFromVehicleModel, model)
+                        if okModel and type(display) == "string"
+                            and display ~= "" and display ~= "CARNOTFOUND" then
+                            pcall(DrawRect, 0.21 + 0.01, 0.798 + 0.027, 0.1, 0.025, 0, 0, 0, 200)
+                            pcall(DrawRect, 0.161 + 0.01, 0.798 + 0.027, 0.003, 0.025, 8, 105, 204, 200)
+                            local maxSpeed = 0.0
+                            local okSpeed, ms = pcall(GetVehicleEstimatedMaxSpeed, veh)
+                            if okSpeed and type(ms) == "number" then maxSpeed = ms end
+                            local mph = tonumber(string.format("%.2f", maxSpeed * 1.60934)) or 0.0
+                            SynDrawHudText(display .. " | Max speed: " .. tostring(mph * 2) .. "mph",
+                                0.175, 0.785 + 0.027)
+                        end
+                    end
+                end
+                Wait(0)
+            end
+            SP.detectorRunning = false
+        end)
+    end
+
+    local SYNAPSE_WEAPONS = {
+        "WEAPON_PISTOL", "WEAPON_PISTOL_MK2", "WEAPON_COMBATPISTOL", "WEAPON_APPISTOL", "WEAPON_REVOLVER", "WEAPON_REVOLVER_MK2",
+        "WEAPON_DOUBLEACTION", "WEAPON_PISTOL50", "WEAPON_SNSPISTOL", "WEAPON_SNSPISTOL_MK2", "WEAPON_HEAVYPISTOL", "WEAPON_VINTAGEPISTOL",
+        "WEAPON_STUNGUN", "WEAPON_FLAREGUN", "WEAPON_MARKSMANPISTOL", "WEAPON_KNIFE", "WEAPON_KNUCKLE", "WEAPON_NIGHTSTICK",
+        "WEAPON_HAMMER", "WEAPON_BAT", "WEAPON_GOLFCLUB", "WEAPON_CROWBAR", "WEAPON_BOTTLE", "WEAPON_DAGGER",
+        "WEAPON_HATCHET", "WEAPON_MACHETE", "WEAPON_FLASHLIGHT", "WEAPON_SWITCHBLADE", "WEAPON_POOLCUE", "WEAPON_PIPEWRENCH",
+        "WEAPON_MICROSMG", "WEAPON_MINISMG", "WEAPON_SMG", "WEAPON_SMG_MK2", "WEAPON_ASSAULTSMG", "WEAPON_COMBATPDW",
+        "WEAPON_GUSENBERG", "WEAPON_MACHINEPISTOL", "WEAPON_MG", "WEAPON_COMBATMG", "WEAPON_COMBATMG_MK2", "WEAPON_ASSAULTRIFLE",
+        "WEAPON_ASSAULTRIFLE_MK2", "WEAPON_CARBINERIFLE", "WEAPON_CARBINERIFLE_MK2", "WEAPON_ADVANCEDRIFLE", "WEAPON_SPECIALCARBINE", "WEAPON_SPECIALCARBINE_MK2",
+        "WEAPON_BULLPUPRIFLE", "WEAPON_BULLPUPRIFLE_MK2", "WEAPON_COMPACTRIFLE", "WEAPON_PUMPSHOTGUN", "WEAPON_PUMPSHOTGUN_MK2", "WEAPON_SWEEPERSHOTGUN",
+        "WEAPON_SAWNOFFSHOTGUN", "WEAPON_BULLPUPSHOTGUN", "WEAPON_ASSAULTSHOTGUN", "WEAPON_MUSKET", "WEAPON_HEAVYSHOTGUN", "WEAPON_DBSHOTGUN",
+        "WEAPON_SNIPERRIFLE", "WEAPON_HEAVYSNIPER", "WEAPON_HEAVYSNIPER_MK2", "WEAPON_MARKSMANRIFLE", "WEAPON_MARKSMANRIFLE_MK2", "WEAPON_GRENADELAUNCHER",
+        "WEAPON_GRENADELAUNCHER_SMOKE", "WEAPON_RPG", "WEAPON_MINIGUN", "WEAPON_FIREWORK", "WEAPON_RAILGUN", "WEAPON_HOMINGLAUNCHER",
+        "WEAPON_COMPACTLAUNCHER", "WEAPON_GRENADE", "WEAPON_STICKYBOMB", "WEAPON_PROXMINE", "WEAPON_BZGAS", "WEAPON_SMOKEGRENADE",
+        "WEAPON_MOLOTOV", "WEAPON_FIREEXTINGUISHER", "WEAPON_PETROLCAN", "WEAPON_SNOWBALL", "WEAPON_FLARE", "WEAPON_BALL",
+    }
+
+    local SYNAPSE_EXTENDED_CLIPS = {
+        0xED265A1C, 0xD67B4F2D, 0x249A17D5, 0xD9D3AC92, 0x7B0033B3,
+        0x64F9C62B, 0xCE8C0772, 0x5ED6C128, 0x33BA12E8, 0x81786CA9,
+        0x10E6BA2B, 0x350966FB, 0xBB46E417, 0x937ED0B7, 0xB9835B2E,
+        0xB92C6979, 0x334A5203, 0x86BD7F72, 0x971CF6FD, 0xB1214F9B,
+        0x91109691, 0x8EC1C979, 0x7C8BD10E, 0xB3688B0F, 0xEFB00628,
+        0xDE1FA12C, 0xD12ACA6F, 0x5DD5DBD5, 0x59FF9BF8, 0x684ACE42,
+        0x82158B47, 0xD6C59CD6, 0x17DF42E9, 0xEAC8C270, 0xE6CFD1AA,
+        0x2CD8FF9D, 0xCCFD2AC5,
+    }
+
+    -- -----------------------------------------------------------------------
+    -- SELF
+    -- -----------------------------------------------------------------------
+    SynSep(lumiaSelf, "Synapse - Movement")
+
+    SynToggle(lumiaSelf, "antiAfk", "Anti AFK", function(on)
+        local ped = PlayerPedId()
+        if not DoesEntityExist(ped) then return false end
+        if on then
+            local veh = GetVehiclePedIsIn(ped, false)
+            if veh and veh ~= 0 then
+                pcall(TaskVehicleDriveWander, ped, veh, 40.0, 0)
+            else
+                pcall(TaskWanderStandard, ped, 10.0, 10)
+            end
+        else
+            pcall(ClearPedTasks, ped)
+        end
+        return on
+    end)
+
+    SynToggle(lumiaSelf, "superman", "Superman", function(on)
+        if not on then
+            pcall(GivePlayerRagdollControl, PlayerId(), false)
+            pcall(SetPedCanRagdoll, PlayerPedId(), true)
+        end
+        return on
+    end)
+
+    SynToggle(lumiaSelf, "flash", "The Flash", function(on)
+        if not on then
+            pcall(SetPedMoveRateOverride, PlayerPedId(), 1.0)
+        end
+        return on
+    end)
+
+    SynToggle(lumiaSelf, "onePunch", "One Punch", function(on)
+        if not on then
+            local god = false
+            local lumia = Menu.__vgdLumia
+            if type(lumia) == "table" and type(lumia.self) == "table" then
+                god = lumia.self.god == true
+            end
+            if not god then pcall(SetEntityInvincible, PlayerPedId(), false) end
+        end
+        return on
+    end)
+
+    SynToggle(lumiaSelf, "fireBreath", "Fire Breath", function(on)
+        if not on then SP.fireReady = false end
+        return on
+    end)
+
+    SynToggle(lumiaSelf, "superJump", "Super Jump", function(on) return on end)
+
+    SynToggle(lumiaSelf, "slideMode", "Slide Mode", function(on) return on end)
+    SynSlider(lumiaSelf, "slideSpeed", "Slide Speed", 13.0, 8.0, 75.0, 1.0)
+
+    SynToggle(lumiaSelf, "tpLook", "TP Where Looking", function(on) return on end)
+
+    SynToggle(lumiaSelf, "fastRun", "Fast Run", function(on)
+        if not on then pcall(SetRunSprintMultiplierForPlayer, PlayerId(), 1.0) end
+        return on
+    end)
+    SynSlider(lumiaSelf, "fastRunSpeed", "Fast Run Speed", 1.5, 0.0, 1.5, 0.05)
+
+    -- -----------------------------------------------------------------------
+    -- VEHICLE
+    -- -----------------------------------------------------------------------
+    SynSep(lumiaVehicle, "Synapse - Vehicle")
+
+    SynToggle(lumiaVehicle, "drift", "Drift Mode", function(on)
+        if not on then
+            local ped = PlayerPedId()
+            local veh = GetVehiclePedIsIn(ped, false)
+            if veh and veh ~= 0 then pcall(SetVehicleReduceGrip, veh, false) end
+        end
+        return on
+    end)
+
+    SynToggle(lumiaVehicle, "wheelie", "Always Wheelie", function(on) return on end)
+    SynToggle(lumiaVehicle, "sticky", "Sticky Car", function(on) return on end)
+
+    -- -----------------------------------------------------------------------
+    -- ONLINE (target actions)
+    -- -----------------------------------------------------------------------
+    SynSep(lumiaOnline, "Synapse - Player Actions")
+
+    SynAction(lumiaOnline, "ppHead", "PP on Head", function()
+        local ped = SynTarget()
+        if ped == 0 then return end
+        Citizen.CreateThread(function()
+            local model = GetHashKey("prop_container_ld_pu")
+            if not SynLoadModel(model) then return end
+            local target = SynTarget()
+            if target == 0 then
+                SetModelAsNoLongerNeeded(model)
+                return
+            end
+            local bone = GetPedBoneIndex(target, 0)
+            local offsets = {
+                { 0.0, 0.0, 3.0 }, { 2.5, 0.0, 3.0 }, { -2.5, 0.0, 3.0 },
+                { 0.0, 0.0, 5.5 }, { 0.0, 0.0, 8.0 }, { 0.0, 0.0, 10.5 },
+            }
+            local c = GetEntityCoords(target)
+            for i = 1, #offsets do
+                local o = offsets[i]
+                local obj = CreateObject(model, c.x, c.y, c.z, true, true, false)
+                if DoesEntityExist(obj) then
+                    AttachEntityToEntity(obj, target, bone, o[1], o[2], o[3],
+                        0.0, 90.0, 0.0, false, false, false, false, 2, true)
+                end
+            end
+            SetModelAsNoLongerNeeded(model)
+        end)
+    end)
+
+    SynAction(lumiaOnline, "bodyguards", "Spawn Bodyguards", function()
+        local first = SynTarget()
+        if first == 0 then return end
+        Citizen.CreateThread(function()
+            local model = GetHashKey("ig_fbisuit_01")
+            if not SynLoadModel(model) then return end
+            local target, targetPlayer = SynTarget()
+            if target == 0 then
+                SetModelAsNoLongerNeeded(model)
+                return
+            end
+            local playerGroup = 0
+            if targetPlayer and targetPlayer ~= 0 then
+                local okG, grp = pcall(GetPlayerGroup, targetPlayer)
+                if okG and type(grp) == "number" then playerGroup = grp end
+            end
+            local playerHash = GetHashKey("PLAYER")
+            for i = 1, 4 do
+                local c = GetEntityCoords(target)
+                local guard = CreatePed(21, model, c.x + (i * 0.8), c.y, c.z, 0.0, true, true)
+                if DoesEntityExist(guard) then
+                    local rel = 0
+                    local okRel, r = pcall(GetPedRelationshipGroupHash, guard)
+                    if okRel and type(r) == "number" then rel = r end
+                    if playerGroup ~= 0 then
+                        pcall(SetPedAsGroupMember, guard, playerGroup)
+                    end
+                    pcall(SetPedNeverLeavesGroup, guard, true)
+                    if rel ~= 0 then
+                        pcall(SetRelationshipBetweenGroups, 0, playerHash, rel)
+                        pcall(SetRelationshipBetweenGroups, 0, rel, playerHash)
+                        pcall(SetRelationshipBetweenGroups, 1, playerHash, rel)
+                        pcall(SetRelationshipBetweenGroups, 1, rel, playerHash)
+                    end
+                    pcall(SetCanAttackFriendly, guard, false, false)
+                    pcall(TaskFollowToOffsetOfEntity, guard, target, 0.0, 0.0, 0.0, 30.0, -1, 50.0, 1)
+                end
+            end
+            SetModelAsNoLongerNeeded(model)
+        end)
+    end)
+
+    SynAction(lumiaOnline, "copyVeh", "Copy Vehicle", function()
+        local target = SynTarget()
+        if target == 0 then return end
+        local veh = GetVehiclePedIsIn(target, false)
+        if not veh or veh == 0 then return end
+        local model = GetEntityModel(veh)
+        if not (IsModelValid(model) and IsModelAVehicle(model)) then return end
+        Citizen.CreateThread(function()
+            if not SynLoadModel(model) then return end
+            local me = PlayerPedId()
+            local c = GetEntityCoords(me)
+            local copy = CreateVehicle(model, c.x, c.y, c.z, GetEntityHeading(me), true, false)
+            if DoesEntityExist(copy) then
+                pcall(SetPedIntoVehicle, me, copy, -1)
+            end
+            SetModelAsNoLongerNeeded(model)
+        end)
+    end)
+
+    local function SynMoveAll(kind)
+        local target = SynTarget()
+        if target == 0 then return end
+        local c = GetEntityCoords(target)
+        local me = PlayerPedId()
+        local findFirst, findNext, endFind
+        if kind == "ped" then
+            findFirst, findNext, endFind = FindFirstPed, FindNextPed, EndFindPed
+        elseif kind == "object" then
+            findFirst, findNext, endFind = FindFirstObject, FindNextObject, EndFindObject
+        else
+            return
+        end
+        if type(findFirst) ~= "function" or type(findNext) ~= "function"
+            or type(endFind) ~= "function" then
+            return
+        end
+        local handle, entity = findFirst()
+        if not handle then return end
+        local success
+        local count = 0
+        repeat
+            count = count + 1
+            if entity and entity ~= 0 and entity ~= me and entity ~= target
+                and DoesEntityExist(entity) then
+                local allowed = true
+                if kind == "ped" then
+                    local okP, isPlayer = pcall(IsPedAPlayer, entity)
+                    if okP and isPlayer then allowed = false end
+                end
+                if allowed then
+                    pcall(SetEntityCoords, entity, c.x, c.y, c.z, false, false, false, false)
+                end
+            end
+            success, entity = findNext(handle)
+        until not success or count > 400
+        pcall(endFind, handle)
+    end
+
+    SynAction(lumiaOnline, "tpPeds", "TP All Peds to Player", function()
+        SynMoveAll("ped")
+    end)
+    SynAction(lumiaOnline, "tpObjects", "TP All Objects to Player", function()
+        SynMoveAll("object")
+    end)
+
+    SynToggle(lumiaOnline, "sirens", "Sirens on Player", function(on)
+        if not on and SP.sirenVeh then
+            pcall(DeleteEntity, SP.sirenVeh)
+            SP.sirenVeh = nil
+        end
+        return on
+    end)
+
+    SynAction(lumiaOnline, "heliDriveby", "Heli Driveby", function()
+        local first = SynTarget()
+        if first == 0 then return end
+        Citizen.CreateThread(function()
+            local heliModel = GetHashKey("frogger")
+            local pedModel = GetHashKey("a_m_m_eastsa_01")
+            if not SynLoadModel(heliModel) then return end
+            if not SynLoadModel(pedModel) then
+                SetModelAsNoLongerNeeded(heliModel)
+                return
+            end
+            local target = SynTarget()
+            if target == 0 then
+                SetModelAsNoLongerNeeded(heliModel)
+                SetModelAsNoLongerNeeded(pedModel)
+                return
+            end
+            local c = GetEntityCoords(target)
+            local heli = CreateVehicle(heliModel, c.x, c.y, c.z + 35.0, 0.0, true, true)
+            if heli and heli ~= 0 and DoesEntityExist(heli) then
+                local pilot = CreatePedInsideVehicle(heli, 4, pedModel, -1, true, true)
+                local gunner1 = CreatePedInsideVehicle(heli, 4, pedModel, 1, true, true)
+                local gunner2 = CreatePedInsideVehicle(heli, 4, pedModel, 2, true, true)
+                local playerHash = GetHashKey("PLAYER")
+                for _, occupant in ipairs({ pilot, gunner1, gunner2 }) do
+                    if occupant and occupant ~= 0 and DoesEntityExist(occupant) then
+                        pcall(SetEntityInvincible, occupant, true)
+                        pcall(GiveWeaponToPed, occupant, GetHashKey("WEAPON_ASSAULTRIFLE"), 250, false, true)
+                        local rel = 0
+                        local okRel, r = pcall(GetPedRelationshipGroupHash, occupant)
+                        if okRel and type(r) == "number" then rel = r end
+                        if rel ~= 0 then
+                            pcall(SetRelationshipBetweenGroups, 5, rel, playerHash)
+                            pcall(SetRelationshipBetweenGroups, 5, playerHash, rel)
+                        end
+                    end
+                end
+                if pilot and pilot ~= 0 and DoesEntityExist(pilot) then
+                    pcall(TaskVehicleChase, pilot, target)
+                end
+                for _, gunner in ipairs({ gunner1, gunner2 }) do
+                    if gunner and gunner ~= 0 and DoesEntityExist(gunner) then
+                        pcall(TaskCombatPed, gunner, target, 0, 16)
+                    end
+                end
+            end
+            SetModelAsNoLongerNeeded(heliModel)
+            SetModelAsNoLongerNeeded(pedModel)
+        end)
+    end)
+
+    SynToggle(lumiaOnline, "vehicleFly", "Make Vehicle Fly", function(on) return on end)
+
+    SynSelector(lumiaOnline, "killWeapon", "Kill Weapon", SYNAPSE_WEAPONS, 1)
+    SynAction(lumiaOnline, "killWeaponAction", "Kill With Weapon", function()
+        local target = SynTarget()
+        if target == 0 then return end
+        local row = SP.items.killWeapon
+        local wep = SYNAPSE_WEAPONS[(row and row.selected) or 1] or "WEAPON_PISTOL"
+        Citizen.CreateThread(function()
+            local model = GetHashKey("mp_m_freemode_01")
+            if not SynLoadModel(model) then return end
+            local ped = SynTarget()
+            if ped == 0 then
+                SetModelAsNoLongerNeeded(model)
+                return
+            end
+            local c = GetEntityCoords(ped)
+            local shooter = CreatePed(4, model, c.x, c.y, c.z - 40.0, 0.0, true, true)
+            if DoesEntityExist(shooter) then
+                pcall(ShootSingleBulletBetweenCoords,
+                    c.x, c.y, c.z,
+                    c.x, c.y, c.z + 2.0,
+                    1.0, 1, GetHashKey(wep), shooter, true, false, -1.0)
+                pcall(DeleteEntity, shooter)
+            end
+            SetModelAsNoLongerNeeded(model)
+        end)
+    end)
+
+    -- -----------------------------------------------------------------------
+    -- VOICE / SESSION (Exploit > Voice)
+    -- -----------------------------------------------------------------------
+    SynSep(voiceTab, "Synapse - Voice Exploits")
+
+    SynAction(voiceTab, "soloSession", "Solo Session (Voice)", function()
+        pcall(NetworkSessionEnd, 0, 1)
+    end)
+    SynAction(voiceTab, "clearProximity", "Remove Voice Proximity", function()
+        pcall(NetworkClearVoiceProximityOverride)
+    end)
+    SynAction(voiceTab, "voiceTimeout", "Extend Voice Session", function()
+        pcall(NetworkSessionVoiceSetTimeout, 30000)
+    end)
+    SynAction(voiceTab, "freezeMic", "Freeze Microphone", function()
+        pcall(FreezeMicrophone)
+    end)
+
+    -- -----------------------------------------------------------------------
+    -- MISC: visuals, world, time, detectors, extras, weapon
+    -- -----------------------------------------------------------------------
+    SynSep(lumiaMisc, "Synapse - Visuals")
+
+    SynToggle(lumiaMisc, "worldColour", "World Colour", function(on) return on end)
+    SynSlider(lumiaMisc, "wcR", "WC Red", 255, 0, 255, 1)
+    SynSlider(lumiaMisc, "wcG", "WC Green", 255, 0, 255, 1)
+    SynSlider(lumiaMisc, "wcB", "WC Blue", 255, 0, 255, 1)
+    SynSlider(lumiaMisc, "wcRange", "WC Range", 999, 10, 999, 1)
+    SynSlider(lumiaMisc, "wcShadow", "WC Intensity", 3.0, 1.0, 10.0, 0.5)
+
+    SynSlider(lumiaMisc, "hudR", "HUD Red", 255, 0, 255, 1)
+    SynSlider(lumiaMisc, "hudG", "HUD Green", 0, 0, 255, 1)
+    SynSlider(lumiaMisc, "hudB", "HUD Blue", 0, 0, 255, 1)
+    SynAction(lumiaMisc, "applyHud", "Apply HUD Colour", function()
+        pcall(ReplaceHudColourWithRgba, 116,
+            math.floor(tonumber(SP.vals.hudR) or 255),
+            math.floor(tonumber(SP.vals.hudG) or 0),
+            math.floor(tonumber(SP.vals.hudB) or 0), 255)
+    end)
+
+    SynToggle(lumiaMisc, "upsideDown", "Upside Down", function(on)
+        if not on then pcall(SetEntityRotation, PlayerPedId(), 0.0, 0.0, 0.0, 1, true) end
+        return on
+    end)
+    SynToggle(lumiaMisc, "weirdRotation", "Weird Rotation", function(on)
+        if not on then pcall(SetEntityRotation, PlayerPedId(), 0.0, 0.0, 0.0, 1, true) end
+        return on
+    end)
+    SynToggle(lumiaMisc, "gfx2d", "2D Graphics", function(on) return on end)
+    SynToggle(lumiaMisc, "fovChanger", "FOV Changer", function(on) return on end)
+    SynSlider(lumiaMisc, "fov", "FOV", 50.0, 50.0, 130.0, 1.0)
+
+    SynToggle(lumiaMisc, "snow", "Snow (XMAS)", function(on)
+        if on then
+            pcall(SetWeatherTypePersist, "XMAS")
+            pcall(SetWeatherTypeNowPersist, "XMAS")
+            pcall(SetOverrideWeather, "XMAS")
+        else
+            pcall(ClearOverrideWeather)
+            pcall(ClearWeatherTypePersist)
+            pcall(SetWeatherTypeNowPersist, "CLEAR")
+        end
+        return on
+    end)
+
+    SynToggle(lumiaMisc, "footprints", "Footprints & Tyre Prints", function(on)
+        if not on then
+            pcall(SetForcePedFootstepsTracks, false)
+            pcall(SetForceVehicleTrails, false)
+        end
+        return on
+    end)
+
+    SynSep(lumiaMisc, "Synapse - World & Time")
+
+    SynAction(lumiaMisc, "syncTime", "Sync Time With System", function()
+        local ok, t = pcall(GetLocalTime)
+        if not ok or type(t) ~= "table" then return end
+        local h = math.floor(tonumber(t.hour or t[4]) or 12)
+        local m = math.floor(tonumber(t.minute or t[6] or t.min) or 0)
+        local s = math.floor(tonumber(t.second or t[7] or t.sec) or 0)
+        pcall(SetClockTime, h, m, s)
+        pcall(NetworkOverrideClockTime, h, m, s)
+    end)
+    SynSlider(lumiaMisc, "setHour", "Hour", 12, 0, 23, 1)
+    SynSlider(lumiaMisc, "setMinute", "Minute", 0, 0, 59, 1)
+    SynSlider(lumiaMisc, "setSecond", "Second", 0, 0, 59, 1)
+    SynAction(lumiaMisc, "setTime", "Set Time", function()
+        local h = math.floor(tonumber(SP.vals.setHour) or 12)
+        local m = math.floor(tonumber(SP.vals.setMinute) or 0)
+        local s = math.floor(tonumber(SP.vals.setSecond) or 0)
+        pcall(SetClockTime, h, m, s)
+        pcall(NetworkOverrideClockTime, h, m, s)
+    end)
+
+    SynToggle(lumiaMisc, "roadDetector", "Road Detector", function(on)
+        SP.flags.roadDetector = on
+        if on then SP.detectorLoop() end
+        return on
+    end)
+    SynToggle(lumiaMisc, "vehicleDetector", "Vehicle Detector", function(on)
+        SP.flags.vehicleDetector = on
+        if on then SP.detectorLoop() end
+        return on
+    end)
+
+    SynSep(lumiaMisc, "Synapse - Extras")
+
+    SynToggle(lumiaMisc, "meteor", "Meteor Shower", function(on)
+        if not on then
+            for _, obj in ipairs(SP.asteroids or {}) do
+                if DoesEntityExist(obj) then pcall(DeleteEntity, obj) end
+            end
+            SP.asteroids = {}
+        end
+        return on
+    end)
+
+    SynAction(lumiaMisc, "clearPeds", "Clear Peds", function()
+        local me = PlayerPedId()
+        local handle, entity = FindFirstPed()
+        if not handle then return end
+        local success
+        local count = 0
+        repeat
+            count = count + 1
+            if entity and entity ~= me and DoesEntityExist(entity) then
+                local okP, isPlayer = pcall(IsPedAPlayer, entity)
+                if not (okP and isPlayer) then pcall(DeleteEntity, entity) end
+            end
+            success, entity = FindNextPed(handle)
+        until not success or count > 400
+        pcall(EndFindPed, handle)
+    end)
+
+    SynAction(lumiaMisc, "clearObjects", "Clear Objects", function()
+        local handle, entity = FindFirstObject()
+        if not handle then return end
+        local success
+        local count = 0
+        repeat
+            count = count + 1
+            if entity and DoesEntityExist(entity) then
+                pcall(SetEntityAsMissionEntity, entity, true, true)
+                pcall(DeleteObject, entity)
+            end
+            success, entity = FindNextObject(handle)
+        until not success or count > 400
+        pcall(EndFindObject, handle)
+    end)
+
+    SynAction(lumiaMisc, "clearVehicles", "Clear Vehicles", function()
+        local me = PlayerPedId()
+        local myVeh = GetVehiclePedIsIn(me, false)
+        local handle, entity = FindFirstVehicle()
+        if not handle then return end
+        local success
+        local count = 0
+        repeat
+            count = count + 1
+            if entity and entity ~= myVeh and DoesEntityExist(entity) then
+                local driver = 0
+                pcall(function() driver = GetPedInVehicleSeat(entity, -1) end)
+                local occupiedByPlayer = false
+                if driver and driver ~= 0 then
+                    local okP, isPlayer = pcall(IsPedAPlayer, driver)
+                    occupiedByPlayer = okP and isPlayer == true
+                end
+                if not occupiedByPlayer then
+                    pcall(SetEntityAsMissionEntity, entity, true, true)
+                    pcall(DeleteEntity, entity)
+                end
+            end
+            success, entity = FindNextVehicle(handle)
+        until not success or count > 400
+        pcall(EndFindVehicle, handle)
+    end)
+
+    SynAction(lumiaMisc, "stopCutscene", "Stop Cutscene", function()
+        local ok = pcall(StopCutsceneImmediately, true)
+        if not ok then pcall(StopCutscene, true) end
+    end)
+
+    SynSep(lumiaMisc, "Synapse - Weapon")
+
+    SynToggle(lumiaMisc, "doubleTap", "Double Tap", function(on) return on end)
+    SynToggle(lumiaMisc, "disableReload", "Disable Reload", function(on) return on end)
+    SynToggle(lumiaMisc, "invisibleWeapon", "Invisible Weapon", function(on)
+        if not on then
+            local restored = 0
+            if SP.hiddenWeapon and SP.hiddenWeapon ~= 0 then restored = SP.hiddenWeapon end
+            local wep = 0
+            pcall(function() wep = GetSelectedPedWeapon(PlayerPedId()) end)
+            for _, target in ipairs({ restored, wep }) do
+                if target and target ~= 0 then
+                    pcall(SetEntityVisible, target, true, false)
+                    pcall(SetEntityAlpha, target, 255, false)
+                end
+            end
+            SP.hiddenWeapon = 0
+        end
+        return on
+    end)
+    SynAction(lumiaMisc, "forceReload", "Force Reload", function()
+        pcall(MakePedReload, PlayerPedId())
+    end)
+    SynAction(lumiaMisc, "extendedClip", "Add Extended Clip", function()
+        local ped = PlayerPedId()
+        local wep = 0
+        pcall(function() wep = GetSelectedPedWeapon(ped) end)
+        if not wep or wep == 0 then return end
+        for i = 1, #SYNAPSE_EXTENDED_CLIPS do
+            pcall(GiveWeaponComponentToPed, ped, wep, SYNAPSE_EXTENDED_CLIPS[i])
+        end
+    end)
+
+    -- -----------------------------------------------------------------------
+    -- LOOPS
+    -- -----------------------------------------------------------------------
+    O.every("syn_self", 0, function()
+        if not (SP.flags.upsideDown or SP.flags.weirdRotation or SP.flags.superJump
+            or SP.flags.slideMode or SP.flags.superman or SP.flags.flash
+            or SP.flags.onePunch or SP.flags.tpLook or SP.flags.fireBreath
+            or SP.flags.worldColour or SP.flags.footprints or SP.flags.fastRun
+            or SP.flags.invisibleWeapon or SP.flags.disableReload or SP.flags.doubleTap) then
+            return
+        end
+        local ped = PlayerPedId()
+        if not DoesEntityExist(ped) then return end
+
+        if SP.flags.upsideDown then
+            pcall(SetEntityRotation, ped, 180.0, 0.0, 0.0, 1, true)
+        elseif SP.flags.weirdRotation then
+            local rot = GetGameplayCamRot(2)
+            pcall(SetEntityRotation, ped, rot.x, rot.y, rot.z, 1, true)
+        end
+
+        if SP.flags.superJump then
+            if IsDisabledControlJustPressed(0, 22) then
+                pcall(ApplyForceToEntity, ped, 3, 0.0, 0.0, 30.0,
+                    0.0, 0.0, 0.0, 0, 0, 0, 1, 1, 1)
+            end
+            pcall(SetBeastModeActive, PlayerId())
+        end
+
+        if SP.flags.slideMode then
+            if IsDisabledControlPressed(0, 34) or IsDisabledControlPressed(0, 33)
+                or IsDisabledControlPressed(0, 32) or IsDisabledControlPressed(0, 35) then
+                if not IsPedRagdoll(ped) then
+                    local speed = tonumber(SP.vals.slideSpeed) or 13.0
+                    local coords = GetEntityCoords(ped)
+                    local ahead = GetOffsetFromEntityInWorldCoords(ped, 0.0, speed, 0.0)
+                    local vel = GetEntityVelocity(ped)
+                    pcall(SetEntityVelocity, ped, ahead.x - coords.x, ahead.y - coords.y, vel.z)
+                end
+            end
+        end
+
+        if SP.flags.superman then
+            pcall(GivePlayerRagdollControl, PlayerId(), true)
+            pcall(SetPedCanRagdoll, ped, false)
+            pcall(GiveDelayedWeaponToPed, ped, 0xFBAB5776, 1, 0)
+            local up = IsDisabledControlPressed(0, 22)
+            local fwd = IsDisabledControlPressed(0, 32)
+            if up then
+                pcall(ApplyForceToEntity, ped, 1, 0.0, 0.0, 9999999.0,
+                    0.0, 0.0, 0.0, true, true, true, true, false, true)
+            elseif fwd and IsEntityInAir(ped) then
+                pcall(ApplyForceToEntity, ped, 1, 0.0, 9999999.0, 0.0,
+                    0.0, 0.0, 0.0, true, true, true, true, false, true)
+            end
+        end
+
+        if SP.flags.flash then
+            pcall(SetPedMoveRateOverride, ped, 9.0)
+        end
+
+        if SP.flags.onePunch then
+            pcall(SetEntityInvincible, ped, true)
+            local c = GetEntityCoords(ped)
+            pcall(AddExplosion, c.x, c.y, c.z, 7, 0.15, false, true, 0.0)
+        end
+
+        if SP.flags.fastRun then
+            pcall(SetRunSprintMultiplierForPlayer, PlayerId(), tonumber(SP.vals.fastRunSpeed) or 1.5)
+        end
+
+        if SP.flags.tpLook then
+            local x, y, z = SynCamRay(400.0)
+            local hand = GetPedBoneCoords(ped, 57005, 0.0, 0.0, 0.0)
+            pcall(DrawLine, hand.x, hand.y, hand.z, x, y, z, 255, 255, 255, 255)
+            pcall(DrawMarker, 28, x, y, z,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                0.25, 0.25, 0.25, 255, 255, 255, 255,
+                false, true, 2, false, "", "", false)
+            if IsDisabledControlJustPressed(0, 38) then
+                pcall(SetEntityCoordsNoOffset, ped, x, y, z, true, true, true)
+            end
+        end
+
+        if SP.flags.fireBreath then
+            if not SP.fireReady then
+                pcall(RequestNamedPtfxAsset, "core")
+                local loadedOk, loaded = pcall(HasNamedPtfxAssetLoaded, "core")
+                if loadedOk and loaded then SP.fireReady = true end
+            else
+                local c = GetPedBoneCoords(ped, 31086, 0.0, 0.75, 0.0)
+                pcall(UseParticleFxAssetNextCall, "core")
+                pcall(StartNetworkedParticleFxNonLoopedAtCoord, "ent_sht_petrol_fire",
+                    c.x, c.y, c.z, 90.0, 90.0, 0.0, 0.7, 0.0, 0.0, 0.0)
+            end
+        end
+
+        if SP.flags.worldColour then
+            local c = GetEntityCoords(ped)
+            pcall(DrawLightWithRangeAndShadow, c.x, c.y, c.z + 3.0,
+                tonumber(SP.vals.wcR) or 255,
+                tonumber(SP.vals.wcG) or 255,
+                tonumber(SP.vals.wcB) or 255,
+                tonumber(SP.vals.wcRange) or 999.0,
+                tonumber(SP.vals.wcShadow) or 3.0, 0.0)
+        end
+
+        if SP.flags.footprints then
+            pcall(SetForcePedFootstepsTracks, true)
+            pcall(SetForceVehicleTrails, true)
+        end
+
+        if SP.flags.invisibleWeapon then
+            local wep = 0
+            pcall(function() wep = GetSelectedPedWeapon(ped) end)
+            if wep and wep ~= 0 then
+                if SP.hiddenWeapon and SP.hiddenWeapon ~= 0 and SP.hiddenWeapon ~= wep
+                    and DoesEntityExist(SP.hiddenWeapon) then
+                    pcall(SetEntityVisible, SP.hiddenWeapon, true, false)
+                    pcall(SetEntityAlpha, SP.hiddenWeapon, 255, false)
+                end
+                SP.hiddenWeapon = wep
+                pcall(SetEntityVisible, wep, false, false)
+                pcall(SetEntityAlpha, wep, 0, false)
+            end
+        end
+
+        if SP.flags.disableReload then
+            pcall(RefillAmmoInstantly, ped)
+        end
+
+        if SP.flags.doubleTap then
+            if IsPedShooting(ped)
+                and (IsDisabledControlJustPressed(0, 24) or IsDisabledControlPressed(0, 24)) then
+                local now = GetGameTimer()
+                if now - SP.lastDoubleTap >= 90 then
+                    SP.lastDoubleTap = now
+                    Citizen.CreateThread(function()
+                        Wait(100)
+                        local cx, cy, cz = SynCamRay(400.0)
+                        local sx, sy, sz = SynCamRay(1.0)
+                        local wep = 0
+                        pcall(function() wep = GetSelectedPedWeapon(ped) end)
+                        if wep and wep ~= 0 then
+                            pcall(ShootSingleBulletBetweenCoords, sx, sy, sz,
+                                cx, cy, cz, 1.0, 1, wep, ped, true, false, -1.0)
+                        end
+                    end)
+                end
+            end
+        end
+    end, 0)
+
+    O.every("syn_vehicle", 0, function()
+        if not (SP.flags.drift or SP.flags.wheelie or SP.flags.sticky or SP.flags.vehicleFly) then return end
+        local ped = PlayerPedId()
+        if not DoesEntityExist(ped) then return end
+        local veh = GetVehiclePedIsIn(ped, false)
+        if not veh or veh == 0 then return end
+
+        if SP.flags.drift then
+            if IsControlJustPressed(1, 36) then
+                pcall(SetVehicleReduceGrip, veh, true)
+            elseif IsControlJustPressed(1, 21) then
+                pcall(SetVehicleReduceGrip, veh, false)
+            end
+        end
+
+        if SP.flags.wheelie then
+            if GetPedInVehicleSeat(veh, -1) == ped then
+                pcall(SetVehicleWheelieState, veh, 129)
+            end
+        end
+
+        if SP.flags.sticky then
+            pcall(ApplyForceToEntity, veh, 1, 0.0, 0.0, -0.4,
+                0.0, 0.0, 0.0, 1, true, true, true, true, true)
+        end
+
+        if SP.flags.vehicleFly then
+            pcall(ApplyForceToEntity, veh, 3, 0.0, 0.0, 500.0,
+                0.0, 0.0, 0.0, 0, 0, 1, 1, 0, 1)
+        end
+    end, 0)
+
+    O.every("syn_siren", 0, function()
+        if not SP.flags.sirens then
+            if SP.sirenVeh then
+                pcall(DeleteEntity, SP.sirenVeh)
+                SP.sirenVeh = nil
+            end
+            return
+        end
+        local model = GetHashKey("police")
+        if not HasModelLoaded(model) then
+            RequestModel(model)
+            return
+        end
+        local target = SynTarget()
+        if target == 0 then return end
+        if not SP.sirenVeh or SP.sirenVeh == 0 or not DoesEntityExist(SP.sirenVeh) then
+            local c = GetEntityCoords(target)
+            SP.sirenVeh = CreateVehicle(model, c.x, c.y, c.z + 5.0, 0.0, true, true)
+        end
+        local veh = SP.sirenVeh
+        if veh and veh ~= 0 and DoesEntityExist(veh) then
+            local c = GetEntityCoords(target)
+            pcall(SetEntityVisible, veh, false, false)
+            pcall(SetEntityCoords, veh, c.x, c.y, c.z + 5.0, false, false, false, false)
+            pcall(SetVehicleEngineOn, veh, true, true, true)
+            pcall(TriggerSiren, veh)
+            pcall(SetVehicleSiren, veh, true)
+        end
+    end, 0)
+
+    O.every("syn_meteor", 500, function()
+        if not SP.flags.meteor then
+            if #(SP.asteroids or {}) > 0 then
+                for _, obj in ipairs(SP.asteroids) do
+                    if DoesEntityExist(obj) then pcall(DeleteEntity, obj) end
+                end
+                SP.asteroids = {}
+            end
+            return
+        end
+        local model = GetHashKey("prop_asteroid_01")
+        if not HasModelLoaded(model) then
+            RequestModel(model)
+            return
+        end
+        local ped = PlayerPedId()
+        local c = GetEntityCoords(ped)
+        while #SP.asteroids > 40 do
+            local oldest = table.remove(SP.asteroids, 1)
+            if oldest and DoesEntityExist(oldest) then pcall(DeleteEntity, oldest) end
+        end
+        local x = c.x + O.range(0.0, 150.0)
+        local y = c.y - O.range(0.0, 150.0)
+        local z = c.z + O.range(0.0, 150.0) + 100.0
+        local obj = CreateObject(model, x, y, z, true, true, false)
+        if obj and obj ~= 0 then
+            SP.asteroids[#SP.asteroids + 1] = obj
+            pcall(ApplyForceToEntity, obj, 1, 0.0, 3.0, -100.0,
+                -1.0, 0.0, 0.0, 1, false, true, false, false, false)
+            pcall(ApplyForceToEntity, obj, 1, 0.0, 3.0, -100.0,
+                -1.0, 0.0, 0.0, 1, false, true, false, false, false)
+        end
+    end, 0)
+
+    O.every("syn_cam", 0, function()
+        local wantFov = SP.flags.fovChanger == true
+        local want2d = SP.flags.gfx2d == true
+        local mode = wantFov and "fov" or (want2d and "2d" or nil)
+        if SP.camMode ~= mode then
+            if SP.cam then
+                pcall(DestroyCam, SP.cam, false)
+                SP.cam = nil
+            end
+            if SP.camMode then
+                pcall(RenderScriptCams, false, false, 0, true, 0)
+                pcall(SetFocusEntity, PlayerPedId())
+            end
+            SP.camMode = mode
+            if mode then
+                local ok, cam = pcall(CreateCam, "DEFAULT_SCRIPTED_Camera", true)
+                if ok and cam and cam ~= 0 then
+                    SP.cam = cam
+                    pcall(SetCamActive, cam, true)
+                    pcall(RenderScriptCams, true, false, 0.0, true, 0)
+                else
+                    SP.camMode = nil
+                end
+            end
+        end
+        if not SP.camMode then return end
+        if not SP.cam or not DoesCamExist(SP.cam) then
+            SP.cam = nil
+            SP.camMode = nil
+            pcall(RenderScriptCams, false, false, 0, true, 0)
+            pcall(SetFocusEntity, PlayerPedId())
+            return
+        end
+        if SP.camMode == "fov" then
+            local c = GetGameplayCamCoord()
+            pcall(SetCamCoord, SP.cam, c.x, c.y, c.z)
+            local r = GetGameplayCamRot(2)
+            pcall(SetCamRot, SP.cam, r.x, r.y, r.z, 2)
+            pcall(SetCamFov, SP.cam, tonumber(SP.vals.fov) or 50.0)
+        else
+            pcall(SetCamCoord, SP.cam, 0.0, 0.0, 0.0)
+            local r = GetGameplayCamRot(2)
+            pcall(SetCamRot, SP.cam, r.x, r.y, r.z, 2)
+            pcall(SetFocusPosAndVel, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        end
+    end, 0)
+
+    return true
+end
+
+-- ---------------------------------------------------------------------------
 -- BUILD
 -- ---------------------------------------------------------------------------
 local function build()
@@ -84078,6 +85231,7 @@ local function build()
     installVehicleSpoof()
     installRampFix()
     installLumiaFeatures()
+    installSynapsePort()
     Menu.__vgdInstallSearch()
     reorderMainCategories()
     reorderPlayerTabs()
