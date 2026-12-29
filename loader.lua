@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-3667"
+Menu.BuildTag = "B-3961"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -19582,159 +19582,31 @@ end)
     end
 end
 
+-- Steal Vehicle (Online > Vehicle): the selected player's chassis is taken by
+-- the PART 24 seat-claim ownership capture, never by a sandbox script. The
+-- base action only resolves the selected server id and hands it to
+-- Menu.__vgd_stealSelectedVehicle (H.stealSelected -> H.msv -> H.sv). The old
+-- injected body seated the ped without holding the grant, deleted the pilot
+-- locally and then snapped the chassis onto the operator without owning it:
+-- the server re-seated the pilot and the car landed under the operator's feet
+-- (tp-back). The captured path takes a seat, waits for NetworkHasControlOfEntity,
+-- pins the migration and writes the chassis only once the grant is ours.
 function Menu.ActionStealVehicle()
-    if not Menu.SelectedPlayer then return end
-    
-    local targetServerId = Menu.SelectedPlayer
-    
-    if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
-        local code = string.format([[
-CreateThread(function()
-    if rawget(_G, 'warp_boost_busy') then return end
-    rawset(_G, 'warp_boost_busy', true)
-    
-    local targetServerId = %d
-    
-    local targetPlayerId = nil
-    for _, player in ipairs(GetActivePlayers()) do
-        if GetPlayerServerId(player) == targetServerId then
-            targetPlayerId = player
-            break
+    local serverId = tonumber(Menu.SelectedPlayer)
+    if not serverId then
+        if type(Menu.__vgdNotify) == "function" then
+            pcall(Menu.__vgdNotify, "Select a player")
         end
-    end
-    
-    if not targetPlayerId then
-        rawset(_G, 'warp_boost_busy', false)
         return
     end
-    
-    local targetPed = GetPlayerPed(targetPlayerId)
-    if not DoesEntityExist(targetPed) then
-        rawset(_G, 'warp_boost_busy', false)
+    local steal = Menu.__vgd_stealSelectedVehicle
+    if type(steal) ~= "function" then
+        if type(Menu.__vgdNotify) == "function" then
+            pcall(Menu.__vgdNotify, "Steal unavailable")
+        end
         return
     end
-    
-    if not IsPedInAnyVehicle(targetPed, false) then
-        rawset(_G, 'warp_boost_busy', false)
-        return
-    end
-    
-    local targetVehicle = GetVehiclePedIsIn(targetPed, false)
-    if not DoesEntityExist(targetVehicle) then
-        rawset(_G, 'warp_boost_busy', false)
-        return
-    end
-    
-    local playerPed = PlayerPedId()
-    local initialCoords = GetEntityCoords(playerPed)
-    local initialHeading = GetEntityHeading(playerPed)
-    
-    local function RequestControl(entity, timeoutMs)
-        if not entity or not DoesEntityExist(entity) then return false end
-        local start = GetGameTimer()
-        NetworkRequestControlOfEntity(entity)
-        while not NetworkHasControlOfEntity(entity) do
-            Wait(0)
-            if GetGameTimer() - start > (timeoutMs or 500) then
-                return false
-            end
-            NetworkRequestControlOfEntity(entity)
-        end
-        return true
-    end
-    
-    RequestControl(targetVehicle, 800)
-    SetVehicleDoorsLocked(targetVehicle, 1)
-    SetVehicleDoorsLockedForAllPlayers(targetVehicle, false)
-    
-    local function tryEnterSeat(seatIndex)
-        SetPedIntoVehicle(playerPed, targetVehicle, seatIndex)
-        Wait(0)
-        return IsPedInVehicle(playerPed, targetVehicle, false) and GetPedInVehicleSeat(targetVehicle, seatIndex) == playerPed
-    end
-    
-    local function getFirstFreeSeat(v)
-        local numSeats = GetVehicleModelNumberOfSeats(GetEntityModel(v))
-        if not numSeats or numSeats <= 0 then return -1 end
-        for seat = 0, (numSeats - 2) do
-            if IsVehicleSeatFree(v, seat) then return seat end
-        end
-        return -1
-    end
-    
-    ClearPedTasks(playerPed)
-    SetVehicleDoorsLocked(targetVehicle, 1)
-    SetVehicleDoorsLockedForAllPlayers(targetVehicle, false)
-    
-    local takeoverSuccess = false
-    local tStart = GetGameTimer()
-    
-    while (GetGameTimer() - tStart) < 1000 do
-        RequestControl(targetVehicle, 400)
-        
-        if IsVehicleSeatFree(targetVehicle, -1) and tryEnterSeat(-1) then
-            takeoverSuccess = true
-            break
-        end
-        
-        if not IsPedInVehicle(playerPed, targetVehicle, false) then
-            local fs = getFirstFreeSeat(targetVehicle)
-            if fs ~= -1 then
-                tryEnterSeat(fs)
-            end
-        end
-        
-        local drv = GetPedInVehicleSeat(targetVehicle, -1)
-        if drv ~= 0 and drv ~= playerPed and DoesEntityExist(drv) then
-            RequestControl(drv, 400)
-            ClearPedTasksImmediately(drv)
-            SetEntityAsMissionEntity(drv, true, true)
-            SetEntityCoords(drv, 0.0, 0.0, -100.0, false, false, false, false)
-            Wait(20)
-            DeleteEntity(drv)
-        end
-        
-        local t0 = GetGameTimer()
-        while (GetGameTimer() - t0) < 400 do
-            local occ = GetPedInVehicleSeat(targetVehicle, -1)
-            if occ == 0 or (occ ~= 0 and not DoesEntityExist(occ)) then break end
-            Wait(0)
-        end
-        
-        local t1 = GetGameTimer()
-        while (GetGameTimer() - t1) < 500 do
-            if IsVehicleSeatFree(targetVehicle, -1) and tryEnterSeat(-1) then
-                takeoverSuccess = true
-                break
-            end
-            Wait(0)
-        end
-        if takeoverSuccess then break end
-        Wait(0)
-    end
-    
-    if takeoverSuccess then
-        if DoesEntityExist(targetVehicle) and IsPedInVehicle(playerPed, targetVehicle, false) then
-            RequestControl(targetVehicle, 1000)
-            if NetworkHasControlOfEntity(targetVehicle) then
-                FreezeEntityPosition(targetVehicle, true)
-                SetVehicleEngineOn(targetVehicle, true, true, false)
-                SetEntityCoordsNoOffset(targetVehicle, initialCoords.x, initialCoords.y, initialCoords.z + 1.0, false, false, false, false)
-                SetEntityHeading(targetVehicle, initialHeading)
-                SetEntityVelocity(targetVehicle, 0.0, 0.0, 0.0)
-                Wait(100)
-                FreezeEntityPosition(targetVehicle, false)
-                SetVehicleOnGroundProperly(targetVehicle)
-            end
-        end
-    end
-    
-    rawset(_G, 'warp_boost_busy', false)
-end)
-        ]], targetServerId)
-        
-        RunInSandbox(WrapWithVehicleHooks(code))
-    end
+    steal(serverId)
 end
 
 function Menu.ActionDeleteVehicle()
@@ -20072,18 +19944,23 @@ end
 -- overlapped the victim during the 400 ms network settle and the explosion
 -- centre sat high in the body, so the target was pinned and battered on the
 -- ground before eventually popping. The compact chassis leaves the victim
--- standing above it, the blast centre sits under the feet, and a short ladder
--- of blasts (3 by default) gives the first clean upward lift immediately, then
--- chases the live feet for extra height. No huge chassis is spawned, no settle
--- overlaps the ped and no ped write is used.
+-- standing above it, the blast centre sits under the feet, and the network
+-- ladder now loops up to Menu.LaunchBlasts (14) while the locked target is
+-- tracked every frame through the settle and re-snapped under the live feet
+-- before each explosion. The loop stops early once the target has risen by
+-- LaunchLiftRise (40 m), or immediately on death/loss, so it lifts repeatedly
+-- instead of grinding the victim on the floor. No huge chassis is spawned, no
+-- settle overlaps the ped and no ped write is used.
 --
 -- The old local row fired 14 ADD_EXPLOSION blasts at the victim's live feet,
 -- Menu.LaunchGapMs apart (25), behind a 900 ms cooldown. Every one of those
 -- blasts was simulated on this machine and discarded on replication: the
 -- operator saw the victim fly, the victim saw nothing. The old networked stack
 -- kept 14 giant dump/rhino carriers, which pinned the target during each settle.
--- The current ladder keeps only 3 compact under-foot carriers, all network
--- events, with the same live-feet chase and the same self branch.
+-- The current ladder keeps the 14-step bounded loop with compact under-foot
+-- carriers, all network events, per-frame live-feet tracking during every
+-- settle and the same self branch. A rise of LaunchLiftRise (40 m) ends the
+-- loop early so an already-airborne target is not blasted after the goal.
 --
 -- Each blast creates one networked vehicle at the victim's live feet and
 -- detonates it with NETWORK_EXPLODE_VEHICLE (0x301A42153C9AD707, audible,
@@ -20108,15 +19985,16 @@ end
 --     event carries a real networked vehicle that exists server-side.
 --
 -- Timing: a created vehicle needs its net id and transform replicated before
--- the blast, so each blast waits Menu.LaunchPlaceSettleMs after the spawn
--- (the reference waits 300-600 ms; 400 ms here), then the old
--- Menu.LaunchGapMs spacing applies between blasts. The compact carrier sits
--- below the feet during that settle, so the wait never drops a vehicle body on
--- the victim. Feet are re-read every blast, and after the settle the chassis
--- is snapped onto the freshly read feet so a victim who moved or is already
--- airborne takes the blast where they are, not where they stood when the model
--- resolved. There is no cooldown and no shared busy lock: every click starts
--- its own independent launch thread, overlap included.
+-- the blast, so each blast runs a Menu.LaunchPlaceSettleMs tracking window
+-- after the spawn (the reference waits 300-600 ms; 400 ms here), then the old
+-- Menu.LaunchGapMs spacing applies between blasts. During that window the
+-- chassis is re-snapped under the live feet every frame, so the wait never
+-- drops a vehicle body on the victim and an already-airborne target keeps the
+-- carrier under it. Feet are re-resolved from the locked serverId on every
+-- frame and again right before the blast, so a victim who moves, is lifted or
+-- respawns takes the explosion where they are now. There is no cooldown and no
+-- shared busy lock: every click starts its own independent launch thread,
+-- overlap included.
 --
 -- Target lock: a caller may pass opts.serverId for a selected or aimed player.
 -- Every step re-resolves that server id to the player's current ped (movement,
@@ -20142,7 +20020,8 @@ end
 Menu.LaunchSelfSpeed       = 58.0
 Menu.LaunchBlastDepthZ     = 0.9
 Menu.LaunchPlaceSettleMs   = 400
-Menu.LaunchBlasts          = 3
+Menu.LaunchBlasts          = 14
+Menu.LaunchLiftRise        = 40.0
 Menu.LaunchGapMs           = 25
 
 -- The launch primitives live on one table instead of a dozen top-level
@@ -20335,33 +20214,56 @@ function LAUNCH.remoteBlast(ped, settle, depth, serverId)
         if okNet and type(got) == "number" then netId = got end
     end
 
-    Wait(settle)
-    if not LAUNCH.exists(veh) then return false, "Vehicle lost" end
+    -- Track the locked target every frame during the settle window, not only
+    -- at its end. The chassis is re-snapped under the live feet on each frame
+    -- so a target already rising, running, switching vehicles or respawning
+    -- keeps the carrier under it until the explosion. The write targets the
+    -- spawned chassis, never the ped.
+    local function snapLive()
+        local livePed = LAUNCH.resolveTarget(ped, serverId)
+        if livePed == 0 then return nil, "Target lost" end
+        ped = livePed
+        if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
+            return nil, "Target died"
+        end
+        local live = LAUNCH.probe(GetEntityCoords, ped)
+        if not live or not live.x then return nil, "Target invalid" end
+        if not LAUNCH.exists(veh) then return nil, "Vehicle lost" end
+        pcall(SetEntityCoordsNoOffset, veh, live.x, live.y, live.z - depth,
+            false, false, false)
+        return live
+    end
+    local settleUntil = (GetGameTimer() or 0) + math.max(0, settle)
+    while true do
+        local live, why = snapLive()
+        if not live then
+            LAUNCH.cleanupCarrier(veh)
+            return false, why
+        end
+        if (GetGameTimer() or 0) >= settleUntil then break end
+        Wait(0)
+    end
     if netId == 0 and type(Menu.EnsureNetworked) == "function" then
         pcall(Menu.EnsureNetworked, veh,
             { canMigrate = false, attempts = 4, waitMs = 40 })
     end
     LAUNCH.hideChassis(veh)
 
-    -- The chassis spawned at the pre-settle feet. Re-resolve the locked target
-    -- (moving, in/out of a vehicle, or respawned) and snap the locally
-    -- controlled, non-migrating chassis onto its live feet right before the
-    -- blast, so the explosion lands where the victim is now instead of where
-    -- they stood when the model resolved. A target that cannot be resolved is
-    -- named and the hidden chassis is removed instead of firing at empty air.
-    -- The write targets the spawned chassis, never the ped.
+    -- Re-resolve after the settle (and any late net-id retry) and snap the
+    -- live feet one last time right before the blast, so the explosion lands
+    -- where the victim is now. A target that cannot be resolved is named and
+    -- the hidden chassis is removed instead of firing at empty air.
     local livePed = LAUNCH.awaitTarget(ped, serverId, serverId and 500 or 0)
     if livePed == 0 then
         LAUNCH.cleanupCarrier(veh)
         return false, "Target lost"
     end
-    local live = LAUNCH.probe(GetEntityCoords, livePed)
-    if not live or not live.x then
+    ped = livePed
+    local live, liveWhy = snapLive()
+    if not live then
         LAUNCH.cleanupCarrier(veh)
-        return false, "Target invalid"
+        return false, liveWhy or "Target invalid"
     end
-    pcall(SetEntityCoordsNoOffset, veh, live.x, live.y, live.z - depth,
-        false, false, false)
 
     local invoke = nil
     if type(Citizen) == "table" and type(Citizen.InvokeNative) == "function" then
@@ -20396,13 +20298,14 @@ function Menu.NetworkLaunchPed(ped, opts)
         return false, "Target invalid"
     end
 
-    local blasts = math.max(1, tonumber(Menu.LaunchBlasts) or 3)
+    local blasts = math.max(1, tonumber(Menu.LaunchBlasts) or 14)
     if tonumber(opts.blasts) then
         blasts = math.max(1, math.floor(tonumber(opts.blasts)))
     end
     local gap = math.max(0, tonumber(Menu.LaunchGapMs) or 25)
     local depth = tonumber(Menu.LaunchBlastDepthZ) or 0.9
     local settle = tonumber(Menu.LaunchPlaceSettleMs) or 400
+    local liftRise = math.max(0, tonumber(Menu.LaunchLiftRise) or 0)
     local silent = opts.silent == true
     local onDone = type(opts.onDone) == "function" and opts.onDone or nil
 
@@ -20412,6 +20315,8 @@ function Menu.NetworkLaunchPed(ped, opts)
         local ok, err = pcall(function()
             local target = LAUNCH.awaitTarget(ped, serverId, serverId and 1000 or 0)
             if target == 0 then failure = "Target invalid" return end
+            local startCoords = LAUNCH.probe(GetEntityCoords, target)
+            local startZ = startCoords and startCoords.z or nil
             for _ = 1, blasts do
                 target = LAUNCH.awaitTarget(target, serverId, serverId and 750 or 0)
                 if target == 0 then failure = "Target lost" break end
@@ -20420,12 +20325,23 @@ function Menu.NetworkLaunchPed(ped, opts)
                     break
                 end
 
-                -- Live feet: the old stack re-read the target every blast;
-                -- the primitive reads them once to spawn and again right
-                -- before the blast, through the locked server id when given.
+                -- Every blast runs remoteBlast, which tracks the locked target
+                -- every frame during its settle and re-snaps under the live
+                -- feet just before the explosion.
                 local okBlast, why = LAUNCH.remoteBlast(target, settle, depth, serverId)
                 if not okBlast then failure = why or "Blast refused" break end
                 sent = sent + 1
+                if liftRise > 0 and startZ then
+                    local liveTarget = LAUNCH.resolveTarget(target, serverId)
+                    if liveTarget ~= 0 then
+                        target = liveTarget
+                        local liveCoords = LAUNCH.probe(GetEntityCoords, target)
+                        if liveCoords and liveCoords.z
+                            and (liveCoords.z - startZ) >= liftRise then
+                            break
+                        end
+                    end
+                end
                 Wait(gap + math.random(0, 8))
             end
         end)
@@ -26286,22 +26202,45 @@ S.xeroHooks = false
 -- pattern-matching a filename, which survives renames.
 -- ---------------------------------------------------------------------------
 local HINTS = {
-    -- vendor fingerprint fragments. Lowercase. These are not resource names:
-    -- they are substrings of the metadata a guard publishes about itself.
-    { vendor = "raven",      keys = { "raven", "ravenac", "raven anticheat" } },
+    -- Strict vendor phrases. Only multi-word or compound fingerprints are used
+    -- in metadata text: a bare word such as "eagle", "electron", "raven",
+    -- "reaper", "safire" or "lox" appears in ordinary resource descriptions
+    -- and produced false positives, so those bare keys are gone.
+    { vendor = "raven",      keys = { "raven anticheat", "raven anti-cheat", "raven ac", "ravenac" } },
     { vendor = "waveshield", keys = { "waveshield" } },
     { vendor = "cyberac",    keys = { "cyber anticheat", "cyberanticheat" } },
     { vendor = "fiveguard",  keys = { "fiveguard", "fiveguard.net" } },
-    { vendor = "eagle",      keys = { "eagle", "ec-ac", "ec_ac" } },
-    { vendor = "reaper",     keys = { "reaperac", "reaper" } },
-    { vendor = "electron",   keys = { "electron" } },
-    { vendor = "safire",     keys = { "safire" } },
-    { vendor = "infinitum",  keys = { "infinitum", "lox" } },
-    { vendor = "reason",     keys = { "reasonac", "reason ac" } },
+    { vendor = "eagle",      keys = { "eagle anticheat", "eagle anti-cheat", "eagle ac", "ec-ac", "ec_ac" } },
+    { vendor = "reaper",     keys = { "reaperac", "reaper anticheat", "reaper ac" } },
+    { vendor = "electron",   keys = { "electron anticheat", "electron ac" } },
+    { vendor = "safire",     keys = { "safire anticheat", "safire ac" } },
+    { vendor = "infinitum",  keys = { "infinitum anticheat", "infinitum ac", "lox anticheat" } },
+    { vendor = "reason",     keys = { "reasonac", "reason anticheat", "reason ac" } },
     { vendor = "xeroshield", keys = { "xeroshield", "xero shield", "xero anticheat" } },
-    { vendor = "urptguard",  keys = { "urptguard", "urpt guard", "gridline" } },
+    { vendor = "urptguard",  keys = { "urptguard", "urpt guard", "gridline anticheat" } },
     { vendor = "seed",       keys = { "seed anticheat", "seed anti-cheat", "seedac", "seed ac" } },
-    { vendor = "dynasty",    keys = { "dynasty anticheat", "dynasty anti-cheat", "dynasty", "dynastie", "putinac", "putin anticheat" } },
+    { vendor = "dynasty",    keys = { "dynasty anticheat", "dynasty anti-cheat", "putinac", "putin anticheat" } },
+}
+
+-- Exact resource-name aliases. A substring match on the resource name is a
+-- false-positive generator (my_eagle_job, electron_ui, raven_hud, a farm seed
+-- resource...): only the whole lowercase name maps. A renamed guard is caught
+-- by its ac field, its author or its event family instead. "putin"/"dynastie"
+-- are deliberately absent: they are not evidence of the Dynasty guard.
+local VENDOR_NAMES = {
+    raven = "raven", ravenac = "raven",
+    waveshield = "waveshield",
+    cyberanticheat = "cyberac", cyberac = "cyberac",
+    fiveguard = "fiveguard",
+    eagle = "eagle", eagleac = "eagle", ec_ac = "eagle", ["ec-ac"] = "eagle",
+    electron = "electron", electronac = "electron",
+    safire = "safire", safireac = "safire",
+    reaper = "reaper", reaperac = "reaper",
+    infinitum = "infinitum", infinitumac = "infinitum", loxac = "infinitum",
+    rac = "reason", reasonac = "reason",
+    xeroshield = "xeroshield", xeroshieldac = "xeroshield",
+    urptguard = "urptguard", urptguardac = "urptguard",
+    seed = "seed", seedac = "seed", seed_ac = "seed",
 }
 
 local function matchVendor(text)
@@ -26316,6 +26255,11 @@ local function matchVendor(text)
         end
     end
     return nil
+end
+
+local function exactNameVendor(name)
+    if type(name) ~= "string" then return nil end
+    return VENDOR_NAMES[string.lower(name)]
 end
 
 -- The `ac` metadata key is the most reliable signal: guards that integrate
@@ -26342,55 +26286,33 @@ function S.scan()
             end
             local score = resStarted and 0 or -1
             local vendor = nil
+            local strong = false
 
             local acField = readAcField(resource)
             if acField then
-                vendor = matchVendor(acField) or matchVendor(resource)
-                score = score + 6
+                local v = matchVendor(acField) or exactNameVendor(acField)
+                if v then vendor = v; score = score + 6; strong = true end
             end
 
             local okA, author = pcall(GetResourceMetadata, resource, "author", 0)
             if okA and type(author) == "string" then
                 local v = matchVendor(author)
-                if v then vendor = vendor or v; score = score + 4 end
+                if v then vendor = vendor or v; score = score + 4; strong = true end
             end
 
+            -- A description is compatibility text on many resources ("works
+            -- with WaveShield", "FiveGuard friendly"): it can reinforce the
+            -- vendor already proven by ac/author/name, never create one.
             local okD, desc = pcall(GetResourceMetadata, resource, "description", 0)
             if okD and type(desc) == "string" then
                 local v = matchVendor(desc)
-                if v then vendor = vendor or v; score = score + 3 end
+                if v and vendor == v then score = score + 2 end
             end
 
-            local vName = matchVendor(resource)
-            if vName then vendor = vendor or vName; score = score + 2 end
+            local vName = exactNameVendor(resource)
+            if vName then vendor = vendor or vName; score = score + 4; strong = true end
 
-            -- Server-specific names are exact: rac is Reason AC, Putin is the
-            -- Dynasty AC, and Raven is its own resource. They must not be
-            -- merged with one another.
-            if resource == "rac" then
-                vendor = vendor or "reason"
-                score = score + 6
-            elseif resource == "raven" or resource == "ravenac" then
-                vendor = vendor or "raven"
-                score = score + 6
-            elseif resource == "cyberanticheat" or resource == "cyberac" then
-                vendor = vendor or "cyberac"
-                score = score + 6
-            end
-
-            local lowerResource = string.lower(resource)
-            if lowerResource == "seed" or lowerResource == "seedac" or lowerResource == "seed_ac" then
-                vendor = vendor or "seed"
-                score = score + 5
-            elseif lowerResource == "dynastie" or lowerResource == "putin" then
-                vendor = vendor or "dynasty"
-                score = score + 3
-            elseif lowerResource == "xeroshield" or lowerResource == "xeroshieldac" then
-                vendor = vendor or "xeroshield"
-                score = score + 6
-            end
-
-            if resStarted and score > 0 then
+            if resStarted and strong and score > 0 then
                 S.acs[#S.acs + 1] = {
                     resource = resource,
                     vendor = vendor or "unknown",
@@ -26467,12 +26389,8 @@ function S.scan()
             or S.acs[i].vendor == "xeroshield"
     end
 
-    local TIE = { seed = 0, dynasty = 9 }
     table.sort(S.acs, function(a, b)
         if a.score ~= b.score then return a.score > b.score end
-        local ta = TIE[a.vendor] or 5
-        local tb = TIE[b.vendor] or 5
-        if ta ~= tb then return ta < tb end
         return tostring(a.resource) < tostring(b.resource)
     end)
     return #S.acs
@@ -45178,6 +45096,14 @@ C.GHOST_CONFIRM_MS = 250
 C.STEAL_CLEAR_SETTLE_MS = 750
 C.STEAL_CLEAR_POLL_MS   = 50
 C.STEAL_CLEAR_MS        = 3000
+-- Steal Vehicle exclusive-driver claim (H.xdrClaim): the actual
+-- SET_VEHICLE_EXCLUSIVE_DRIVER native (_SET_VEHICLE_EXCLUSIVE_DRIVER_2,
+-- 0xB5C51B5502E85E83) takes (Vehicle, Ped, int index), index 0 = driver seat.
+-- The engine drops an exclusive driver on its own (chassis streamed out/in,
+-- ped replaced), so the claim is resent at most once per refresh window while
+-- the grant is still outstanding; it is cleared (ped 0) on every exit.
+C.XDR_INDEX      = 0
+C.XDR_REFRESH_MS = 2000
 -- Bring Player: park the brought chassis ahead of the operator's baseline so
 -- neither car lands on the body: on foot, or ahead of the operator's car.
 C.BRING_GAP_FOOT    = 4.0
@@ -45366,6 +45292,14 @@ FA.pinNet = 0
 FA.pinTag = nil
 FA.seatVeh = 0
 FA.dance = nil
+-- Menu steal job token (H.msv): the Online > Vehicle > Steal Vehicle action
+-- owns its own job outside the freecam; nil = no menu steal in flight.
+FA.msToken = nil
+-- Exclusive-driver claim (H.xdrClaim / H.xdrClear): the chassis whose wheel we
+-- claimed through _SET_VEHICLE_EXCLUSIVE_DRIVER_2 and when the claim was last
+-- sent. 0 = no claim; released on every exit of the steal.
+FA.exclVeh = 0
+FA.exclAt = 0
     FA.holdSuppressUntil = 0
     FA.recallAt = 0
     FA.alphaPed = 0
@@ -45784,8 +45718,13 @@ H.job = function(fn)
     return true
 end
 
+-- Liveness is per job token: a freecam job owns its frame tick (FA.job); a
+-- menu action owns its own token (FA.msToken). Both run the same helpers
+-- (H.beginDance/H.takeSeat/H.waitStealClear) without one session killing the
+-- other.
 H.alive = function(gen)
-    return FA.active and FA.job == gen
+    if FA.active and FA.job == gen then return true end
+    return FA.msToken ~= nil and FA.msToken == gen
 end
 
 
@@ -47506,6 +47445,14 @@ H.takeSeat = function(veh, gen)
     local polls = 0
     while true do
         if not H.alive(gen) then return false end
+        -- Exclusive-driver refresh (H.xdrClaim claim held on this chassis): the
+        -- engine drops an exclusive driver on its own (chassis streamed out/in,
+        -- ped replaced), so the claim is resent at most once per refresh window
+        -- while the grant is still outstanding. No claim -> no-op.
+        if FA.exclVeh == veh and GetGameTimer() - (FA.exclAt or 0) >= C.XDR_REFRESH_MS
+            and type(SetVehicleExclusiveDriver_2) == "function" then
+            pcall(H.xdrClaim, veh, ped)
+        end
         local seated = H.seatedAsDriver(veh, ped)
         if seated and H.hasControl(veh) then return true end
         if not seated then
@@ -47549,6 +47496,10 @@ H.beginDance = function(veh, gen)
     local ped = PlayerPedId()
     if not ped or ped == 0 or not DoesEntityExist(ped) then return false, "ped" end
     if not H.seatAvailable(veh) then return false, "busy" end
+    -- A menu steal in flight (FA.msToken) owns the seat lane: a freecam row
+    -- clicked meanwhile answers Busy instead of seating the same body for a
+    -- second job. The menu steal itself passes its own token and goes through.
+    if FA.msToken ~= nil and gen ~= FA.msToken then return false, "busy" end
     if FA.seatVeh == veh then
         -- Same car already under this session: kept only while the body still
         -- sits in the driver seat and still owns the entity.
@@ -48043,6 +47994,11 @@ H.waitStealClear=function(veh,hadRemote,gen)
         if not Al(gen) then return false,"gen" end
         if not Ex(veh) then return false,"entity" end
         local now=Tm()
+        -- Exclusive-driver refresh: the engine drops an exclusive driver on
+        -- its own; re-claim while the remote settle runs (claim's chassis only).
+        if FA.exclVeh==veh and now-(FA.exclAt or 0)>=C.XDR_REFRESH_MS then
+            pc(H.xdrClaim,veh,Pp())
+        end
         if H.hasRemoteOccupant(veh) then
             clearAt=nil
         else
@@ -48052,6 +48008,40 @@ H.waitStealClear=function(veh,hadRemote,gen)
         if now-start>=C.STEAL_CLEAR_MS then return false,"occupied" end
         Wt(C.STEAL_CLEAR_POLL_MS)
     end
+end
+
+-- Exclusive-driver claim: the actual SET_VEHICLE_EXCLUSIVE_DRIVER native
+-- (_SET_VEHICLE_EXCLUSIVE_DRIVER_2, 0xB5C51B5502E85E83 / 0xAA8BD440, client
+-- VEHICLE, (Vehicle, Ped, int index), index 0 = driver seat). Naming the
+-- operator ped as the chassis' exclusive driver is what lets a client claim
+-- the wheel of a car it does not own: on a remotely owned entity the native
+-- ignores ownership and sv_filterRequestControl (citizenfx/fivem#2553), the
+-- server routes the resulting SCRIPT_ENTITY_STATE_CHANGE_EVENT of type
+-- SET_EXCLUSIVE_DRIVER while sv_enableNetworkedScriptEntityStates is true
+-- (default true, PR #2556), and the receiving clients eject the current
+-- driver and refuse the driver seat to anyone else. The seat warp then lands
+-- against a cabin the victim's own client no longer defends. It is a claim,
+-- not an ownership grant: the chassis write still waits for
+-- NetworkHasControlOfEntity in H.takeSeat.
+-- Cleared with ped 0 (no exclusive driver) on every exit - a claim left
+-- behind keeps the victim locked out of a car we did not take.
+H.xdrClaim=function(veh,ped)
+    if not veh or veh==0 or not ped or ped==0 then return false end
+    if ty(SetVehicleExclusiveDriver_2)~="function" then return false end
+    local ok=pc(SetVehicleExclusiveDriver_2,veh,ped,C.XDR_INDEX)
+    if ok then FA.exclVeh,FA.exclAt=veh,Tm() end
+    return ok
+end
+
+H.xdrClear=function(veh)
+    local held=FA.exclVeh
+    if not held or held==0 then return false end
+    if veh and veh~=0 and veh~=held then return false end
+    FA.exclVeh,FA.exclAt=0,0
+    if ty(SetVehicleExclusiveDriver_2)=="function" and Ex(held) then
+        pc(SetVehicleExclusiveDriver_2,held,0,C.XDR_INDEX)
+    end
+    return true
 end
 
 -- Reference stay-in-vehicle kick: the seat swap removes the pilot, then the
@@ -48069,7 +48059,7 @@ H.sv=function(veh,gen)
     -- leaves through the owned kick, the body takes the wheel directly on the
     -- same frame, and the chassis is written after the cabin clears.
     if Hc(veh) then
-        if not H.seatAvailable(veh) then Ts("Busy") return false end
+        if not H.seatAvailable(veh) or (FA.msToken~=nil and gen~=FA.msToken) then Ts("Busy") return false end
         FA.dance={x=FA.bodyX,y=FA.bodyY,z=FA.bodyZ,heading=FA.bodyHeading or 0.0,
             veh=FA.bodyVeh,seat=FA.bodySeat}
         pc(SetEntityAsMissionEntity,veh,true,true)
@@ -48097,17 +48087,25 @@ H.sv=function(veh,gen)
         Ts("Vehicle stolen")
         return true
     end
+    -- Exclusive-driver claim before the warp (H.xdrClaim): the operator ped is
+    -- named the chassis' only driver, which on a remotely owned car bypasses
+    -- ownership and sv_filterRequestControl (#2553) and makes the victim's
+    -- client eject its driver and refuse the seat. Released on every exit
+    -- below so a failed capture leaves no lockout behind.
+    H.xdrClaim(veh,Pp())
     local ok,why=Bd(veh,gen)
     if not ok then
+        H.xdrClear(veh)
         if Al(gen) then
             if why=="busy" then Ts("Busy") else Ts("Carjack failed") end
         end
         return false
     end
     local snap=FA.dance
-    if not snap then Ed() Ts("Carjack failed") return false end
+    if not snap then H.xdrClear(veh) Ed() Ts("Carjack failed") return false end
     local clear,clearWhy=H.waitStealClear(veh,hadRemote,gen)
     if not clear then
+        H.xdrClear(veh)
         if Al(gen) then
             Ed()
             if clearWhy=="occupied" then Ts("Passengers inside") else Ts("Carjack failed") end
@@ -48128,6 +48126,7 @@ H.sv=function(veh,gen)
     -- drives away in the public session (forced STOP, never left solo).
     if FA.pinVeh==veh and FA.pinTag=="seat" then H.unpinVeh(veh) end
     H.soloClose()
+    H.xdrClear(veh)
     Ts("Vehicle stolen")
     return true
 end
@@ -48155,6 +48154,99 @@ H.bringVehicle=function(veh)
     pc(SetEntityHeading,veh,h)
     pc(Vl,veh,0.0,0.0,0.0)
     return true
+end
+
+-- Ownership audit (read-only): the two readings a capture must agree on once
+-- the seat has landed - local control over the chassis (NetworkHasControlOfEntity;
+-- a local, non-networked entity counts as owned by rule, H.hasControl) and the
+-- owner slot the client reads back (NetworkGetEntityOwner: player index on the
+-- client). It writes nothing; on a refused capture it names the layer that
+-- failed (owner still on the pilot vs control not granted yet).
+H.ownAudit=function(veh)
+    local ctl=Hc(veh)
+    local owner=nil
+    if ty(NetworkGetEntityOwner)=="function" then
+        local ok,value=pc(NetworkGetEntityOwner,veh)
+        if ok and ty(value)=="number" then owner=value end
+    end
+    return ctl,owner
+end
+
+-- Online > Vehicle > Steal Vehicle: seat-claim ownership capture of the
+-- selected player's chassis. No freecam session is needed: H.msv opens its own
+-- job token (FA.msToken) so the shared H.sv chain (H.alive -> H.beginDance ->
+-- H.takeSeat -> NetworkRequestControlOfEntity -> SetPedIntoVehicle -> grant
+-- poll -> migration pin -> remote-cabin settle -> chassis write) runs outside
+-- the frame tick, and arming or stopping the freecam never kills a menu steal
+-- in flight. One capture at a time: an armed/pending freecam, a freecam seat
+-- handoff (FA.dance/FA.seatVeh), a freecam vehicle job (FA.vab) or a base
+-- sandbox warp (_G.warp_boost_busy) answers Busy. The job holds that base flag
+-- for its whole run so a sandbox action clicked midway never races the seat,
+-- and it is released on every exit (success, refusal, error, stop).
+H.msv=function(veh)
+    if not veh or veh==0 or not Ex(veh) then Ts("Not in a vehicle") return false end
+    if FA.active or FA.pending or FA.dance~=nil or FA.seatVeh~=0
+        or FA.msToken~=nil or FA.vab or rawget(_G,"warp_boost_busy") then
+        Ts("Busy")
+        return false
+    end
+    local p=Pp()
+    if not p or p==0 or not Ex(p) then Ts("Unavailable") return false end
+    local spawn=nil
+    if ty(CreateThread)=="function" then
+        spawn=CreateThread
+    elseif ty(Citizen)=="table" and ty(Citizen.CreateThread)=="function" then
+        spawn=Citizen.CreateThread
+    end
+    if not spawn then Ts("Unavailable") return false end
+    H.saveBody(p)
+    local token={}
+    FA.msToken=token
+    rawset(_G,"warp_boost_busy",true)
+    spawn(function()
+        local ok,done=pc(H.sv,veh,token)
+        if not ok then H.emit("steal: %s",tostring(done)) end
+        local ctl,owner=H.ownAudit(veh)
+        H.emit("steal: done=%s control=%s owner=%s",tostring(ok and done),tostring(ctl),tostring(owner))
+        if FA.msToken==token then FA.msToken=nil end
+        rawset(_G,"warp_boost_busy",false)
+    end)
+    return true
+end
+
+-- Selected-player resolver for the menu action: server id -> player index in
+-- the active list -> ped (GetPlayerPed) -> the vehicle it sits in
+-- (GetVehiclePedIsIn). The operator itself, a player out of scope and a player
+-- on foot are refused with an honest toast before the body baseline is saved
+-- or a seat is touched.
+H.stealSelected=function(serverId)
+    local sid=tonumber(serverId)
+    if not sid then Ts("Player not found") return false end
+    local me=(ty(PlayerId)=="function") and PlayerId() or -1
+    local want=nil
+    if ty(GetActivePlayers)=="function" and ty(GetPlayerServerId)=="function" then
+        local ok,players=pc(GetActivePlayers)
+        if ok and ty(players)=="table" then
+            for i=1,#players do
+                local okId,id=pc(GetPlayerServerId,players[i])
+                if okId and tonumber(id)==sid then want=players[i] break end
+            end
+        end
+    end
+    if want==nil then Ts("Player not found") return false end
+    if want==me then Ts("Select another player") return false end
+    if ty(GetPlayerPed)~="function" then Ts("Unavailable") return false end
+    local okPed,ped=pc(GetPlayerPed,want)
+    if not okPed or ty(ped)~="number" or ped==0 or not Ex(ped) then
+        Ts("Player not found")
+        return false
+    end
+    local okVeh,veh=pc(GetVehiclePedIsIn,ped,false)
+    if not okVeh or ty(veh)~="number" or veh==0 or not Ex(veh) then
+        Ts("Not in a vehicle")
+        return false
+    end
+    return H.msv(veh)
 end
 
 -- Punch Player's fallback only: the network ragdoll request. No local fallback
@@ -50250,6 +50342,13 @@ H.syncMenu = function()
 end
 
 FA.arm = function()
+    -- A menu steal in flight (FA.msToken) owns the seat lane and the body
+    -- baseline: arming the freecam over it would take the camera and the body
+    -- mid-handoff, so the arm is refused until the steal job ends.
+    if FA.msToken ~= nil then
+        H.notice("Steal In Progress", 3000)
+        return false
+    end
     if FA.active then
         -- A session whose script camera was destroyed under it (resource
         -- restart, a teardown that could not finish) must never answer
@@ -50388,6 +50487,10 @@ FA.stop = function(reason)
     end
 
     FA.job = FA.job + 1
+    -- Stopping the freecam kills a menu steal in flight too: its job token is
+    -- cleared here so the spawned capture exits at its next alive check, and
+    -- the exclusive-driver claim is released below.
+    FA.msToken = nil
     FA.lT = (FA.lT or 0) + 1
     pc(FA.lC)
     FA.lC, FA.lB, FA.lP = nil, false, 0
@@ -50405,6 +50508,7 @@ FA.stop = function(reason)
     -- pin, endDance the seat handoff's; a kept "hijack" pin (or anything left
     -- by a job killed mid-flight) is released here before the state reset.
     pcall(H.unpinVeh)
+    pcall(H.xdrClear)
     pcall(H.clearListeners)
 
     if FA.mode == "native" then pcall(H.stopNative) end
@@ -50974,6 +51078,9 @@ if type(Menu) == "table" then
     Menu.__vgd_freecamTick = H.tick
     Menu.__vgd_freecamStatus = FA.status
     Menu.__vgd_freecamArmed = FA.isArmed
+    -- Online > Vehicle > Steal Vehicle seam: Menu.ActionStealVehicle resolves
+    -- the selected server id and calls this (H.stealSelected -> H.msv -> H.sv).
+    Menu.__vgd_stealSelectedVehicle = H.stealSelected
     -- The live tow link owns its chassis: the Throw Vehicle grab must never
     -- kick, grab or throw the car that is already following the camera.
     Menu.__vgd_towActive = function()
@@ -72940,6 +73047,15 @@ local function installLumiaFeatures()
         return true
     end
 
+    LF.parachuteCrashConfig = {
+        count = 64,
+        gapMin = 18,
+        gapMax = 55,
+        holdMin = 2400,
+        holdMax = 3600,
+        minDistance = 120.0,
+    }
+
     function LF.ParachuteCrash(targetPed)
         local X = LF.extra
         if type(X) ~= "table" then return false end
@@ -72981,20 +73097,23 @@ local function installLumiaFeatures()
             return best, me
         end
 
+        local C = LF.parachuteCrashConfig
         local target, me = pickTarget()
         if target == 0 or target == me then
             LFNotify("Select another player in Online > Player List", LF_COLORS.blue)
             return false
         end
-        local minDistance = 120.0
         local distance = LF.Distance(GetEntityCoords(me), GetEntityCoords(target))
-        if distance < minDistance then
+        if distance < C.minDistance then
             LFNotify(("Parachute crasher: target %.0f m away, need %.0f m"):format(
-                distance, minDistance), LF_COLORS.blue)
+                distance, C.minDistance), LF_COLORS.blue)
             return false
         end
 
-        local count = math.random(6, 8)
+        local model = LF.ParachuteModelName(1)
+        local modelHash = GetHashKey(model)
+        local count = math.max(1, math.min(256,
+            math.floor(tonumber(Menu.__vgdParachuteCrashCount) or C.count)))
         local spawned = {}
         local owned = {}
         X.parachutes = X.parachutes or {}
@@ -73020,36 +73139,58 @@ local function installLumiaFeatures()
             owned = {}
         end
 
+        local function spawnOne(bone)
+            if not LFIsPed(target) or IsPedDeadOrDying(target, true) then
+                return false
+            end
+            local coords = GetEntityCoords(target)
+            local heading = (GetEntityHeading(target) + math.random(0, 359)) % 360.0
+            local objNetworked = true
+            local obj = CreateObject(modelHash, coords.x, coords.y, coords.z,
+                objNetworked, true, true)
+            if not obj or obj == 0 or not DoesEntityExist(obj) then return false end
+            if LF.RegisterNetworked(obj) <= 0 then
+                LFNotify("Parachute network registration failed", LF_COLORS.red)
+                LF.DeleteEntity(obj)
+                return false
+            end
+            pcall(SetEntityHeading, obj, heading)
+            pcall(SetEntityVisible, obj, false, false)
+            pcall(SetEntityAlpha, obj, 0, false)
+            pcall(AttachEntityToEntity, obj, target, bone,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                false, false, true, false, 0, true)
+            local lift = 60.0 + math.random(-3, 3) + 0.0
+            pcall(SetEntityCoords, obj, coords.x, coords.y, coords.z + lift,
+                false, false, false, false)
+            spawned[#spawned + 1] = obj
+            owned[obj] = true
+            X.parachutes[#X.parachutes + 1] = obj
+            return true
+        end
+
         local function run()
             local made = 0
             local ok, err = pcall(function()
-                for _ = 1, count do
-                    if not LFIsPed(target) or IsPedDeadOrDying(target, true) then break end
-                    local coords = GetEntityCoords(target)
-                    local heading = (GetEntityHeading(target) + math.random(0, 359)) % 360.0
-                    local obj = LF.ExtraSpawnObject(LF.ParachuteModelName(1),
-                        coords.x, coords.y, coords.z, heading)
-                    if obj ~= 0 then
-                        pcall(SetEntityVisible, obj, false, false)
-                        pcall(SetEntityAlpha, obj, 0, false)
-                        local bone = 0
-                        local okBone, index = pcall(GetPedBoneIndex, target, 0xCC4D)
-                        if okBone and type(index) == "number" then bone = index end
-                        pcall(AttachEntityToEntity, obj, target, bone,
-                            0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                            false, false, true, false, 0, true)
-                        local lift = 60.0 + math.random(-3, 3) + 0.0
-                        pcall(SetEntityCoords, obj, coords.x, coords.y, coords.z + lift,
-                            false, false, false, false)
-                        spawned[#spawned + 1] = obj
-                        owned[obj] = true
-                        X.parachutes[#X.parachutes + 1] = obj
-                        made = made + 1
-                    end
-                    Wait(math.random(55, 130))
+                if not LFLoadModel(modelHash) then
+                    LFNotify("Parachute model failed to load", LF_COLORS.red)
+                    return
                 end
-                if made > 0 then Wait(math.random(1400, 2200)) end
+                local bone = 0
+                if type(GetPedBoneIndex) == "function" then
+                    local okBone, index = pcall(GetPedBoneIndex, target, 0xCC4D)
+                    if okBone and type(index) == "number" then bone = index end
+                end
+                for _ = 1, count do
+                    if not LFIsPed(target) or IsPedDeadOrDying(target, true) then
+                        break
+                    end
+                    if spawnOne(bone) then made = made + 1 end
+                    Wait(math.random(C.gapMin, C.gapMax))
+                end
+                if made > 0 then Wait(math.random(C.holdMin, C.holdMax)) end
             end)
+            pcall(SetModelAsNoLongerNeeded, modelHash)
             cleanup()
             X.parachuteCrashBusy = false
             if ok and made > 0 then
@@ -75908,7 +76049,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-23-r282"
+local MENU_REV = "2026-12-28-r287"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
