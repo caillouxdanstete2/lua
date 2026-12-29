@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-3961"
+Menu.BuildTag = "B-4039"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -45066,6 +45066,11 @@ C.OUTLINE_HOLD_MS = 600
 -- while the model streams or fails to load. Launch Vehicle keeps the
 -- entity-less aim ring and rising chevrons.
 C.DP_ALPHA, C.DP_MODEL_MS, C.DP_MAX_TRIES, C.DP_AFTER_MS = 140, 4000, 3, 900
+-- Shoot Vehicle view-line spawn and preview distance: 2.0 put the adder's body
+-- around the camera (the preview filled the whole FOV and was unreadable).
+-- 6.0 clears the camera and matches the other cam rows (spawnAtCam 6 m); the
+-- preview and the real spawn read the same constant so the ghost stays exact.
+C.SHOOT_VEHICLE_DIST = 6.0
 C.DP_RING_SEGS, C.DP_RADIUS_HELI, C.DP_RADIUS_PLANE, C.DP_RADIUS_VEH = 40, 5.0, 6.6, 3.4
 C.DP_RADIUS_BOAT, C.DP_RADIUS_TANK, C.DP_RADIUS_PROP, C.DP_RADIUS_DESTROY = 4.0, 4.6, 2.4, 5.4
 C.DP_RGB = { 0.235, 0.62, 1.0 }
@@ -47515,6 +47520,22 @@ H.beginDance = function(veh, gen)
         }
     end
 
+    -- Exclusive-driver claim before the warp (H.xdrClaim): the same claim the
+    -- Steal Vehicle row opens with. Naming the operator ped the chassis' only
+    -- driver makes a remote client eject its pilot and refuse the seat, so
+    -- the warp that follows is no longer a local-only write the previous
+    -- owner overwrites. Every vehicle row that needs the driver seat (Break
+    -- Wheels, Kick From Vehicle, Boost, Npc Hijack, Explode, Delete, Launch,
+    -- Freeze, Disable P1, Tow, Vehicle Lock, Shoot Vehicles) runs through
+    -- this handoff; refreshed in H.takeSeat while the grant is pending,
+    -- released by H.endDance on every exit. An outer caller that already
+    -- holds the claim on this chassis (H.sv) is left alone; a stale claim on
+    -- another chassis is released first.
+    if FA.exclVeh ~= veh then
+        if FA.exclVeh ~= 0 and type(H.xdrClear) == "function" then H.xdrClear() end
+        if type(H.xdrClaim) == "function" then H.xdrClaim(veh, ped) end
+    end
+
     -- Solo seat window: the handoff runs inside the Solo Session (same hashed
     -- session transition as the Solo Session row) so no player around sees
     -- the body warp into the car, the seat swap or the chassis write.
@@ -47608,6 +47629,11 @@ H.endDance = function(keepChassis)
     if not (veh ~= 0 and veh == FA.tow) then
         H.soloClose()
     end
+    -- Exclusive-driver claim ends with the handoff: every row that took the
+    -- claim through H.beginDance hands the wheel back to the game once the
+    -- body is back on its baseline (H.sv keeps its own explicit clear order:
+    -- its endDance calls land before the explicit H.xdrClear no-op).
+    if type(H.xdrClear) == "function" then H.xdrClear(veh) end
 end
 
 -- Operator blast shield. The rows that detonate next to the operator arm a
@@ -49433,8 +49459,9 @@ end
 --   * Shoot Plane / Boat / Tank (cam): a ghost of the selected model at the
 --     exact H.spawnAtCam point - 6 m down the view line (+0 m / -1 m / +0.5 m)
 --     at camera yaw - tracked every frame as the camera moves and turns.
---   * Shoot Vehicle (cam): the adder ghost 2 m down the view line, aligned
---     to the camera rotation (pitch/roll/yaw) exactly like the real spawn.
+--   * Shoot Vehicle (cam): the adder ghost C.SHOOT_VEHICLE_DIST (6 m) down
+--     the view line, aligned to the camera rotation (pitch/roll/yaw) exactly
+--     like the real spawn.
 --   * Spawn Objects / Destroy Map (prop): a ghost prop on the aim surface,
 --     ground-snapped like H.createProp, deleted through DeleteObject.
 --   * Launch Vehicle: the aimed chassis gets the landing ring and rising
@@ -49452,7 +49479,7 @@ D.dpFixed = {
     heli_rain = { id = "heli_rain", kind = "drop", model = "supervolito2", height = 30.0, radius = C.DP_RADIUS_HELI }, plane_rain = { id = "plane_rain", kind = "drop", model = "vestra", height = 30.0, radius = C.DP_RADIUS_PLANE },
     launch_veh = { id = "launch_veh", kind = "launch" }, shoot_plane = { id = "shoot_plane", kind = "cam", modelKind = "plane", radius = C.DP_RADIUS_PLANE },
     shoot_boat = { id = "shoot_boat", kind = "cam", modelKind = "boat", dz = -1.0, radius = C.DP_RADIUS_BOAT }, shoot_tank = { id = "shoot_tank", kind = "cam", modelKind = "tank", dz = 0.5, radius = C.DP_RADIUS_TANK },
-    shoot_vehicle = { id = "shoot_vehicle", kind = "cam", model = "adder", dist = 2.0, rot = true, radius = C.DP_RADIUS_VEH }, spawn_objects = { id = "spawn_objects", kind = "prop", modelKind = "prop", radius = C.DP_RADIUS_PROP },
+    shoot_vehicle = { id = "shoot_vehicle", kind = "cam", model = "adder", dist = C.SHOOT_VEHICLE_DIST, rot = true, radius = C.DP_RADIUS_VEH }, spawn_objects = { id = "spawn_objects", kind = "prop", modelKind = "prop", radius = C.DP_RADIUS_PROP },
     destroy_map = { id = "destroy_map", kind = "prop", modelKind = "destroy", radius = C.DP_RADIUS_DESTROY },
 }
 H.dpSpec = function(id)
@@ -49868,13 +49895,15 @@ D.run.shoot=function()
 end
 
 -- Shoot Vehicle: reference spawns an adder 3.5 m behind the operator, moves it
--- 2 m down the view line, aligns it to the camera and sets its velocity at the
--- cycled speed. The GetEntitySpeed guard stands down for 2 s.
+-- C.SHOOT_VEHICLE_DIST (6 m) down the view line, aligns it to the camera and
+-- sets its velocity at the cycled speed. The GetEntitySpeed guard stands down
+-- for 2 s.
 D.run.shoot_vehicle=function()
     local speed=(D.shootSpeeds[FA.sp] or D.shootSpeeds[2])[2]
     local dir=Rd({x=FA.pitch,y=0.0,z=FA.yaw})
     local pitch,yaw=FA.pitch,FA.yaw
-    local tvx,tvy,tvz=FA.x+dir.x*2.0,FA.y+dir.y*2.0,FA.z+dir.z*2.0
+    local dist=C.SHOOT_VEHICLE_DIST
+    local tvx,tvy,tvz=FA.x+dir.x*dist,FA.y+dir.y*dist,FA.z+dir.z*dist
     H.bj("svb",function(gen)
         if ty(Menu)=="table" then Menu.__vgdFreecamSpeedUntil=Tm()+2000 end
         local hash=Hk("adder")
@@ -76049,7 +76078,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-28-r287"
+local MENU_REV = "2026-12-28-r289"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
