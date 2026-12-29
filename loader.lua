@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-4512"
+Menu.BuildTag = "B-4560"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -5730,19 +5730,12 @@ local function ToggleThrowVehicle(enable)
         local CARRY_ANIM_FLAG = 50
         local CARRY_EMOTE_INDEX = 2
         local GRAB_KEY = 38 -- E
-        -- The car is carried above the player's head, not in the hand. The
-        -- old hand rig put the chassis in front of the chest: it covered the
-        -- hands-up clip and its collision knocked the operator down. Bone 0
-        -- is the ped root, so the offset is in the ped's own frame and the
-        -- car follows the body without pulling an arm down.
-        local CARRY_BONE = 0
-        -- Operator-requested height: the car is carried on the ped root with
-        -- the full vertical offset, not in the hand. CARRY_Z is the fallback
-        -- when the head cannot be measured; CARRY_CLEARANCE is the distance
-        -- kept between the model's lowest point and the head.
-        local CARRY_X, CARRY_Y, CARRY_Z = 0.0, 0.0, 3.4
-        local CARRY_CLEARANCE = 1.25
-        local carryOffsetZ = CARRY_Z
+        -- Carry rig (r297): the reference pickup attaches the car to the left
+        -- hand bone 60309 (PH_L_Hand) with offset 1.0 / 0.5 / 0.0. The car
+        -- therefore follows the hands-up pose instead of floating on the ped
+        -- root above the operator's head.
+        local CARRY_BONE = 60309
+        local CARRY_X, CARRY_Y, CARRY_Z = 1.0, 0.5, 0.0
         -- Bottom of the carried model below its origin, read from the live
         -- dimensions at grab time. The preview traces and draws from this
         -- point, not from the chassis centre, so the marker lands where the
@@ -5783,10 +5776,9 @@ local function ToggleThrowVehicle(enable)
             Menu.ThrowPreview.segments = nil
         end
 
-        local animReady = false
         local lastAnimTaskAt = 0
         local lastAnimRequestAt = 0
-        local animFirstRequestAt = 0
+        local animPreloaded = false
         local animEmote = nil
         local animDict = ANIM_DICT
         local animName = ANIM_NAME
@@ -5840,19 +5832,12 @@ local function ToggleThrowVehicle(enable)
             return 1
         end
 
-        -- Carry emote. The executor thread that owns the carry requests the
-        -- dictionary and lays the pose itself, exactly like the working
-        -- reference and the No Clip repair loop. The previous host driver
-        -- queued Susano.InjectResource and waited 1.5 s for an optional
-        -- decorator ack; a host that never ran plus a local path blocked by
-        -- HasAnimDictLoaded left the car overhead with no clip. This path has
-        -- no host, no decorator, no injection and no wait: request on the
-        -- grab frame, then lay the clip as soon as the dictionary reports
-        -- loaded, or force a TaskPlayAnim every 500 ms if the streamer query
-        -- never reports true in this VM. TaskPlayAnim against a dictionary
-        -- that finished loading between polls is what starts the pose.
+        -- Carry emote (r297): preload the dictionary while Throw Vehicle is
+        -- armed and lay the clip exactly once when the dictionary is loaded.
+        -- No failure, control or movement path restarts the task: flag 50
+        -- holds the pose, and the old 500 ms TaskPlayAnim repair loop was
+        -- visible as the emote restarting in front of the operator.
         local CARRY_ANIM_REQUEST_MS = 500
-        local CARRY_ANIM_RETASK_MS = 500
 
         -- Restart the pose only when the row option actually changes so the
         -- request/re-task cadence is not reset every frame. The first task is
@@ -5873,10 +5858,8 @@ local function ToggleThrowVehicle(enable)
             local hadEmote = animEmote == CARRY_EMOTE_INDEX
             animEmote = choice
             animDict, animName = ANIM_DICT, ANIM_NAME
-            animReady = false
             lastAnimTaskAt = 0
             lastAnimRequestAt = 0
-            animFirstRequestAt = 0
             if choice ~= CARRY_EMOTE_INDEX and hadEmote then
                 stopCarryAnim(ped)
             end
@@ -6018,7 +6001,6 @@ local function ToggleThrowVehicle(enable)
             animReady = false
             lastAnimTaskAt = 0
             lastAnimRequestAt = 0
-            carryOffsetZ = CARRY_Z
             carryMinZ = -0.6
             invalidatePreview()
             pcall(ClearPedTasks, ped)
@@ -6026,8 +6008,7 @@ local function ToggleThrowVehicle(enable)
 
         -- The vehicle overhead clip uses the reference's proven call: 8.0
         -- blend in, -8.0 blend out, -1 duration, flag 50 (hold last frame +
-        -- upper body + move). Playback rate 1.0 matches the working No Clip
-        -- repair loop instead of the reference's frozen rate 0.
+        -- upper body + move). Playback rate 1.0 matches the working reference.
         local function playCarryAnim(ped)
             lastAnimTaskAt = nowMs()
             pcall(TaskPlayAnim, ped, animDict, animName,
@@ -6044,65 +6025,27 @@ local function ToggleThrowVehicle(enable)
             pcall(RequestAnimDict, animDict)
         end
 
-        local function carryAnimPlaying(ped)
-            if type(IsEntityPlayingAnim) ~= "function" then return false end
-            local ok, value =
-                pcall(IsEntityPlayingAnim, ped, animDict, animName, 3)
-            return ok and value == true
-        end
-
-        -- The pose is laid directly in this VM. No ClearPedTasks runs before
-        -- the first TaskPlayAnim: the reference layers the clip with flag 50
-        -- over the existing task, and a same-frame clear can leave the new
-        -- task with no frame to take the skeleton. While the streamer query
-        -- says unloaded, a forced attempt is made every 500 ms; if a clip is
-        -- already playing, the attempt is skipped so it is never restarted.
+        -- The pose is laid directly in this VM once the dictionary is loaded.
+        -- No ClearPedTasks runs before TaskPlayAnim: the reference layers the
+        -- clip with flag 50 over the existing task, and a same-frame clear can
+        -- leave the new task with no frame to take the skeleton. Once the clip
+        -- has been tasked, lastAnimTaskAt stays non-zero for the whole carry:
+        -- no IsEntityPlayingAnim probe, no 500 ms retask, no visible restart.
         local function updateCarryAnim(ped)
-            local now = nowMs()
             syncCarryEmote(ped)
             if animEmote ~= CARRY_EMOTE_INDEX then return end
+            if lastAnimTaskAt > 0 then return end
 
-            if not animReady then
-                local loaded = false
-                if type(HasAnimDictLoaded) == "function" then
-                    local ok, value = pcall(HasAnimDictLoaded, animDict)
-                    loaded = ok and value == true
-                end
-                if loaded then animReady = true end
-                requestAnimDict(now)
-
-                if not animReady then
-                    if lastAnimTaskAt > 0 then
-                        if carryAnimPlaying(ped) then return end
-                        if now ~= 0 and now - lastAnimTaskAt
-                            < CARRY_ANIM_RETASK_MS then
-                            return
-                        end
-                    else
-                        -- The first frame only requests. A forced attempt
-                        -- starts one retask window later even if the streamer
-                        -- query never flips true in this VM.
-                        if animFirstRequestAt == 0 then
-                            animFirstRequestAt = now
-                        end
-                        if now == 0 or animFirstRequestAt == 0
-                            or now - animFirstRequestAt < CARRY_ANIM_RETASK_MS then
-                            return
-                        end
-                    end
-                    playCarryAnim(ped)
-                    return
-                end
+            local loaded = true
+            if type(HasAnimDictLoaded) == "function" then
+                local ok, value = pcall(HasAnimDictLoaded, animDict)
+                loaded = ok and value == true
             end
-
-            if lastAnimTaskAt == 0 then
+            if loaded then
                 playCarryAnim(ped)
                 return
             end
-            if now ~= 0 and now - lastAnimTaskAt < CARRY_ANIM_RETASK_MS then
-                return
-            end
-            if not carryAnimPlaying(ped) then playCarryAnim(ped) end
+            requestAnimDict(nowMs())
         end
 
         local function RotationToDirection(rotation)
@@ -6790,87 +6733,47 @@ local function ToggleThrowVehicle(enable)
             Menu.ThrowPreview.now = now
         end
 
-        -- The car must clear the head, not the hand. Bone 0 is the ped root,
-        -- whose height differs between rigs and stance. Measure the head above
-        -- the ped origin and place the model's lowest point CARRY_CLEARANCE
-        -- above it; if the head cannot be read, fall back to the fixed CARRY_Z
-        -- offset.
-        local function carryHeight(ped, entity)
-            local pedZ, headZ = nil, nil
-            local okPed, pedCoords = pcall(GetEntityCoords, ped)
-            if okPed and pedCoords and type(pedCoords.z) == "number" then
-                pedZ = pedCoords.z
+        -- Read the model's lowest point for the preview and the throw
+        -- measurement only. The attach rig itself follows the reference hand
+        -- bone and does not depend on the model height.
+        local function measureCarryMinZ(entity)
+            carryMinZ = -0.6
+            if not entity or type(GetEntityModel) ~= "function"
+                or type(GetModelDimensions) ~= "function" then
+                return carryMinZ
             end
-            if type(GetPedBoneCoords) == "function" then
-                local okHead, headCoords =
-                    pcall(GetPedBoneCoords, ped, 31086, 0.0, 0.0, 0.0)
-                if okHead and headCoords and type(headCoords.z) == "number" then
-                    headZ = headCoords.z
-                end
+            local okModel, model = pcall(GetEntityModel, entity)
+            if not okModel or type(model) ~= "number" or model == 0 then
+                return carryMinZ
             end
-
-            local headHeight = nil
-            local offset = CARRY_Z
-            if pedZ and headZ then
-                local height = headZ - pedZ
-                if height > 0.5 and height < 3.0 then
-                    headHeight = height
-                    offset = height + CARRY_CLEARANCE
-                end
+            local okDims, vehicleMin = pcall(GetModelDimensions, model)
+            if okDims and vehicleMin and type(vehicleMin.z) == "number"
+                and vehicleMin.z < -0.1 and vehicleMin.z > -3.0 then
+                carryMinZ = vehicleMin.z
             end
-
-            -- Place the model's lowest point CARRY_CLEARANCE above the head,
-            -- whatever its height. A fixed origin offset floats a low car too
-            -- high and puts a tall van through the operator's skull; min.z from
-            -- the live model box is the only value that makes both cases right.
-            -- If the dimensions are unreadable, the head + CARRY_CLEARANCE
-            -- fallback is the proven clearance for a normal sedan.
-            if headHeight and entity and type(GetEntityModel) == "function"
-                and type(GetModelDimensions) == "function" then
-                local okModel, model = pcall(GetEntityModel, entity)
-                if okModel and type(model) == "number" and model ~= 0 then
-                    local okDims, vehicleMin = pcall(GetModelDimensions, model)
-                    if okDims and vehicleMin
-                        and type(vehicleMin.z) == "number" then
-                        offset = headHeight + CARRY_CLEARANCE - vehicleMin.z
-                        -- Clamp to a plausible chassis box; a corrupt model
-                        -- box must not put the preview underground.
-                        if vehicleMin.z < -0.1 and vehicleMin.z > -3.0 then
-                            carryMinZ = vehicleMin.z
-                        end
-                    end
-                end
-            end
-            return offset
+            return carryMinZ
         end
 
-        -- The car is carried above the head on the ped root, not in the hand.
-        -- No extra rotation, vertex 0, fixed rotation. Collision between the
-        -- attached car and the ped is disabled by the attach call and cleared
-        -- again every frame, so the chassis cannot shove or ragdoll the
-        -- operator while it is in the air. Soft pinning is kept from the
-        -- proven old build: a rigid constraint transmits every car/world
-        -- contact straight into the ped and is what made the operator fall.
+        -- The car rides the left hand bone exactly like the reference pickup:
+        -- bone 60309 (PH_L_Hand), offset 1.0 / 0.5 / 0.0, no extra rotation,
+        -- soft pinning, vertex 1, fixed rotation. Collision and gravity are
+        -- disabled locally so the chassis follows the hands without shoving
+        -- the operator; releaseHeld restores both.
         local function tryAttach(ped, entity)
             local bone = CARRY_BONE
-            -- Bone 0 is the entity root and must be passed literally. Some
-            -- builds return -1 for GetPedBoneIndex(ped, 0), which would attach
-            -- the car to an invalid bone and make it drop on the operator.
-            if CARRY_BONE ~= 0 and type(GetPedBoneIndex) == "function" then
+            if type(GetPedBoneIndex) == "function" then
                 local ok, value = pcall(GetPedBoneIndex, ped, CARRY_BONE)
                 if ok and type(value) == "number" and value >= 0 then
                     bone = value
+                else
+                    bone = 0
                 end
             end
             pcall(NetworkRequestControlOfEntity, entity)
             pcall(AttachEntityToEntity, entity, ped, bone,
-                CARRY_X, CARRY_Y, carryOffsetZ, 0.0, 0.0, 0.0,
-                true, true, false, false, 0, true)
+                CARRY_X, CARRY_Y, CARRY_Z, 0.0, 0.0, 0.0,
+                true, true, false, false, 1, true)
             pcall(SetEntityNoCollisionEntity, entity, ped, false)
-            -- The car's full weight hanging from the ped constraint is what
-            -- pulled the operator over even with collision disabled. Gravity
-            -- is a local physics flag; releaseHeld restores it before the
-            -- throw force and on every stop path.
             if type(SetEntityHasGravity) == "function" then
                 pcall(SetEntityHasGravity, entity, false)
             end
@@ -6881,21 +6784,16 @@ local function ToggleThrowVehicle(enable)
             heldEntity = entity
             nextControlRequestAt = 0
             animEmote = nil
-            syncCarryEmote(ped)
-            animReady = false
             lastAnimTaskAt = 0
             lastAnimRequestAt = 0
-            if animEmote == CARRY_EMOTE_INDEX then
-                requestAnimDict(nowMs())
-            end
-            carryMinZ = -0.6
-            carryOffsetZ = carryHeight(ped, entity)
+            measureCarryMinZ(entity)
             invalidatePreview()
             -- No ClearPedTasks here or before the first pose: the clips are
             -- layered (upper-body flag) over the current task. Clearing on the
             -- same frame as TaskPlayAnim can drop the new pose before it
             -- takes the skeleton.
             tryAttach(ped, entity)
+            updateCarryAnim(ped)
         end
 
         -- Occupied-car grab. A real player's car is freed through the shared
@@ -84428,7 +84326,6 @@ local function installSynapsePort()
     SynToggle(lumiaSelf, "slideMode", "Slide Mode", function(on) return on end)
     SynSlider(lumiaSelf, "slideSpeed", "Slide Speed", 13.0, 8.0, 75.0, 1.0)
 
-    SynToggle(lumiaSelf, "tpLook", "TP Where Looking", function(on) return on end)
 
     SynToggle(lumiaSelf, "fastRun", "Fast Run", function(on)
         if not on then pcall(SetRunSprintMultiplierForPlayer, PlayerId(), 1.0) end
@@ -84904,7 +84801,7 @@ local function installSynapsePort()
     O.every("syn_self", 0, function()
         if not (SP.flags.upsideDown or SP.flags.weirdRotation or SP.flags.superJump
             or SP.flags.slideMode or SP.flags.superman or SP.flags.flash
-            or SP.flags.onePunch or SP.flags.tpLook or SP.flags.fireBreath
+            or SP.flags.onePunch or SP.flags.fireBreath
             or SP.flags.worldColour or SP.flags.footprints or SP.flags.fastRun
             or SP.flags.invisibleWeapon or SP.flags.disableReload or SP.flags.doubleTap) then
             return
@@ -84967,19 +84864,6 @@ local function installSynapsePort()
 
         if SP.flags.fastRun then
             pcall(SetRunSprintMultiplierForPlayer, PlayerId(), tonumber(SP.vals.fastRunSpeed) or 1.5)
-        end
-
-        if SP.flags.tpLook then
-            local x, y, z = SynCamRay(400.0)
-            local hand = GetPedBoneCoords(ped, 57005, 0.0, 0.0, 0.0)
-            pcall(DrawLine, hand.x, hand.y, hand.z, x, y, z, 255, 255, 255, 255)
-            pcall(DrawMarker, 28, x, y, z,
-                0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                0.25, 0.25, 0.25, 255, 255, 255, 255,
-                false, true, 2, false, "", "", false)
-            if IsDisabledControlJustPressed(0, 38) then
-                pcall(SetEntityCoordsNoOffset, ped, x, y, z, true, true, true)
-            end
         end
 
         if SP.flags.fireBreath then
