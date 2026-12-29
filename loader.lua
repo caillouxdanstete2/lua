@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-4076"
+Menu.BuildTag = "B-4148"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -45247,10 +45247,6 @@ FA.range = C.LISTEN_MAX
 FA.action = 1
 FA.targetMode = "manual"
 FA.choices = {}
--- Inline selector suffix (" - [value]") is hidden in the default state and
--- only appears once the operator has cycled that selector (pad key, mode key
--- or choice key). Keyed by pad name, "targetMode", or action id.
-FA.selShown = {}
 FA.models = { plane = 1, tank = 1, boat = 1, prop = 1, destroy = 1 }
 FA.hoverPed = 0
 FA.hoverVeh = 0
@@ -46785,7 +46781,6 @@ end
 
 H.setTargetMode = function(mode)
     FA.targetMode = (mode == "automatic") and "automatic" or "manual"
-    FA.selShown.targetMode = true
     H.toast(FA.targetMode == "automatic" and "Mode: Automatic (all players)"
         or "Mode: Manual (aimed target)")
     return FA.targetMode
@@ -46825,7 +46820,6 @@ H.cp=function(d)
     else
         return
     end
-    if ty(FA.selShown)=="table" then FA.selShown[a.pad]=true end
 end
 
 -- Choice rows (currently TP to) use Left/Right as an inline selector. The
@@ -46853,7 +46847,6 @@ H.cycleChoice = function(delta)
     local _, index = H.selectedChoice(action)
     index = ((index - 1 + delta) % count) + 1
     FA.choices[action.id] = index
-    if ty(FA.selShown)=="table" then FA.selShown[action.id]=true end
     H.toast(action.label .. ": " .. action.choices[index])
 end
 
@@ -50879,12 +50872,11 @@ H.render=function(now)
         if ad<=C.CAR_VISIBLE then
             local row=D.actions[i]
             local label=row.label
-            local shown=ty(FA.selShown)=="table" and FA.selShown or {}
             local choice=H.selectedChoice(row)
             local pad=row.pad and H.pl(row)
-            if choice~=nil and shown[row.id] then label=label.." - ["..choice.."]"
-            elseif row.mode and shown.targetMode then label=label..(FA.targetMode=="automatic" and " - [Automatic]" or " - [Manual]")
-            elseif pad and shown[row.pad] then label=label.." - ["..pad.."]" end
+            if choice~=nil then label=label.." - ["..choice.."]"
+            elseif row.mode then label=label..(FA.targetMode=="automatic" and " - [Automatic]" or " - [Manual]")
+            elseif pad then label=label.." - ["..pad.."]" end
             H.carRow(label,cx,baseY+d*line,C.CAR_SIZE*s,CAR_ALPHA[ad+1] or 0,i==FA.action)
         end
     end
@@ -76154,7 +76146,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-29-r290"
+local MENU_REV = "2026-12-29-r291"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
