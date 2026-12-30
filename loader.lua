@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-4884"
+Menu.BuildTag = "B-5073"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -34434,6 +34434,7 @@ A.flags = {
     antiSpectate  = false,
     antiBlockCtrl = false,
     pedGuard      = false,
+    noPeds        = false,
     pedEvents     = false,
     objectGuard   = false,
     antiCage      = false,
@@ -35052,9 +35053,23 @@ local function holdPed(entity, selfPed, entry)
     -- A player-model crash flood can cross the engine's crash threshold in a
     -- few frames, so waiting for control migration is not affordable.
     local urgent = entry.crash == true or entry.hostile == true
+        or entry.noPed == true
 
     if control == false then
-        local requestGap = urgent and 150 or 300
+        -- A crasher can pin migration on its own clone. Re-assert the local
+        -- migration flag and ask for control at the fastest cadence so a
+        -- pinned entity is not a permanent occupant of this client's pool.
+        if urgent and (not entry.migrateAt or clock - entry.migrateAt >= 250) then
+            entry.migrateAt = clock
+            if type(NetworkGetNetworkIdFromEntity) == "function"
+                and type(SetNetworkIdCanMigrate) == "function" then
+                local okNet, netId = pcall(NetworkGetNetworkIdFromEntity, entity)
+                if okNet and type(netId) == "number" and netId ~= 0 then
+                    pcall(SetNetworkIdCanMigrate, netId, true)
+                end
+            end
+        end
+        local requestGap = entry.noPed == true and 100 or (urgent and 150 or 300)
         if type(NetworkRequestControlOfEntity) == "function"
             and (not entry.controlAt
                 or clock - entry.controlAt >= requestGap) then
@@ -35092,8 +35107,12 @@ local function clearPedQuarantine()
     end
     local selfPed = PlayerPedId()
     if type(selfPed) ~= "number" then selfPed = 0 end
-    for entity in pairs(A._pedQuarantine) do
-        if DoesEntityExist(entity) then
+    local kept = nil
+    for entity, entry in pairs(A._pedQuarantine) do
+        if A.flags.noPeds and entry.noPed then
+            kept = kept or {}
+            kept[entity] = entry
+        elseif DoesEntityExist(entity) then
             if type(SetEntityLocallyVisible) == "function" then
                 pcall(SetEntityLocallyVisible, entity)
             end
@@ -35102,10 +35121,10 @@ local function clearPedQuarantine()
             end
         end
     end
-    A._pedQuarantine = {}
+    A._pedQuarantine = kept or {}
     A._pedOwner = {}
     A._pedHostile = {}
-    A.stats.pedGuard.quarantined = 0
+    A.stats.pedGuard.quarantined = quarantineCount()
 end
 
 local function ensurePedHold()
@@ -36288,6 +36307,7 @@ end
 -- ---------------------------------------------------------------------------
 function A.pedGuardScan(warmup)
     if not A.flags.pedGuard then return 0 end
+    if A.flags.noPeds then return 0 end
     if type(GetGamePool) ~= "function" or type(GetEntityCoords) ~= "function" then
         return 0
     end
@@ -36521,7 +36541,7 @@ function A.pedGuardScan(warmup)
 end
 
 function A.pedGuardHold()
-    if not A.flags.pedGuard then return end
+    if not A.flags.pedGuard and not A.flags.noPeds then return end
     if next(A._pedQuarantine) == nil then return end
     if type(DoesEntityExist) ~= "function" then return end
 
@@ -36544,12 +36564,16 @@ function A.pedGuardHold()
         -- Crash and hostile entries stay quarantined for as long as the
         -- entity exists. Expiring them was the leak: a ped that survived the
         -- delete window became visible again and stayed in the world.
+        -- Zero-ped entries are permanent too and ignore the mission/vehicle
+        -- exemption: the operator asked for no ped at all.
+        local noPed = entry.noPed == true
         local permanent = entry.crash == true or entry.hostile == true
+            or noPed
 
         if not exists
             or entity == selfPed
             or isPlayerEntity(entity)
-            or ((mission or inVehicle) and not story) then
+            or (not noPed and (mission or inVehicle) and not story) then
             expired[#expired + 1] = entity
         elseif clock >= entry.untilAt and not permanent then
             expired[#expired + 1] = entity
@@ -36584,13 +36608,90 @@ end
 -- paying a full 4096-entry scan every frame during normal play.
 function A.pedGuardWatch()
     if A.flags.objectGuard then A.objectGuardWatch() end
-    if not A.flags.pedGuard then return end
+    if not A.flags.pedGuard and not A.flags.noPeds then return end
     if type(GetGamePool) ~= "function" then return end
 
     local ok, pool = pcall(GetGamePool, "CPed")
     if not ok or type(pool) ~= "table" then return end
 
     local count = #pool
+    local clock = now()
+
+    -- ZERO-PED MODE ----------------------------------------------------------
+    -- Every non-player ped is a target: no model check, no radius, no owner
+    -- budget, no TTL. Ambient generation is switched off in the same pass so
+    -- the pool drains instead of refilling while the sweep runs. The quarantine
+    -- entry is permanent and urgent; holdPed re-applies the local hide every
+    -- pump and attempts control/delete at the fastest cadence.
+    if A.flags.noPeds then
+        if type(SetPedDensityMultiplierThisFrame) == "function" then
+            pcall(SetPedDensityMultiplierThisFrame, 0.0)
+        end
+        if type(SetScenarioPedDensityMultiplierThisFrame) == "function" then
+            pcall(SetScenarioPedDensityMultiplierThisFrame, 0.0, 0.0)
+        end
+        if type(SetAmbientPedRangeMultiplierThisFrame) == "function" then
+            pcall(SetAmbientPedRangeMultiplierThisFrame, 0.0)
+        end
+        if type(SetCreateRandomCops) == "function" then
+            pcall(SetCreateRandomCops, false)
+        end
+        if type(SetPedPopulationBudget) == "function" then
+            pcall(SetPedPopulationBudget, 0)
+        end
+
+        local selfPed = PlayerPedId()
+        if type(selfPed) ~= "number" then selfPed = 0 end
+        local added = 0
+        if selfPed ~= 0 and type(DoesEntityExist) == "function" then
+            local players = playerPedSet()
+            local ownCenter = ownFloodTarget()
+            local limit = count
+            if limit > PED_GUARD.maxScan then limit = PED_GUARD.maxScan end
+            for i = 1, limit do
+                local entity = pool[i]
+                if type(entity) == "number" and entity ~= 0
+                    and entity ~= selfPed and not players[entity]
+                    and DoesEntityExist(entity)
+                    and not isPlayerEntity(entity) then
+                    local skip = false
+                    if ownCenter then
+                        local okPos, coords = pcall(GetEntityCoords, entity)
+                        if okPos and coords and coords.x ~= nil
+                            and O.distance(coords, ownCenter) <= 30.0 then
+                            skip = true
+                        end
+                    end
+                    if not skip then
+                        local entry = A._pedQuarantine[entity]
+                        if not entry then
+                            entry = { untilAt = clock + PED_GUARD.ttl }
+                            A._pedQuarantine[entity] = entry
+                            added = added + 1
+                        end
+                        entry.untilAt = clock + PED_GUARD.ttl
+                        entry.noPed = true
+                        entry.delete = true
+                        if entry.crash == nil then entry.crash = false end
+                        if entry.hostile == nil then entry.hostile = false end
+                        if entry.known == nil then entry.known = false end
+                        if entry.dist == nil then entry.dist = 0.0 end
+                    end
+                end
+            end
+        end
+        if added > 0 then
+            A.stats.pedGuard.triggers = A.stats.pedGuard.triggers + 1
+            A.stats.pedGuard.lastTrigger = clock
+        end
+        if next(A._pedQuarantine) ~= nil then
+            ensurePedHold()
+            A.pedGuardHold()
+        end
+        A.stats.pedGuard.quarantined = quarantineCount()
+        return
+    end
+
     local previous = A._pedPoolLast or 0
     local changed = count ~= previous
     local jump = previous > 0 and count - previous >= PED_GUARD.burstDelta
@@ -36690,6 +36791,54 @@ function A.setPedGuard(state)
         A._pedPoolLast = 0
     end
     return A.flags.pedGuard
+end
+
+-- Zero Ped: leaves no non-player ped in the local world. Ambient population
+-- generation is switched off each pump (density, scenario density, ambient
+-- range, random cops, population budget) and every non-player ped is
+-- quarantined, hidden and deleted. Toggling off restores the generation
+-- defaults and releases the zero-ped entries; the classic crasher guard stays
+-- on its own flag and is re-scanned immediately if it is armed.
+function A.setNoPeds(state)
+    local on = state and true or false
+    A.flags.noPeds = on
+    if on then
+        A.pedGuardWatch()
+        return A.flags.noPeds
+    end
+
+    if type(SetPedPopulationBudget) == "function" then
+        pcall(SetPedPopulationBudget, 3)
+    end
+    if type(SetCreateRandomCops) == "function" then
+        pcall(SetCreateRandomCops, true)
+    end
+
+    local selfPed = PlayerPedId()
+    if type(selfPed) ~= "number" then selfPed = 0 end
+    local released = false
+    for entity, entry in pairs(A._pedQuarantine) do
+        if entry.noPed then
+            if DoesEntityExist(entity) then
+                if type(SetEntityLocallyVisible) == "function" then
+                    pcall(SetEntityLocallyVisible, entity)
+                end
+                if selfPed ~= 0 and type(SetEntityNoCollisionEntity) == "function" then
+                    pcall(SetEntityNoCollisionEntity, entity, selfPed, false)
+                end
+            end
+            A._pedQuarantine[entity] = nil
+            released = true
+        end
+    end
+    if released then
+        A.stats.pedGuard.quarantined = quarantineCount()
+    end
+    if A.flags.pedGuard then
+        A._pedGuardReadyAt = 0
+        A.pedGuardScan(true)
+    end
+    return A.flags.noPeds
 end
 
 -- ---------------------------------------------------------------------------
@@ -37623,6 +37772,7 @@ function A.panic()
     A.flags.antiSpectate = false
     A.flags.antiBlockCtrl = false
     A.flags.pedGuard = false
+    A.flags.noPeds = false
     A.flags.pedEvents = false
     A.flags.objectGuard = false
     A.flags.antiCage = false
@@ -37634,6 +37784,12 @@ function A.panic()
 
     A._pedGuardReadyAt = 0
     A._objectGuardReadyAt = 0
+    if type(SetPedPopulationBudget) == "function" then
+        pcall(SetPedPopulationBudget, 3)
+    end
+    if type(SetCreateRandomCops) == "function" then
+        pcall(SetCreateRandomCops, true)
+    end
     clearPedQuarantine()
     clearPedEvents()
     A._clearObjectQuarantine()
@@ -37689,6 +37845,7 @@ end
 -- ---------------------------------------------------------------------------
 local PROTECTION_DEFAULTS = {
     "antiFreeze", "antiAttach", "antiSpectate", "antiBlockCtrl", "pedGuard",
+    "noPeds",
     "objectGuard", "antiCage", "antiClone", "antiParticles",
     "knownEvents", "firewall",
 }
@@ -37737,6 +37894,7 @@ function A.boot()
     if A.flags.antiSpectate then antiSpectateTick() end
     A._pedGuardReadyAt = now() + 4000
     A.pedGuardScan(true)
+    if A.flags.noPeds then A.pedGuardWatch() end
     A._objectGuardReadyAt = now() + 5000
     if A.flags.objectGuard then A.objectGuardScan(true) end
     if A.flags.antiCage then A.antiCageTick() end
@@ -44686,14 +44844,9 @@ C.KEY_CONTROL = {
 -- the camera owns the body, so no key may seat or unseat the operator mid
 -- session - every vehicle action seats the ped through SetPedIntoVehicle and
 -- returns it through H.endDance, never through the game's enter/exit path.
--- Vehicle controls (59-64, 71-72, 75-76, 106) are in the block so holding the
--- camera's WASD/Space cannot reach the car: without them the engine revs and
--- steers while the free camera flies. With them the ped and its vehicle stay
--- in their natural idle state - the freecam no longer freezes anything.
 C.SCRIPT_CONTROLS = {
     1, 2, 14, 15, 16, 17, 21, 22, 23, 24, 25,
     30, 31, 32, 33, 34, 35, 36, 37, 38, 44, 45,
-    59, 60, 61, 62, 63, 64, 71, 72, 75, 76, 106,
     68, 69, 70, 91, 92,
     99, 100, 115, 116, 140, 141, 142,
     241, 242, 257, 261, 262, 263, 264,
@@ -44701,7 +44854,6 @@ C.SCRIPT_CONTROLS = {
 C.NATIVE_CONTROLS = {
     14, 15, 16, 17, 21, 22, 23, 24, 25,
     30, 31, 32, 33, 34, 35, 36, 37, 38, 44, 45,
-    59, 60, 61, 62, 63, 64, 71, 72, 75, 76, 106,
     68, 69, 70, 91, 92,
     99, 100, 115, 116, 140, 141, 142,
     241, 242, 257, 261, 262, 263, 264,
@@ -45122,18 +45274,45 @@ H.releaseBody = function()
     H.releaseHeldVehicle()
 end
 
--- Freecam no longer freezes the body or its vehicle. The camera is detached
--- from the ped and the control block keeps every camera key away from the
--- character, so the ped stays in its natural idle (breathing, idle anims,
--- engine at idle) instead of being anchored by FreezeEntityPosition. The
--- release calls stay so a session torn down mid-hold always hands the entity
--- back unfrozen.
 H.holdBody = function(ped, now)
-    H.releaseHeldPed()
+    if not ped or ped == 0 or not DoesEntityExist(ped) then return end
+    if FA.heldPed ~= ped then
+        H.releaseHeldPed()
+        FA.heldPed = ped
+        FA.heldAt = 0
+    end
+    now = now or O.now()
+    if now - FA.heldAt < C.HOLD_MS then return end
+    FA.heldAt = now
+    local okRead, frozen = pcall(IsEntityPositionFrozen, ped)
+    if okRead and frozen == true then
+        FA.heldOwn = false
+        return
+    end
+    local okFreeze = pcall(FreezeEntityPosition, ped, true)
+    if okFreeze then FA.heldOwn = true end
 end
 
+-- In a vehicle the ped is held by the chassis, so the chassis is the object
+-- that must stop. Freezing the ped itself would not stop the vehicle. The
+-- hold is owned and released only when this module set it.
 H.holdVehicle = function(veh, now)
-    H.releaseHeldVehicle()
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return end
+    if FA.heldVeh ~= veh then
+        H.releaseHeldVehicle()
+        FA.heldVeh = veh
+        FA.heldVehAt = 0
+    end
+    now = now or O.now()
+    if now - FA.heldVehAt < C.HOLD_MS then return end
+    FA.heldVehAt = now
+    local okRead, frozen = pcall(IsEntityPositionFrozen, veh)
+    if okRead and frozen == true then
+        FA.heldVehOwn = false
+        return
+    end
+    local okFreeze = pcall(FreezeEntityPosition, veh, true)
+    if okFreeze then FA.heldVehOwn = true end
 end
 
 H.maintainBody = function(now, ped)
@@ -45725,6 +45904,7 @@ H.startNative = function(ped, policy)
         return false
     end
 
+    if not H.inVehicle(ped) then H.holdBody(ped, O.now()) end
     H.holdAlpha(ped, O.now())
     H.focus(O.now())
     H.updateListeners()
@@ -45830,6 +46010,7 @@ H.goLiveScript = function(now)
         H.unhookFov()
     end
 
+    if not H.inVehicle(PlayerPedId()) then H.holdBody(PlayerPedId(), now) end
     H.holdAlpha(PlayerPedId(), now)
     FA.nextFocus = 0
     FA.nextCollision = 0
@@ -59979,6 +60160,7 @@ local function installProtection()
     local antiSpectate
     local antiBlockCtrl
     local pedCrasher
+    local noPeds
     local seedAntiTeleport
 
     antiFreeze = {
@@ -60033,6 +60215,17 @@ local function installProtection()
         end,
     }
 
+    -- Zero Ped: wipes every non-player ped from the local world and switches
+    -- ambient generation off while armed. Default-on with the rest of the tab.
+    noPeds = {
+        name = "Zero Ped",
+        type = "toggle",
+        value = A.flags.noPeds,
+        onClick = function(v)
+            noPeds.value = A.setNoPeds(v)
+        end,
+    }
+
     -- Seed-only row. The flag lives in the Seed profile module and is read by
     -- its native callbacks; it only does work while the Seed profile is armed.
     -- The profile click force-enables it, so this row starts on and mirrors
@@ -60059,6 +60252,7 @@ local function installProtection()
         antiSpectate.value = A.flags.antiSpectate
         antiBlockCtrl.value = A.flags.antiBlockCtrl
         pedCrasher.value = A.flags.pedGuard
+        noPeds.value = A.flags.noPeds
         seedAntiTeleport.value = type(Menu.SeedAntiTeleportActive) == "function"
             and Menu.SeedAntiTeleportActive() or false
         if type(Menu.__vgdSyncExtraProtection) == "function" then
@@ -60106,6 +60300,7 @@ local function installProtection()
         antiSpectate,
         antiBlockCtrl,
         pedCrasher,
+        noPeds,
         { name = "", isSeparator = true, separatorText = "Seed profile" },
         seedAntiTeleport,
     }
@@ -60255,15 +60450,31 @@ Menu.__vgd_installCrasher = installCrasher
 -- when the environment goes away; removing it from inside its own detour
 -- would deadlock MinHook.
 --
--- b3889 element body: the first three bits, MSB-first, select the dynamic
--- element type (byte0 >> 5): 1..5 are constructed by GTA+0x61A708, 0 and 6..7
--- create no temporary and are ignored. The 0xA0 body below selects type 5
--- (smallest object), followed by zero bits. 0x00 and 0xFF, used by the old
--- burst, selected type 0 and type 7 and never reached ApplyElementData.
--- The receiver builds the temporary at handler+0x110, CanApply copies it into
--- m_array[index] (array4 stride 8, array7 stride 16), and WriteElement then
--- serialises that object with its own dynamic type. The victim's game-side
--- consumer still reads the slot as its declared type; the sender is excluded
+-- b3889 element body, re-read on the decrypted image (RVAs) 2026-12-30:
+--   ReadElement wrapper  GTA+0x10E6858: desc vt = GTA+0x1A5CB70; reads 3 bits
+--     MSB-first via [desc vt+0x68] = GTA+0x6B517C, recreates the temporary at
+--     handler+0x110 through factory GTA+0x61A708 when the slot is null or the
+--     3-bit value differs from [temp+0x34], then calls temp->vt[0x48].
+--   WriteElement wrapper GTA+0x10E6944: reads the type from temp->vt[0x38],
+--     writes 3 bits (or the network override), recreates through GTA+0x61A970
+--     and calls temp->vt[0x58].
+--   Class vtables (true bases): type1 GTA+0x1A57F10, type5 GTA+0x1A57F90,
+--     type2 GTA+0x1A58010, type3 GTA+0x1A58090, type4 GTA+0x1A58110; the base
+--     ctor GTA+0x5FB6F4 stores GTA+0x1A57EA0 and each derived ctor stores its
+--     own base. Types 0, 6 and 7 build nothing, so vt[0x48] is never called.
+--   Type 5: vt+0x58 = GTA+0x306D74 (xor eax,eax; ret) -> the game writes zero
+--     field bytes for type 5; vt+0x48 = GTA+0x638724 keeps edx (low 32 bits
+--     of the desc pointer) in r12d and never dereferences rdx. The body bits
+--     after the 3-bit type are IGNORED by type 5; only the 3 bits matter.
+--     The old "0xA0 payload parser" reading of this body was wrong.
+--   Type-5 read hazard (N1, never measured live): GTA+0x638724 sets bit 0 of
+--     [temp+0x50], then calls GTA+0x1416CB770, which returns 0 unless
+--     [temp+0x60] == 1. The temp comes from the non-zeroed pool GTA+0x24E5468
+--     (allocator GTA+0x141683A90), so [temp+0x60] is stale pool content; when
+--     it is not 1 the path reaches GTA+0x638783 "mov rcx,[rbp+0xF0]" with
+--     rbp = 0. This is the only crash candidate left in the type-5 lane and it
+--     still needs a two-client live run to become a claim.
+-- The receiver builds the temporary at handler+0x110; the sender is excluded
 -- from the server's WriteUpdates broadcast via m_dirtyFlags.reset(slot).
 --
 -- The wire body is the game's nine-byte format, b3889
@@ -60408,9 +60619,10 @@ local NETC = (function()
         "fivem_b3751_gtaprocess.exe",
     }
 
-    -- 0xA0 = 1010 0000: first three bits (MSB-first) are 5, the fourth bit is
-    -- 0 so 0x651A78 skips the optional string read. The seven zero bytes give
-    -- the common parser enough bits for its fixed fields and 17-bit flag loop.
+    -- 0xA0 = 1010 0000: first three bits (MSB-first) are 5. Type 5 has no
+    -- field writer (vt+0x58 = GTA+0x306D74 is a no-op), so every bit after
+    -- those three is ignored by the receiver; the trailing zeros only keep the
+    -- packet shape stable.
     local TYPE5_BODY = { 0xA0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }
     local PROFILES = {
         { size = #TYPE5_BODY, fill = 0, body = TYPE5_BODY },
@@ -76025,7 +76237,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-29-r299"
+local MENU_REV = "2026-12-30-r300"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
