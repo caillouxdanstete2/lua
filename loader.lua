@@ -2964,7 +2964,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-5539"
+Menu.BuildTag = "B-5691"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -19388,13 +19388,14 @@ function Menu.ActionRagdoll()
     end
 end
 
--- Launch Player exposes two distinct network methods on both rows: [#1] the
+-- Launch Player exposes three distinct methods on both rows: [#1] the
 -- Menu.NetworkLaunchPed blast ladder (compact networked vehicle explosions
--- under the victim's live feet) and [#2] Menu.RocketLaunchPed (networked rocket
--- chassis lifted by its own collision, no blast fallback). [#3]
--- Menu.PedCarrierLaunchPed makes the operator the Synaps-style carrier ped:
--- PlayerPedId() is placed above the victim and rides the lift on both rows (its
--- own engine block further down). The block below is
+-- under the victim's live feet), [#2] Menu.RocketLaunchPed (networked rocket
+-- chassis lifted by its own collision, no blast fallback) and [#3]
+-- Menu.SkyLaunchPed (standalone Destroyer Targets style target sky launch:
+-- the click only injects the locked server id into the VGDScripts
+-- "launchPlayer" script, which lifts the target from a hidden networked
+-- chassis with plain natives and no menu state). The block below is
 -- the shared network-blast primitive used by [#1], LF and Limbar.
 --
 -- [#1] lift, not crush: a compact low-profile chassis (adder, fallback
@@ -19836,7 +19837,7 @@ function Menu.ActionLaunch(method)
     if method == 2 then
         engine = Menu.RocketLaunchPed
     elseif method == 3 then
-        engine = Menu.PedCarrierLaunchPed
+        engine = Menu.SkyLaunchPed
     else
         engine = Menu.NetworkLaunchPed
     end
@@ -20298,225 +20299,49 @@ end
 
 -- ---------------------------------------------------------------------------
 -- ---------------------------------------------------------------------------
--- Launch Player [#3] - operator carrier (Synaps-style). The carrier ped is the
--- operator themselves: PlayerPedId() is placed above the victim's live root and
--- attached to the victim ped for the whole lift, so launching at a player puts
--- the operator on top of that player and carries them up with the launch. No
--- ped is spawned, no model is loaded and no entity is created.
+-- Launch Player [#3] - standalone target sky launch (Destroyer Targets model).
 --
--- Flow: await locked server id -> LAUNCH.mountOperatorCarrier (saves operator
--- coords/heading, refuses while seated in a vehicle, teleports PlayerPedId()
--- to the live victim root + PedCarrierOffsetZ, AttachEntityToEntity(me, victim,
--- 0, 0, 0, offsetZ, 0, 0, 0, true, true, false, false, 2, true)) -> keeper
--- thread every PedCarrierKeepMs re-resolves the locked server id, re-places
--- the operator on a victim respawn and falls back to a coordinate follow when
--- the attach was unavailable -> LAUNCH.spawnRocketCar and LAUNCH.carrierRocket
--- (unchanged [#2] lift: hidden chassis, 400 ms tracked contact pre-roll,
--- 140000 N + 90 m/s, measured rise) -> LAUNCH.restoreOperatorCarrier (detach,
--- coords/heading/velocity back) in a finally path -> onDone.
+-- The click only hands the locked server id to the injected "launchPlayer"
+-- DKS script (VGDScripts.table, same family as Destroyer > Targets > Send To
+-- Sky / Launch Player): the script runs in the host resource VM with plain
+-- natives, so the target launch still fires when every menu feature or state
+-- (freecam, engines, jobs) is down.
 --
--- The operator ped is the carrier: the victim ped is never written (no force,
--- velocity, coordinate, ragdoll, attach or visibility write targets it); the
--- lift stays the [#2] chassis route and the operator is the visible, replicated
--- top half that rides the thrown player.
+-- Flow: validate the locked server id (1..65535, never the operator's own id)
+-- -> Menu.__vgdDksInject("launchPlayer", sid) -> vgdScriptInject formats the
+-- script (only the server id placeholder) and injects it into the host
+-- resource -> the script resolves the target from the server id, picks the
+-- victim's live anchor (ped on foot, vehicle when seated), spawns a hidden
+-- networked adder (fallback zentorno) at the anchor, runs a tracked 400 ms
+-- contact pre-roll (anchor re-followed every tick), requests control, then
+-- applies 140000 N upward impulse + 90 m/s vertical velocity to the chassis
+-- alone, holds 4.5 s and deletes the chassis. The victim ped is never written
+-- (no coordinate, force, velocity, ragdoll, attach or visibility call).
 --
--- Tunables: Menu.PedCarrierOffsetZ 1.45 (root-to-root height measured from the
--- reference clip: operator root above the victim's shoulders) and
--- Menu.PedCarrierKeepMs 100 (keeper thread cadence).
---
--- Failure is named: Target invalid, Target lost, Target died, In vehicle,
--- Spawn refused, Vehicle lost, Lift missed, Control refused, Internal error,
--- Thread refused. A refused chassis spawn restores the operator before
--- returning; an operator error during the lift still restores the operator.
---
--- Residual risk: the operator ped is teleported and attached locally, so the
--- server / anti-cheat can observe the operator position jump and the attach on
--- the operator; if the server rejects the position write the operator stays
--- where the server puts them while the lift still runs on the victim; the
--- operator rides inside the lift collision envelope and can take fall damage;
--- a victim respawn is followed up to PedCarrierKeepMs late; the operator is
--- put back on the saved coords even if they moved during the 4.5 s lift window
--- (the restore wins); a seated operator is refused before anything moves.
+-- Failure is named: Target invalid (missing/own/locked id out of range),
+-- Inject unavailable (no host resource or injection refused). A successful
+-- handoff reports onDone(1) and returns true; nothing here notifies.
 -- ---------------------------------------------------------------------------
-Menu.PedCarrierOffsetZ      = 1.45
-Menu.PedCarrierKeepMs       = 100
-
--- Place the operator above target and attach them to it. Returns true when the
--- attach call was accepted; the coordinate teleport already ran either way so
--- the keeper falls back to a coordinate follow if the attach is unavailable.
-function LAUNCH.carrierPlaceOperator(state, target)
-    if type(state) ~= "table" or not state.me then return false end
-    if not LAUNCH.exists(state.me) or not LAUNCH.exists(target) then return false end
-    local coords = LAUNCH.probe(GetEntityCoords, target)
-    if not coords or not coords.x then return false end
-    local heading = LAUNCH.probe(GetEntityHeading, target)
-    if type(heading) ~= "number" then heading = 0.0 end
-    pcall(DetachEntity, state.me, true, true)
-    pcall(SetEntityCoordsNoOffset, state.me, coords.x, coords.y,
-        coords.z + state.offset, false, false, false)
-    pcall(SetEntityHeading, state.me, heading)
-    local okAttach = pcall(AttachEntityToEntity, state.me, target, 0,
-        0.0, 0.0, state.offset, 0.0, 0.0, 0.0,
-        true, true, false, false, 2, true)
-    state.parent = target
-    state.attached = okAttach and true or false
-    return state.attached
-end
-
-function LAUNCH.mountOperatorCarrier(ped, serverId)
-    local me = PlayerPedId()
-    if not LAUNCH.exists(me) then return nil, "Target invalid" end
-    local live = LAUNCH.resolveTarget(ped, serverId)
-    if live == 0 or live == me then return nil, "Target invalid" end
-    local okVeh, veh = pcall(GetVehiclePedIsIn, me, false)
-    if okVeh and type(veh) == "number" and veh ~= 0 and LAUNCH.exists(veh) then
-        return nil, "In vehicle"
-    end
-    local coords = LAUNCH.probe(GetEntityCoords, me)
-    if not coords or not coords.x then return nil, "Target invalid" end
-    local heading = LAUNCH.probe(GetEntityHeading, me)
-    if type(heading) ~= "number" then heading = 0.0 end
-    local state = {
-        me = me,
-        offset = tonumber(Menu.PedCarrierOffsetZ) or 1.45,
-        active = true,
-        attached = false,
-        parent = 0,
-        x = coords.x, y = coords.y, z = coords.z,
-        heading = heading,
-    }
-    if not LAUNCH.carrierPlaceOperator(state, live) then
-        state.parent = live
-    end
-    return state
-end
-
--- Keeper: keeps the operator above the live victim while the lift runs. On a
--- victim respawn the handle changes, so the operator is re-placed on the new
--- live ped; when the attach was unavailable the operator is coordinate-followed
--- above the victim root on every wake instead.
-function LAUNCH.holdOperatorCarrier(state, ped, serverId)
-    if type(state) ~= "table" or not state.me or not state.active then return end
-    if not LAUNCH.exists(state.me) then return end
-    local live = LAUNCH.resolveTarget(ped, serverId)
-    if live == 0 or live == state.me then return end
-    if live ~= state.parent then
-        LAUNCH.carrierPlaceOperator(state, live)
-        return
-    end
-    if not state.attached then
-        local coords = LAUNCH.probe(GetEntityCoords, live)
-        if coords and coords.x then
-            pcall(SetEntityCoordsNoOffset, state.me, coords.x, coords.y,
-                coords.z + state.offset, false, false, false)
-        end
-    end
-end
-
--- Finally path: stop the keeper, detach the operator and put them back on the
--- saved coords/heading with zero velocity. Idempotent.
-function LAUNCH.restoreOperatorCarrier(state)
-    if type(state) ~= "table" or not state.me then return end
-    state.active = false
-    local me = state.me
-    if LAUNCH.exists(me) then
-        pcall(DetachEntity, me, true, true)
-        pcall(SetEntityCoordsNoOffset, me, state.x, state.y, state.z,
-            false, false, false)
-        pcall(SetEntityHeading, me, state.heading or 0.0)
-        pcall(SetEntityVelocity, me, 0.0, 0.0, 0.0)
-    end
-    state.parent = 0
-    state.attached = false
-end
-
-function Menu.PedCarrierLaunchPed(ped, opts)
+function Menu.SkyLaunchPed(ped, opts)
     opts = type(opts) == "table" and opts or {}
     local serverId = tonumber(opts.serverId)
-    if (not ped or ped == 0) and not serverId then return false, "Target invalid" end
-    if ped and ped ~= 0 and not LAUNCH.exists(ped) and not serverId then
-        return false, "Target invalid"
-    end
-    local me = PlayerPedId()
-    if not LAUNCH.exists(me) or (ped and ped ~= 0 and ped == me) then
-        return false, "Target invalid"
-    end
-    local silent = opts.silent == true
     local onDone = type(opts.onDone) == "function" and opts.onDone or nil
-    local okThread = LAUNCH.spawn(function()
-        local sent = 0
-        local failure = "Target lost"
-        local ok, err = pcall(function()
-            local target = LAUNCH.awaitTarget(ped, serverId, serverId and 1000 or 0)
-            if target == 0 then
-                failure = "Target invalid"
-                return
-            end
-            ped = target
-            if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
-                failure = "Target died"
-                return
-            end
-            local state, mountWhy = LAUNCH.mountOperatorCarrier(ped, serverId)
-            if not state then
-                failure = mountWhy or "Target invalid"
-                return
-            end
-            local okRun, launched, why = pcall(function()
-                LAUNCH.spawn(function()
-                    while state.active do
-                        pcall(LAUNCH.holdOperatorCarrier, state, ped, serverId)
-                        if not state.active then break end
-                        Wait(tonumber(Menu.PedCarrierKeepMs) or 100)
-                    end
-                end)
-                local coords, heading = LAUNCH.carrierAnchor(ped)
-                if not coords or not coords.x then
-                    return false, "Target invalid"
-                end
-                local veh = LAUNCH.spawnRocketCar(coords.x, coords.y, coords.z,
-                    heading, ped, serverId)
-                if veh == 0 then
-                    return false, "Spawn refused"
-                end
-                -- The operator stays attached to the victim above the target for
-                -- the whole lift: carrierRocket blocks through the contact
-                -- pre-roll, the impulse, the verify window and RocketLifeMs, so
-                -- the carrier rides the thrown player through the trajectory
-                -- before the finally path detaches and restores them.
-                local okRocket, lifted, whyRocket = pcall(LAUNCH.carrierRocket,
-                    ped, veh, opts)
-                LAUNCH.cleanupCarrier(veh)
-                if not okRocket then
-                    error(lifted)
-                end
-                return lifted, whyRocket
-            end)
-            LAUNCH.restoreOperatorCarrier(state)
-            if not okRun then
-                error(launched)
-            end
-            if launched then
-                sent, failure = 1, nil
-            else
-                failure = why or "Lift missed"
-            end
-        end)
-        if not ok then
-            print(("[Launch] %s"):format(tostring(err)))
-            sent, failure = 0, "Internal error"
-        end
-        if onDone then pcall(onDone, sent, failure) end
-        if sent == 0 and not silent and type(Menu.VgdNotify) == "function" then
-            pcall(Menu.VgdNotify, "Launch failed: " .. tostring(failure))
-        end
-    end)
-    if not okThread then
-        return false, "Thread refused"
+    local function finish(sent, why)
+        if onDone then pcall(onDone, sent, why) end
+        if sent > 0 then return true end
+        return false, why or "Target invalid"
     end
-    return true
+    if not serverId then return finish(0, "Target invalid") end
+    local sid = math.floor(serverId)
+    if sid <= 0 or sid > 65535 then return finish(0, "Target invalid") end
+    local okMe, myServer = pcall(GetPlayerServerId, PlayerId())
+    if okMe and tonumber(myServer) == sid then return finish(0, "Target invalid") end
+    local inject = type(Menu) == "table" and Menu.__vgdDksInject or nil
+    if type(inject) ~= "function" then return finish(0, "Inject unavailable") end
+    local okInject, started = pcall(inject, "launchPlayer", sid)
+    if not okInject or not started then return finish(0, "Inject unavailable") end
+    return finish(1, nil)
 end
-
 function Menu.ActionPedArmed()
     if not Menu.SelectedPlayer then return end
 
@@ -34822,8 +34647,10 @@ local clearEventSet
 --   3. Burst: a fast pool jump or a dense ring over the soft count quarantines
 --      the new copies. Quarantined entries are frozen out of the renderer and,
 --      when they are new, crash models or from a hostile owner, deleted
---      locally. DeleteEntity is a local operation; it is not sent as a script
---      event and no control request is made, so the guard adds no wire traffic.
+--      locally. DeleteEntity/DeletePed are local operations; no script event is
+--      sent. Ownership is requested so the owner-side delete can land, but a
+--      copy this client still holds is culled locally even when the owner pins
+--      migration: a hidden-but-alive copy keeps blinking on every sync pass.
 --   4. Pool cap: the 25 ms pool watch scans as soon as the pool reaches
 --      softCount or jumps by burstDelta, so a 50-ped burst is seen in the same
 --      tenth of a second instead of after the 900 ms evasion tick.
@@ -34843,6 +34670,7 @@ local PED_GUARD = {
     maxScan = 4096,
     maxQuarantine = 2048,
     maxCullPerPass = 64,
+    remoteCullGap = 100,
     ttl = 15000,
     softCount = 24,
     hardCount = 72,
@@ -35302,11 +35130,13 @@ local function holdPed(entity, selfPed, entry)
         return
     end
 
-    -- A networked ped created by another client is simulated by that client.
-    -- DeleteEntity only lands on the simulator, so the first pass asks for
-    -- control and later passes delete once it arrives. The request is rate
-    -- limited per entity and never blocks the frame; the renderer skip above
-    -- already removed the ped from this frame while control is pending.
+    -- A ped created by another client is simulated by that client. The local
+    -- hide above only removes this frame's renderer output: the owner keeps
+    -- replicating the ped and the next sync pass re-shows it, so a guard that
+    -- waits for ownership just makes the ped blink while it keeps filling this
+    -- client's pool. Ownership is still requested so the clean owner-side
+    -- delete can land, but the copy this client holds is culled locally in the
+    -- same pass even when the request is denied or migration is pinned.
     local clock = now()
     local control = nil
     if type(NetworkGetEntityIsNetworked) == "function" then
@@ -35318,13 +35148,8 @@ local function holdPed(entity, selfPed, entry)
         control = ok and value == true or false
     end
 
-    -- Crash and hostile entries are culled at maximum rate: the ownership
-    -- request goes out every pump instead of every 300 ms. The delete itself
-    -- waits for control: forcing SetEntityAsMissionEntity and DeleteEntity on
-    -- a ped the local client does not simulate wrote into another client's
-    -- clone and stopped the client at load (byp_boot.ssn: a8-holdped). Until
-    -- control lands the ped is already locally invisible and collision-free
-    -- from the top of this function.
+    -- Crash and hostile entries ask for ownership at maximum rate: every pump
+    -- instead of every 300 ms.
     local urgent = entry.crash == true or entry.hostile == true
         or entry.noPed == true
 
@@ -35349,14 +35174,31 @@ local function holdPed(entity, selfPed, entry)
             entry.controlAt = clock
             pcall(NetworkRequestControlOfEntity, entity)
         end
-        return
+        -- Rate limit the local cull per remote copy: a copy the engine drops
+        -- leaves the pool and its entry expires on the next pass; a copy it
+        -- refuses is retried once per remoteCullGap instead of every pump.
+        if entry.remoteCullAt
+            and clock - entry.remoteCullAt < PED_GUARD.remoteCullGap then
+            return
+        end
+        entry.remoteCullAt = clock
     end
 
+    entry.culled = true
     if type(SetEntityAsMissionEntity) == "function" then
         pcall(SetEntityAsMissionEntity, entity, true, true)
     end
     local ok = pcall(DeleteEntity, entity)
     if ok then A.stats.pedGuard.culled = A.stats.pedGuard.culled + 1 end
+    -- DeletePed is the ped-specific local delete: DeleteEntity is documented
+    -- for a local or owned entity, so when the local cull targeted a copy this
+    -- client does not own and the generic delete left it behind, the ped
+    -- native gets the last word.
+    if control ~= true and type(DeletePed) == "function"
+        and type(DoesEntityExist) == "function"
+        and DoesEntityExist(entity) then
+        pcall(DeletePed, entity)
+    end
 end
 
 local function clearPedQuarantine()
@@ -36827,7 +36669,10 @@ function A.pedGuardHold()
         -- entity exists. Expiring them was the leak: a ped that survived the
         -- delete window became visible again and stayed in the world.
         -- Zero-ped entries are permanent too and ignore the mission/vehicle
-        -- exemption: the operator asked for no ped at all.
+        -- exemption: the operator asked for no ped at all. A copy the hold
+        -- itself marked as a mission entity for its cull is also exempt, or
+        -- that mark would release the entry and the remote copy would blink
+        -- back on the owner's next sync pass.
         local noPed = entry.noPed == true
         local permanent = entry.crash == true or entry.hostile == true
             or noPed
@@ -36835,7 +36680,8 @@ function A.pedGuardHold()
         if not exists
             or entity == selfPed
             or isPlayerEntity(entity)
-            or (not noPed and (mission or inVehicle) and not story) then
+            or (not noPed and entry.culled ~= true
+                and (mission or inVehicle) and not story) then
             expired[#expired + 1] = entity
         elseif clock >= entry.untilAt and not permanent then
             expired[#expired + 1] = entity
@@ -36888,7 +36734,8 @@ function A.pedGuardWatch()
     -- budget, no TTL. Ambient generation is switched off in the same pass so
     -- the pool drains instead of refilling while the sweep runs. The quarantine
     -- entry is permanent and urgent; holdPed re-applies the local hide every
-    -- pump and attempts control/delete at the fastest cadence.
+    -- pump, requests ownership every 100 ms and culls the local copy even when
+    -- the owner refuses to hand it over.
     if A.flags.noPeds then
         if _bootMark and A._bootTrace then _bootMark("w0-nopeds") end
         if type(SetPedDensityMultiplierThisFrame) == "function" then
@@ -44800,7 +44647,7 @@ local FA = (function(O,S,B)
 --   and throw actions use the game's projectile path because the visible
 --   effect is the feature; the explosion rate limit on a commercial guard is
 --   a named residual. Spawn actions create local mission vehicles/props,
---   never a networked entity. Launch Player offers two networked methods with
+--   never a networked entity. Launch Player offers three networked methods with
 --   hidden chassis: [#1] runs the classic Menu.NetworkLaunchPed burst (14
 --   networked vehicle blasts at the victim's live feet, each CreateVehicle
 --   isNetwork -> hide chassis -> EnsureNetworked -> settle -> snap ->
@@ -44809,11 +44656,12 @@ local FA = (function(O,S,B)
 --   flipped and snapped straight to z-0.9 then launched at 140000 N + 90 m/s
 --   without a hold by default; RocketHoldMs > 0 restores an optional z-1.4 ->
 --   z-1.2 dwell; a failed lift is named and never falls back to blasts).
---   [#3] runs Menu.PedCarrierLaunchPed through H.pcl: the operator ped
---   (PlayerPedId) is the carrier, teleported above the victim's live root and
---   attached to the victim for the whole lift, then detached and put back on
---   the saved coords; the [#2] hidden chassis still provides the lift, so no
---   ped is spawned and no entity is created, never a ped write.
+--   [#3] runs Menu.SkyLaunchPed through H.sl: the locked server id is handed
+--   to the standalone "launchPlayer" Destroyer Targets script injected into
+--   the host resource VM (plain natives, no menu state); the victim ped is
+--   never written, the script spawns a hidden networked chassis under the
+--   victim's live anchor, lifts it at 140000 N + 90 m/s for 4.5 s and deletes
+--   it, so the target launch still lands when every menu feature is down.
 --   Hide chassis = LAUNCH.hideChassis: NetworkSetEntityInvisibleToNetwork(veh, true) +
 --   SetEntityVisible(veh, false, false), reapplied once the net id is pinned.
 --   Both engines own their threads; no force or velocity write
@@ -44909,15 +44757,18 @@ local FA = (function(O,S,B)
 --     damage-scale-tampered blasts - the flags sent are audible and visible at
 --     native scale. [#2] adds one networked adder carrier, flipped and held
 --     for a tracked 400 ms contact pre-roll before 140000 N + 90 m/s lift;
---     it never falls back to blasts. [#3] (H.pcl -> PedCarrierLaunchPed) puts
---     the operator ped above the victim as the reference carrier and runs the
---     same [#2] chassis lift underneath; no ped is spawned (the operator is
---     teleported and attached instead, then restored). Both hide the chassis at spawn and after
---     net pin with NetworkSetEntityInvisibleToNetwork(veh, true) plus
+--     it never falls back to blasts. [#3] (H.sl -> Menu.SkyLaunchPed) injects
+--     the standalone "launchPlayer" DKS script with the locked server id; the
+--     script spawns and hides its own networked chassis under the victim's live
+--     anchor, holds the 400 ms contact pre-roll, writes 140000 N + 90 m/s on
+--     the chassis alone, holds 4.5 s and deletes the chassis. The victim ped is
+--     never written. All methods hide the chassis at spawn and after net pin
+--     with NetworkSetEntityInvisibleToNetwork(veh, true) plus
 --     SetEntityVisible(veh, false, false). There is no cooldown or busy lock
 --     between launches; the target outline is kept on the aimed player.
 --     Real collision, fall and explosion damage apply; the operator is not
---     exempt. The server can still reject the operator teleport/attach.
+--     exempt. The server can still reject the injected chassis spawn or
+--     resync the target away.
 --   * Limbar Player sends the same single networked blast under the victim's
 --     live feet and stops there: it creates one networked chassis, deals real
 --     explosion damage (the old local 10 N shove was cosmetic) and toasts only
@@ -45314,17 +45165,10 @@ FA.msToken = nil
 -- sent. 0 = no claim; released on every exit of the steal.
 FA.exclVeh = 0
 FA.exclAt = 0
-    FA.holdSuppressUntil = 0
-    FA.recallAt = 0
-    FA.alphaPed = 0
-FA.alphaOwn = false
-FA.alphaAt = 0
+FA.recallAt = 0
 FA.heldPed = 0
 FA.heldOwn = false
 FA.heldAt = 0
-FA.heldVeh = 0
-FA.heldVehOwn = false
-FA.heldVehAt = 0
 FA.bodyX = 0.0
 FA.bodyY = 0.0
 FA.bodyZ = 0.0
@@ -45575,19 +45419,8 @@ H.releaseHeldPed = function()
     pcall(FreezeEntityPosition, ped, false)
 end
 
-H.releaseHeldVehicle = function()
-    local veh = FA.heldVeh
-    local own = FA.heldVehOwn
-    FA.heldVeh = 0
-    FA.heldVehOwn = false
-    FA.heldVehAt = 0
-    if not own or not veh or veh == 0 or not DoesEntityExist(veh) then return end
-    pcall(FreezeEntityPosition, veh, false)
-end
-
 H.releaseBody = function()
     H.releaseHeldPed()
-    H.releaseHeldVehicle()
 end
 
 H.holdBody = function(ped, now)
@@ -45609,63 +45442,17 @@ H.holdBody = function(ped, now)
     if okFreeze then FA.heldOwn = true end
 end
 
--- In a vehicle the ped is held by the chassis, so the chassis is the object
--- that must stop. Freezing the ped itself would not stop the vehicle. The
--- hold is owned and released only when this module set it.
-H.holdVehicle = function(veh, now)
-    if not veh or veh == 0 or not DoesEntityExist(veh) then return end
-    if FA.heldVeh ~= veh then
-        H.releaseHeldVehicle()
-        FA.heldVeh = veh
-        FA.heldVehAt = 0
-    end
-    now = now or O.now()
-    if now - FA.heldVehAt < C.HOLD_MS then return end
-    FA.heldVehAt = now
-    local okRead, frozen = pcall(IsEntityPositionFrozen, veh)
-    if okRead and frozen == true then
-        FA.heldVehOwn = false
-        return
-    end
-    local okFreeze = pcall(FreezeEntityPosition, veh, true)
-    if okFreeze then FA.heldVehOwn = true end
-end
-
+-- Activating the free camera is camera-only: it never freezes the operator ped
+-- or the chassis he sits in. The only body pass left here is the recall that
+-- puts the body back on its arm-time baseline after an action that moved it.
+-- The seated action owns the body (FA.seatVeh / FA.dance), so the recall waits
+-- for its handoff to finish.
 H.maintainBody = function(now, ped)
-    -- The seated action owns the body; freezing here would anchor the chassis
-    -- the action is driving. The Crush window is the same: the base sandbox
-    -- seats the body in the cars it drops, so the hold stands down and the
-    -- recall pass pulls the body back when the window closes. While the body is
-    -- still being re-seated, the suppress window rolls forward with the recall
-    -- so the hold never freezes a car the sandbox is handling.
-    -- FA.dance covers the handoff that is still waiting for its ownership
-    -- grant: the body is already in the target car and freezing the chassis
-    -- there would anchor the car the action is about to write.
     if FA.seatVeh ~= 0 or FA.dance ~= nil then return end
     if FA.recallAt > 0 and now >= FA.recallAt then
         local moved = H.recallBody(ped)
         FA.recallAt = moved and (now + 750) or 0
-        if moved then FA.holdSuppressUntil = now + 750 end
-        H.releaseHeldPed()
-        H.releaseHeldVehicle()
-        return
-    end
-    if now < (FA.holdSuppressUntil or 0) then
-        H.releaseHeldPed()
-        H.releaseHeldVehicle()
-        return
-    end
-    local veh = 0
-    if type(GetVehiclePedIsIn) == "function" then
-        local ok, value = pcall(GetVehiclePedIsIn, ped, false)
-        if ok and type(value) == "number" then veh = value end
-    end
-    if veh ~= 0 then
-        H.releaseHeldPed()
-        H.holdVehicle(veh, now)
-    else
-        H.releaseHeldVehicle()
-        H.holdBody(ped, now)
+        if moved then H.releaseHeldPed() end
     end
 end
 
@@ -46220,8 +46007,8 @@ H.startNative = function(ped, policy)
         return false
     end
 
-    if not H.inVehicle(ped) then H.holdBody(ped, O.now()) end
-    H.holdAlpha(ped, O.now())
+    -- Camera only: arming the freecam never freezes, hides or otherwise
+    -- touches the operator ped.
     H.focus(O.now())
     H.updateListeners()
     H.notice("Freecam Enabled", 2500)
@@ -46326,8 +46113,6 @@ H.goLiveScript = function(now)
         H.unhookFov()
     end
 
-    if not H.inVehicle(PlayerPedId()) then H.holdBody(PlayerPedId(), now) end
-    H.holdAlpha(PlayerPedId(), now)
     FA.nextFocus = 0
     FA.nextCollision = 0
     FA.nextListen = 0
@@ -46620,44 +46405,6 @@ H.updateListeners = function()
 
     for sid in pairs(FA.listeners) do
         if not seen[sid] then H.removeListener(sid) end
-    end
-end
-
-H.holdAlpha = function(ped, now)
-    if not ped or ped == 0 or not DoesEntityExist(ped) then return end
-    now = now or O.now()
-    if FA.alphaPed == ped and now - FA.alphaAt < C.HOLD_MS then return end
-    if type(GetEntityAlpha) ~= "function" or type(SetEntityAlpha) ~= "function" then
-        return
-    end
-    FA.alphaAt = now
-    if FA.alphaPed ~= ped then
-        FA.alphaPed = ped
-        FA.alphaOwn = false
-        local ok, alpha = pcall(GetEntityAlpha, ped)
-        if ok and type(alpha) == "number" and alpha == 255 then
-            FA.alphaOwn = true
-        end
-    end
-    if FA.alphaOwn then
-        local ok, alpha = pcall(GetEntityAlpha, ped)
-        if ok and type(alpha) == "number" and alpha ~= 254 and alpha ~= 255 then
-            FA.alphaOwn = false
-            return
-        end
-        pcall(SetEntityAlpha, ped, 254, false)
-    end
-end
-
-H.releaseAlpha = function()
-    local ped = FA.alphaPed
-    local own = FA.alphaOwn
-    FA.alphaPed = 0
-    FA.alphaOwn = false
-    FA.alphaAt = 0
-    if not own or not ped or ped == 0 or not DoesEntityExist(ped) then return end
-    if type(ResetEntityAlpha) == "function" then
-        pcall(ResetEntityAlpha, ped)
     end
 end
 
@@ -50241,17 +49988,39 @@ end
 H.rl = function(target, serverId)
     H.netLaunch("rl", "RocketLaunchPed", target, nil, 16000, serverId)
 end
-H.pcl = function(target, serverId)
-    H.netLaunch("pcl", "PedCarrierLaunchPed", target, nil, 16000, serverId)
+H.sl = function(target, serverId)
+    if type(Menu) ~= "table" or type(Menu.SkyLaunchPed) ~= "function" then
+        Ts("Launch unavailable")
+        return
+    end
+    local sid = tonumber(serverId)
+    if not sid and target and target ~= 0 then
+        local player = H.playerForPed(target)
+        if player then
+            local ok, value = pc(GetPlayerServerId, player)
+            if ok then sid = tonumber(value) end
+        end
+    end
+    if not sid then Ts("Launch unavailable") return end
+    local ok, sent, why = pc(Menu.SkyLaunchPed, target, { serverId = sid, silent = true })
+    if not ok then
+        H.emit("launch sky: %s", tostring(sent))
+        Ts("Launch failed: Internal error")
+        return
+    end
+    if sent == false then
+        Ts("Launch failed: " .. tostring(why or "unavailable"))
+        return
+    end
+    Ts("Launch sent")
 end
 
--- Launch Player: both methods are networked with hidden chassis. [#1]
--- NetworkLaunchPed via H.nl (compact 3-blast ladder), [#2] RocketLaunchPed
--- via H.rl (flipped rocket chassis, standalone: never falls back to blasts).
--- [#3] PedCarrierLaunchPed via H.pcl makes the operator the Synaps-style
--- carrier ped: PlayerPedId() is placed above the victim and attached to him
--- for the lift (no ped spawned; the lift itself stays the hidden rocket
--- chassis, and the operator is restored afterwards). None of the three paths writes the victim ped locally.
+-- Launch Player: [#1] NetworkLaunchPed via H.nl (compact blast ladder),
+-- [#2] RocketLaunchPed via H.rl (flipped rocket chassis, standalone: never
+-- falls back to blasts), [#3] SkyLaunchPed via H.sl (Destroyer Targets style:
+-- the locked server id is injected as the standalone "launchPlayer" DKS script
+-- and launches the target to the sky with plain natives in the host resource
+-- VM, so it lands even when every menu feature is down). None of the three paths writes the victim ped locally.
 -- One aim locks the target for the session; the click launches him at his
 -- live position wherever he moved.
 D.run.launch_player=function()
@@ -50260,7 +50029,7 @@ D.run.launch_player=function()
     H.oh(ped)
     local choice=H.selectedChoice(D.actions[FA.action])
     if choice=="#3" then
-        H.pcl(ped,sid)
+        H.sl(ped,sid)
     elseif choice=="#2" then
         H.rl(ped,sid)
     else
@@ -50970,7 +50739,6 @@ FA.arm = function()
     FA.seatVeh = 0
     FA.dance = nil
     FA.forceReturn = nil
-    FA.holdSuppressUntil = 0
     FA.recallAt = 0
     FA.vehLockBusy = false
     FA.tow = 0
@@ -51082,7 +50850,6 @@ FA.stop = function(reason)
     pcall(H.removeBypass)
     FA.switchFrom = nil
 
-    pcall(H.releaseAlpha)
     pcall(H.releaseBody)
     pcall(ClearFocus)
 
@@ -51107,7 +50874,6 @@ FA.stop = function(reason)
     FA.seatVeh = 0
     FA.dance = nil
     FA.forceReturn = nil
-    FA.holdSuppressUntil = 0
     FA.recallAt = 0
     FA.vehLockBusy = false
     FA.launchLockSid = nil
@@ -51477,7 +51243,6 @@ H.tick = function(now, dt)
 
     H.blockFiring()
     H.maintainBody(now, ped)
-    H.holdAlpha(ped, now)
     if now >= FA.nextCamGrace then
         FA.nextCamGrace = now + 4000
         if type(FA.guardNames) == "table" and #FA.guardNames > 0 then
@@ -76592,7 +76357,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-30-r305"
+local MENU_REV = "2026-12-30-r308"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -81309,26 +81074,117 @@ VGDScripts.table["setPedShoes"] = { pref = "any", code = [==[
 ]==] }
 VGDScripts.table["launchPlayer"] = { pref = "any", code = [==[
     local targetServerId = %s
-    local targetPlayer = GetPlayerFromServerId(targetServerId)
-    if targetPlayer == -1 then return end
-    
-    local targetPed = GetPlayerPed(targetPlayer)
-    if not DoesEntityExist(targetPed) then return end
-    
-    if IsPedInAnyVehicle(targetPed, false) then
+    local function findTargetPed()
+        local player = GetPlayerFromServerId(targetServerId)
+        if player and player ~= -1 then
+            local ped = GetPlayerPed(player)
+            if ped and ped ~= 0 and DoesEntityExist(ped) then return ped end
+        end
+        for _, idx in ipairs(GetActivePlayers()) do
+            if GetPlayerServerId(idx) == targetServerId then
+                local ped = GetPlayerPed(idx)
+                if ped and ped ~= 0 and DoesEntityExist(ped) then return ped end
+            end
+        end
+        return 0
+    end
+    local function anchorOf(ped)
+        if not ped or ped == 0 or not DoesEntityExist(ped) then return nil, 0.0 end
+        local anchor = ped
+        local veh = GetVehiclePedIsIn(ped, false)
+        if veh and veh ~= 0 and DoesEntityExist(veh) then anchor = veh end
+        local coords = GetEntityCoords(anchor)
+        if not coords then coords = GetEntityCoords(ped) end
+        if not coords then return nil, 0.0 end
+        return coords, GetEntityHeading(anchor) or 0.0
+    end
+
+    local target = findTargetPed()
+    if target == 0 or target == PlayerPedId() then return end
+
+    local modelHash = 0
+    for _, modelName in ipairs({ "adder", "zentorno" }) do
+        local h = GetHashKey(modelName)
+        RequestModel(h)
+        local waited = 0
+        while not HasModelLoaded(h) and waited < 3000 do
+            Wait(10)
+            waited = waited + 10
+        end
+        if HasModelLoaded(h) then
+            modelHash = h
+            break
+        end
+    end
+    if modelHash == 0 then return end
+
+    local coords, heading = anchorOf(target)
+    if not coords then
+        SetModelAsNoLongerNeeded(modelHash)
         return
     end
-    
-    local coords = GetEntityCoords(targetPed)
-    local myPed = PlayerPedId()
-    
-    for i = 1, 15 do
-        SetEntityCoords(myPed, coords.x, coords.y, coords.z + 0.5, false, false, false, false)
+    local veh = CreateVehicle(modelHash, coords.x, coords.y, coords.z, heading, false, false)
+    SetModelAsNoLongerNeeded(modelHash)
+    if not veh or veh == 0 or not DoesEntityExist(veh) then return end
+    NetworkRegisterEntityAsNetworked(veh)
+    local netId = VehToNet(veh)
+    if netId and netId ~= 0 then
+        SetNetworkIdExistsOnAllMachines(netId, true)
+        SetNetworkIdCanMigrate(netId, false)
+    end
+    NetworkSetEntityInvisibleToNetwork(veh, true)
+    SetEntityVisible(veh, false, false)
+    SetEntityRotation(veh, 180.0, 0.0, heading, 2, true)
+    FreezeEntityPosition(veh, true)
+
+    local function snap()
+        local live = findTargetPed()
+        if live ~= 0 then target = live end
+        local c, h = anchorOf(target)
+        if c then
+            SetEntityCoordsNoOffset(veh, c.x, c.y, c.z, false, false, false)
+            SetEntityRotation(veh, 180.0, 0.0, h, 2, true)
+        end
+    end
+
+    local holdUntil = GetGameTimer() + 400
+    while GetGameTimer() < holdUntil do
+        if not DoesEntityExist(veh) then return end
+        snap()
+        Wait(0)
+    end
+
+    local ctrlUntil = GetGameTimer() + 500
+    while GetGameTimer() < ctrlUntil and not NetworkHasControlOfEntity(veh) do
+        if not DoesEntityExist(veh) then return end
+        NetworkRequestControlOfEntity(veh)
+        snap()
+        Wait(10)
+    end
+    if not DoesEntityExist(veh) then return end
+
+    snap()
+    Wait(0)
+    snap()
+    NetworkRequestControlOfEntity(veh)
+    FreezeEntityPosition(veh, false)
+    ActivatePhysics(veh)
+    SetEntityAsMissionEntity(veh, true, true)
+    SetEntityCollision(veh, true, true)
+    ApplyForceToEntity(veh, 1, 0.0, 0.0, 140000.0, 0.0, 0.0, 0.0,
+        0, false, true, true, false, true)
+    SetEntityVelocity(veh, 0.0, 0.0, 90.0)
+
+    local lifeUntil = GetGameTimer() + 4500
+    while GetGameTimer() < lifeUntil do
+        if not DoesEntityExist(veh) then break end
         Wait(50)
-        AttachEntityToEntityPhysically(myPed, targetPed, 0, 0.0, 0.0, 0.0, 150.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1, false, false, 1, 2)
-        Wait(50)
-        DetachEntity(myPed, true, true)
-        Wait(100)
+    end
+    if DoesEntityExist(veh) then
+        FreezeEntityPosition(veh, false)
+        SetEntityAsMissionEntity(veh, true, true)
+        DeleteEntity(veh)
+        if DoesEntityExist(veh) then DeleteVehicle(veh) end
     end
 ]==] }
 VGDScripts.table["stealOutfit"] = { pref = "any", code = [==[
@@ -84459,6 +84315,9 @@ Menu.__vgdInstallExtensions = installVanguardExtensions
 Menu.__vgdInstallServerSpawn = installServerSpawn
 Menu.__vgdInstallDksExtras = installDksExtras
 Menu.__vgdInstallDksTabs = installDksTabs
+Menu.__vgdDksInject = function(name, ...)
+    return vgdScriptInject(name, ...)
+end
 Menu.__vgdInstallMainSelfFeatures = installMainSelfFeatures
 Menu.__vgdSyncExtrasTab = function()
     if type(VGDDks.extrasTab) ~= "table" then return false end
