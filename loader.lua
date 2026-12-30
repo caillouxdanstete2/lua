@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-5073"
+Menu.BuildTag = "B-5163"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -37832,8 +37832,12 @@ end
 -- ---------------------------------------------------------------------------
 -- LOAD-TIME DEFAULTS
 --
--- Every protection row except Anti-Teleport arms at load (operator request:
--- Anti-Teleport stays off until its row is checked). The read-then-write rows
+-- Every protection row except Anti-Teleport and Zero Ped arms at load
+-- (operators asked for Anti-Teleport off until its row is checked). Zero Ped
+-- stays OFF at load: it wipes every non-player ped at frame rate, including
+-- network peds this client does not own (SetEntityAsNoLongerNeeded +
+-- DeleteEntity in the same pump), so arming it on injection was the load-time
+-- crash/hang suspect. Toggle it by hand from Protection. The read-then-write rows
 -- (anti-freeze, anti-attach, anti-spectate, anti-block-ctrl) write only when
 -- the local state is actually wrong; the guards (ped, object, cage, clone)
 -- quarantine only material that matches their hostile signature; the particle
@@ -37845,7 +37849,6 @@ end
 -- ---------------------------------------------------------------------------
 local PROTECTION_DEFAULTS = {
     "antiFreeze", "antiAttach", "antiSpectate", "antiBlockCtrl", "pedGuard",
-    "noPeds",
     "objectGuard", "antiCage", "antiClone", "antiParticles",
     "knownEvents", "firewall",
 }
@@ -44753,6 +44756,14 @@ C.SHOOT_VEHICLE_PREVIEW = 12.0
 C.DP_RING_SEGS, C.DP_RADIUS_HELI, C.DP_RADIUS_PLANE, C.DP_RADIUS_VEH = 40, 5.0, 6.6, 3.4
 C.DP_RADIUS_BOAT, C.DP_RADIUS_TANK, C.DP_RADIUS_PROP, C.DP_RADIUS_DESTROY = 4.0, 4.6, 2.4, 5.4
 C.DP_RGB = { 0.235, 0.62, 1.0 }
+-- Shoot Vehicle preview outline: the ghost adder carries the same entity draw
+-- flag as the Throw Vehicle carry target (shader 1, the 2 px firm edge), tuned
+-- to the cold white-blue the reference preview paints around the chassis. It
+-- is armed when the ghost is shown, refreshed every 500 ms (re-arming every
+-- frame doubles the edge), and cleared the moment the ghost hides, releases or
+-- clears. Only spec.outline rows (shoot_vehicle) ever set it.
+C.DP_OUTLINE_RGB = { 236, 242, 255 }
+C.DP_OUTLINE_REFRESH_MS = 500
 -- Limbar Player: one networked chassis blast under the victim's live feet via
 -- the shared launch engine. The completion wait is bounded well past the
 -- engine's worst-case model load (two 3 s deadlines) and settle window so a
@@ -49625,7 +49636,10 @@ end
 --   * Shoot Vehicle (cam): the adder ghost C.SHOOT_VEHICLE_PREVIEW (12 m) down
 --     the view line, aligned to the camera rotation (pitch/roll/yaw) exactly
 --     like the real spawn (which lands at C.SHOOT_VEHICLE_DIST, 6 m). Ghost
---     only: no blue zone / ring is drawn for this row (noZone).
+--     only: no blue zone / ring is drawn for this row (noZone). The ghost is
+--     also highlighted with the Throw Vehicle entity outline flag (spec
+--     outline): shader 1, C.DP_OUTLINE_RGB cold white-blue, refreshed every
+--     C.DP_OUTLINE_REFRESH_MS, cleared on hide/release/clear.
 --   * Spawn Objects / Destroy Map (prop): a ghost prop on the aim surface,
 --     ground-snapped like H.createProp, deleted through DeleteObject.
 --   * Launch Vehicle: the aimed chassis gets the landing ring and rising
@@ -49643,7 +49657,7 @@ D.dpFixed = {
     heli_rain = { id = "heli_rain", kind = "drop", model = "supervolito2", height = 30.0, radius = C.DP_RADIUS_HELI }, plane_rain = { id = "plane_rain", kind = "drop", model = "vestra", height = 30.0, radius = C.DP_RADIUS_PLANE },
     launch_veh = { id = "launch_veh", kind = "launch" }, shoot_plane = { id = "shoot_plane", kind = "cam", modelKind = "plane", radius = C.DP_RADIUS_PLANE, noZone = true },
     shoot_boat = { id = "shoot_boat", kind = "cam", modelKind = "boat", dz = -1.0, radius = C.DP_RADIUS_BOAT, noZone = true }, shoot_tank = { id = "shoot_tank", kind = "cam", modelKind = "tank", dz = 0.5, radius = C.DP_RADIUS_TANK, noZone = true },
-    shoot_vehicle = { id = "shoot_vehicle", kind = "cam", model = "adder", dist = C.SHOOT_VEHICLE_PREVIEW, rot = true, radius = C.DP_RADIUS_VEH, noZone = true }, spawn_objects = { id = "spawn_objects", kind = "prop", modelKind = "prop", radius = C.DP_RADIUS_PROP },
+    shoot_vehicle = { id = "shoot_vehicle", kind = "cam", model = "adder", dist = C.SHOOT_VEHICLE_PREVIEW, rot = true, radius = C.DP_RADIUS_VEH, noZone = true, outline = true }, spawn_objects = { id = "spawn_objects", kind = "prop", modelKind = "prop", radius = C.DP_RADIUS_PROP },
     destroy_map = { id = "destroy_map", kind = "prop", modelKind = "destroy", radius = C.DP_RADIUS_DESTROY },
 }
 H.dpSpec = function(id)
@@ -49663,7 +49677,43 @@ H.dpPose = function(veh, spec, yaw, pitch)
     if spec.rot then if ty(SetEntityRotation) == "function" then pcall(SetEntityRotation, veh, pitch, 0.0, yaw, 2, true) end elseif ty(SetEntityHeading) == "function" then pcall(SetEntityHeading, veh, yaw) end
 end
 
+-- The preview outline is a per-entity draw flag, not a one-frame draw: it is
+-- armed on show, refreshed on the C.DP_OUTLINE_REFRESH_MS cadence (re-arming
+-- every frame queues a second pass and doubles the edge, the same reason
+-- Throw Vehicle refreshes its carry outline slowly), and cleared on every exit
+-- (hide, release, clear, row change, stop) so a released ghost never leaves a
+-- glowing copy behind. Shader 1 is selected once: the choice is global to the
+-- native, so Throw Vehicle's selection and this one agree.
+H.dpOutlineClear = function()
+    local dp = FA.dp; if ty(dp) ~= "table" then return end
+    local veh = dp.outlined; dp.outlined, dp.outlinedAt = 0, 0
+    if ty(veh) == "number" and veh ~= 0 and ty(SetEntityDrawOutline) == "function" then pcall(SetEntityDrawOutline, veh, false) end
+end
+
+H.dpOutlineArm = function(veh, now)
+    local dp = FA.dp
+    if ty(dp) ~= "table" or ty(SetEntityDrawOutline) ~= "function" then return end
+    if ty(veh) ~= "number" or veh == 0 then return end
+    now = tonumber(now) or 0
+    local refresh = tonumber(C.DP_OUTLINE_REFRESH_MS) or 500
+    local fresh = dp.outlined ~= veh
+    if not fresh and now > 0 and (now - (dp.outlinedAt or 0)) < refresh then return end
+    if fresh and ty(dp.outlined) == "number" and dp.outlined ~= 0 and dp.outlined ~= veh then H.dpOutlineClear() end
+    if ty(SetEntityDrawOutlineShader) == "function" and not dp.outlineShader then
+        dp.outlineShader = true
+        pcall(SetEntityDrawOutlineShader, 1)
+    end
+    local rgb = C.DP_OUTLINE_RGB or { 236, 242, 255 }
+    pcall(SetEntityDrawOutline, veh, true)
+    if ty(SetEntityDrawOutlineColor) == "function" then
+        local ok = pcall(SetEntityDrawOutlineColor, rgb[1], rgb[2], rgb[3], 255)
+        if not ok then pcall(SetEntityDrawOutlineColor, veh, rgb[1], rgb[2], rgb[3], 255) end
+    end
+    dp.outlined, dp.outlinedAt = veh, now
+end
+
 H.dpRelease = function()
+    H.dpOutlineClear()
     local dp = FA.dp; if ty(dp) ~= "table" then return end
     local veh = dp.veh or 0; local kind = dp.kind; dp.veh, dp.shown, dp.hasPos = 0, false, false; if ty(veh) ~= "number" or veh == 0 then return end
     if kind == "prop" then if ty(DeleteObject) == "function" then pcall(DeleteObject, veh) elseif ty(DeleteEntity) == "function" then pcall(DeleteEntity, veh) end
@@ -49681,6 +49731,7 @@ end
 H.dpHide = function()
     local dp = FA.dp; if ty(dp) ~= "table" or dp.veh == 0 or not dp.shown then return end
     if ty(SetEntityAlpha) == "function" then pcall(SetEntityAlpha, dp.veh, 0, false) end; dp.shown = false
+    H.dpOutlineClear()
 end
 
 H.dpTick = function(now)
@@ -49727,6 +49778,7 @@ H.dpTick = function(now)
         if moved then pcall(SetEntityCoordsNoOffset, dp.veh, FA.aimX, FA.aimY, FA.aimZ, false, false, false); if prop and ty(PlaceObjectOnGroundProperly) == "function" then pcall(PlaceObjectOnGroundProperly, dp.veh) end; dp.x, dp.y, dp.z, dp.hasPos = FA.aimX, FA.aimY, FA.aimZ, true end
     end
     if not dp.shown then if ty(SetEntityAlpha) == "function" then pcall(SetEntityAlpha, dp.veh, C.DP_ALPHA, false) end; dp.shown = true end
+    if spec.outline then H.dpOutlineArm(dp.veh, now) end
 end
 
 H.dpProject = function(w, h, x, y, z)
@@ -60216,7 +60268,8 @@ local function installProtection()
     }
 
     -- Zero Ped: wipes every non-player ped from the local world and switches
-    -- ambient generation off while armed. Default-on with the rest of the tab.
+    -- ambient generation off while armed. Off at load (PROTECTION_DEFAULTS no
+    -- longer carries "noPeds"); it arms only when the operator toggles it.
     noPeds = {
         name = "Zero Ped",
         type = "toggle",
@@ -76237,7 +76290,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-30-r300"
+local MENU_REV = "2026-12-30-r301"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
