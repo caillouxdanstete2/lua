@@ -7,6 +7,20 @@
 -- loop carries the guard (see PATCH: multi-boot guard further down).
 BOOT_GEN = (type(BOOT_GEN) == "number" and BOOT_GEN or 0) + 1
 
+-- Boot trace: one sandbox file keeps the last step the loader reached, so a
+-- process that dies before it can print leaves the step on disk.
+local function _bootMark(step)
+    local api = type(Susano) == "table" and Susano or nil
+    if not api or type(api.WriteFile) ~= "function" then return end
+    local t = 0
+    if type(GetGameTimer) == "function" then
+        local ok, v = pcall(GetGameTimer)
+        if ok then t = tonumber(v) or 0 end
+    end
+    pcall(api.WriteFile, "byp_boot.ssn",
+        tostring(step) .. "|gen=" .. tostring(BOOT_GEN) .. "|t=" .. tostring(t))
+end
+if _bootMark then _bootMark("01-start") end
 -- ============================================
 -- LIBRARY SOURCE
 -- ============================================
@@ -61,7 +75,7 @@ for i = 1, #LibraryURLs do
         end
     end
 end
-
+if _bootMark then _bootMark("02-lib") end
 if not LibraryCode then
     print("[Menu] no usable library: " .. LastError)
 
@@ -2950,7 +2964,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-5163"
+Menu.BuildTag = "B-5449"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -3059,6 +3073,7 @@ local _fakeStaminaDir = -1
 local _fakeStaminaTick = 0
 local _fakeAmmo = {}
 
+if _bootMark then _bootMark("03-prehooks") end
 do
     if type(Susano) == "table" and type(Susano.HookNative) == "function" then
 
@@ -3070,6 +3085,8 @@ do
             return true
         end)
 
+        if _bootMark then _bootMark("h1-invincible") end
+
         -- GetEntityHealth  190-200
         Susano.HookNative(0xEEF059FAD016D209, function(entity)
             if _Stealth.health and entity == PlayerPedId() then
@@ -3077,6 +3094,8 @@ do
             end
             return true
         end)
+
+        if _bootMark then _bootMark("h2-health") end
 
         -- GetPlayerStamina  oscillation 45-98
         Susano.HookNative(0xCEFD02E1E6BC7AF0, function(player)
@@ -3092,6 +3111,8 @@ do
             end
             return true
         end)
+
+        if _bootMark then _bootMark("h3-stamina") end
 
         -- GetEntitySpeed. The base stealth cap keeps the local ped under the
         -- on-foot speed checks. WaveShield v15.1 caches playerSpeed from this
@@ -3118,12 +3139,15 @@ do
         end)
         _Stealth.speedHook = speedHookOk and speedHookResult ~= false
 
+        if _bootMark then _bootMark("h4-speed") end
+
         -- GetAmmoInPedWeapon  fake count dcroissant
 
         -- GetWeaponDamageModifier: the real per-weapon modifier field is what
         -- the engine uses to scale melee damage; the script getter is only a
         -- read surface. While super punch is on, every reader (the guard
         -- included) sees the stock 1.0 instead of the boosted value.
+        if _bootMark then _bootMark("h5-before-punch") end
         Susano.HookNative(0xD979143, function(weaponHash)
             if _Stealth.punch then
                 local hash = weaponHash
@@ -3133,6 +3157,7 @@ do
             end
             return true
         end)
+        if _bootMark then _bootMark("h6-before-ammo") end
         Susano.HookNative(0x015A522136D7F951, function(ped, weaponHash)
             if _Stealth.ammo and ped == PlayerPedId() then
                 if not _fakeAmmo[weaponHash] then
@@ -3148,6 +3173,8 @@ do
             end
             return true
         end)
+
+        if _bootMark then _bootMark("h7-ammo-done") end
 
         -- GiveWeaponToPed: tell the guard's own weapon allowlist before the
         -- native runs. A weapon the guard never saw granted is removed and
@@ -3195,8 +3222,10 @@ do
             end
             return true
         end)
+        if _bootMark then _bootMark("04-hooks-ok") end
     end
 
+    if _bootMark then _bootMark("05-acfilter") end
     -- AC event filter
     local acPatterns = {
         "anticheat","anti_cheat","anti-cheat","ac_report","ac_flag","ac_detect",
@@ -3326,7 +3355,7 @@ do
         end)
     end
 end
-
+if _bootMark then _bootMark("06-outbound-ok") end
 local function StealthAcquire(flag)
     local key = "_" .. flag .. "Users"
     if _Stealth[key] then _Stealth[key] = _Stealth[key] + 1 end
@@ -4271,7 +4300,7 @@ Menu.Categories = {
             { name = "Babayaga", type = "toggle_selector", value = false, options = {"Knife", "Buttstroke", "Punch"}, selected = 1, risk = true, targetBound = true, onClick = function(value)
                 Menu.ActionBabayaga(value)
             end },
-{ name = "Launch Player", type = "selector", options = {"#1", "#2"}, selected = 1, onClick = function(index, option)
+{ name = "Launch Player", type = "selector", options = {"#1", "#2", "#3"}, selected = 1, onClick = function(index, option)
                 Menu.LaunchMethod = index
                 Menu.ActionLaunch(index)
 end },
@@ -19362,7 +19391,10 @@ end
 -- Launch Player exposes two distinct network methods on both rows: [#1] the
 -- Menu.NetworkLaunchPed blast ladder (compact networked vehicle explosions
 -- under the victim's live feet) and [#2] Menu.RocketLaunchPed (networked rocket
--- chassis lifted by its own collision, no blast fallback). The block below is
+-- chassis lifted by its own collision, no blast fallback). [#3]
+-- Menu.PedCarrierLaunchPed makes the operator the Synaps-style carrier ped:
+-- PlayerPedId() is placed above the victim and rides the lift on both rows (its
+-- own engine block further down). The block below is
 -- the shared network-blast primitive used by [#1], LF and Limbar.
 --
 -- [#1] lift, not crush: a compact low-profile chassis (adder, fallback
@@ -19803,6 +19835,8 @@ function Menu.ActionLaunch(method)
     local engine
     if method == 2 then
         engine = Menu.RocketLaunchPed
+    elseif method == 3 then
+        engine = Menu.PedCarrierLaunchPed
     else
         engine = Menu.NetworkLaunchPed
     end
@@ -20252,6 +20286,227 @@ function Menu.RocketLaunchPed(ped, opts)
             sent, failure, mode = 0, "Internal error", nil
         end
         if onDone then pcall(onDone, sent, failure, mode) end
+        if sent == 0 and not silent and type(Menu.VgdNotify) == "function" then
+            pcall(Menu.VgdNotify, "Launch failed: " .. tostring(failure))
+        end
+    end)
+    if not okThread then
+        return false, "Thread refused"
+    end
+    return true
+end
+
+-- ---------------------------------------------------------------------------
+-- ---------------------------------------------------------------------------
+-- Launch Player [#3] - operator carrier (Synaps-style). The carrier ped is the
+-- operator themselves: PlayerPedId() is placed above the victim's live root and
+-- attached to the victim ped for the whole lift, so launching at a player puts
+-- the operator on top of that player and carries them up with the launch. No
+-- ped is spawned, no model is loaded and no entity is created.
+--
+-- Flow: await locked server id -> LAUNCH.mountOperatorCarrier (saves operator
+-- coords/heading, refuses while seated in a vehicle, teleports PlayerPedId()
+-- to the live victim root + PedCarrierOffsetZ, AttachEntityToEntity(me, victim,
+-- 0, 0, 0, offsetZ, 0, 0, 0, true, true, false, false, 2, true)) -> keeper
+-- thread every PedCarrierKeepMs re-resolves the locked server id, re-places
+-- the operator on a victim respawn and falls back to a coordinate follow when
+-- the attach was unavailable -> LAUNCH.spawnRocketCar and LAUNCH.carrierRocket
+-- (unchanged [#2] lift: hidden chassis, 400 ms tracked contact pre-roll,
+-- 140000 N + 90 m/s, measured rise) -> LAUNCH.restoreOperatorCarrier (detach,
+-- coords/heading/velocity back) in a finally path -> onDone.
+--
+-- The operator ped is the carrier: the victim ped is never written (no force,
+-- velocity, coordinate, ragdoll, attach or visibility write targets it); the
+-- lift stays the [#2] chassis route and the operator is the visible, replicated
+-- top half that rides the thrown player.
+--
+-- Tunables: Menu.PedCarrierOffsetZ 1.45 (root-to-root height measured from the
+-- reference clip: operator root above the victim's shoulders) and
+-- Menu.PedCarrierKeepMs 100 (keeper thread cadence).
+--
+-- Failure is named: Target invalid, Target lost, Target died, In vehicle,
+-- Spawn refused, Vehicle lost, Lift missed, Control refused, Internal error,
+-- Thread refused. A refused chassis spawn restores the operator before
+-- returning; an operator error during the lift still restores the operator.
+--
+-- Residual risk: the operator ped is teleported and attached locally, so the
+-- server / anti-cheat can observe the operator position jump and the attach on
+-- the operator; if the server rejects the position write the operator stays
+-- where the server puts them while the lift still runs on the victim; the
+-- operator rides inside the lift collision envelope and can take fall damage;
+-- a victim respawn is followed up to PedCarrierKeepMs late; the operator is
+-- put back on the saved coords even if they moved during the 4.5 s lift window
+-- (the restore wins); a seated operator is refused before anything moves.
+-- ---------------------------------------------------------------------------
+Menu.PedCarrierOffsetZ      = 1.45
+Menu.PedCarrierKeepMs       = 100
+
+-- Place the operator above target and attach them to it. Returns true when the
+-- attach call was accepted; the coordinate teleport already ran either way so
+-- the keeper falls back to a coordinate follow if the attach is unavailable.
+function LAUNCH.carrierPlaceOperator(state, target)
+    if type(state) ~= "table" or not state.me then return false end
+    if not LAUNCH.exists(state.me) or not LAUNCH.exists(target) then return false end
+    local coords = LAUNCH.probe(GetEntityCoords, target)
+    if not coords or not coords.x then return false end
+    local heading = LAUNCH.probe(GetEntityHeading, target)
+    if type(heading) ~= "number" then heading = 0.0 end
+    pcall(DetachEntity, state.me, true, true)
+    pcall(SetEntityCoordsNoOffset, state.me, coords.x, coords.y,
+        coords.z + state.offset, false, false, false)
+    pcall(SetEntityHeading, state.me, heading)
+    local okAttach = pcall(AttachEntityToEntity, state.me, target, 0,
+        0.0, 0.0, state.offset, 0.0, 0.0, 0.0,
+        true, true, false, false, 2, true)
+    state.parent = target
+    state.attached = okAttach and true or false
+    return state.attached
+end
+
+function LAUNCH.mountOperatorCarrier(ped, serverId)
+    local me = PlayerPedId()
+    if not LAUNCH.exists(me) then return nil, "Target invalid" end
+    local live = LAUNCH.resolveTarget(ped, serverId)
+    if live == 0 or live == me then return nil, "Target invalid" end
+    local okVeh, veh = pcall(GetVehiclePedIsIn, me, false)
+    if okVeh and type(veh) == "number" and veh ~= 0 and LAUNCH.exists(veh) then
+        return nil, "In vehicle"
+    end
+    local coords = LAUNCH.probe(GetEntityCoords, me)
+    if not coords or not coords.x then return nil, "Target invalid" end
+    local heading = LAUNCH.probe(GetEntityHeading, me)
+    if type(heading) ~= "number" then heading = 0.0 end
+    local state = {
+        me = me,
+        offset = tonumber(Menu.PedCarrierOffsetZ) or 1.45,
+        active = true,
+        attached = false,
+        parent = 0,
+        x = coords.x, y = coords.y, z = coords.z,
+        heading = heading,
+    }
+    if not LAUNCH.carrierPlaceOperator(state, live) then
+        state.parent = live
+    end
+    return state
+end
+
+-- Keeper: keeps the operator above the live victim while the lift runs. On a
+-- victim respawn the handle changes, so the operator is re-placed on the new
+-- live ped; when the attach was unavailable the operator is coordinate-followed
+-- above the victim root on every wake instead.
+function LAUNCH.holdOperatorCarrier(state, ped, serverId)
+    if type(state) ~= "table" or not state.me or not state.active then return end
+    if not LAUNCH.exists(state.me) then return end
+    local live = LAUNCH.resolveTarget(ped, serverId)
+    if live == 0 or live == state.me then return end
+    if live ~= state.parent then
+        LAUNCH.carrierPlaceOperator(state, live)
+        return
+    end
+    if not state.attached then
+        local coords = LAUNCH.probe(GetEntityCoords, live)
+        if coords and coords.x then
+            pcall(SetEntityCoordsNoOffset, state.me, coords.x, coords.y,
+                coords.z + state.offset, false, false, false)
+        end
+    end
+end
+
+-- Finally path: stop the keeper, detach the operator and put them back on the
+-- saved coords/heading with zero velocity. Idempotent.
+function LAUNCH.restoreOperatorCarrier(state)
+    if type(state) ~= "table" or not state.me then return end
+    state.active = false
+    local me = state.me
+    if LAUNCH.exists(me) then
+        pcall(DetachEntity, me, true, true)
+        pcall(SetEntityCoordsNoOffset, me, state.x, state.y, state.z,
+            false, false, false)
+        pcall(SetEntityHeading, me, state.heading or 0.0)
+        pcall(SetEntityVelocity, me, 0.0, 0.0, 0.0)
+    end
+    state.parent = 0
+    state.attached = false
+end
+
+function Menu.PedCarrierLaunchPed(ped, opts)
+    opts = type(opts) == "table" and opts or {}
+    local serverId = tonumber(opts.serverId)
+    if (not ped or ped == 0) and not serverId then return false, "Target invalid" end
+    if ped and ped ~= 0 and not LAUNCH.exists(ped) and not serverId then
+        return false, "Target invalid"
+    end
+    local me = PlayerPedId()
+    if not LAUNCH.exists(me) or (ped and ped ~= 0 and ped == me) then
+        return false, "Target invalid"
+    end
+    local silent = opts.silent == true
+    local onDone = type(opts.onDone) == "function" and opts.onDone or nil
+    local okThread = LAUNCH.spawn(function()
+        local sent = 0
+        local failure = "Target lost"
+        local ok, err = pcall(function()
+            local target = LAUNCH.awaitTarget(ped, serverId, serverId and 1000 or 0)
+            if target == 0 then
+                failure = "Target invalid"
+                return
+            end
+            ped = target
+            if LAUNCH.truthy(LAUNCH.probe(IsPedDeadOrDying, ped, true)) then
+                failure = "Target died"
+                return
+            end
+            local state, mountWhy = LAUNCH.mountOperatorCarrier(ped, serverId)
+            if not state then
+                failure = mountWhy or "Target invalid"
+                return
+            end
+            local okRun, launched, why = pcall(function()
+                LAUNCH.spawn(function()
+                    while state.active do
+                        pcall(LAUNCH.holdOperatorCarrier, state, ped, serverId)
+                        if not state.active then break end
+                        Wait(tonumber(Menu.PedCarrierKeepMs) or 100)
+                    end
+                end)
+                local coords, heading = LAUNCH.carrierAnchor(ped)
+                if not coords or not coords.x then
+                    return false, "Target invalid"
+                end
+                local veh = LAUNCH.spawnRocketCar(coords.x, coords.y, coords.z,
+                    heading, ped, serverId)
+                if veh == 0 then
+                    return false, "Spawn refused"
+                end
+                -- The operator stays attached to the victim above the target for
+                -- the whole lift: carrierRocket blocks through the contact
+                -- pre-roll, the impulse, the verify window and RocketLifeMs, so
+                -- the carrier rides the thrown player through the trajectory
+                -- before the finally path detaches and restores them.
+                local okRocket, lifted, whyRocket = pcall(LAUNCH.carrierRocket,
+                    ped, veh, opts)
+                LAUNCH.cleanupCarrier(veh)
+                if not okRocket then
+                    error(lifted)
+                end
+                return lifted, whyRocket
+            end)
+            LAUNCH.restoreOperatorCarrier(state)
+            if not okRun then
+                error(launched)
+            end
+            if launched then
+                sent, failure = 1, nil
+            else
+                failure = why or "Lift missed"
+            end
+        end)
+        if not ok then
+            print(("[Launch] %s"):format(tostring(err)))
+            sent, failure = 0, "Internal error"
+        end
+        if onDone then pcall(onDone, sent, failure) end
         if sent == 0 and not silent and type(Menu.VgdNotify) == "function" then
             pcall(Menu.VgdNotify, "Launch failed: " .. tostring(failure))
         end
@@ -25122,7 +25377,12 @@ end)()
 -- replaces this marked block; everything above the marker is the base loader.
 -- ============================================================================
 
+
 ;(function()
+-- Local bridge: in loader.lua the outer chunk local _bootMark is in scope; in
+-- the standalone dist/overseer.lua artifact there is no outer boot trace, so
+-- the step markers become no-ops instead of nil calls.
+local _bootMark = _bootMark or function(step) end
 local VGDNotice = {}
 -- The badge is drawn from primitives. The old 512 px bitmap was sampled down
 -- to 27 px in a single pass, which is what made the mark look soft; a vector
@@ -25330,6 +25590,7 @@ Menu.__vgdNotice = VGDNotice
 
 -- ---------------------------------------------------------------------------
 -- PART: 00_core.lua
+if _bootMark then _bootMark("p:00_core.lua") end
 -- ---------------------------------------------------------------------------
 local O = (function()
 -- ============================================================================
@@ -25602,6 +25863,7 @@ end)()
 
 -- ---------------------------------------------------------------------------
 -- PART: 02_shield.lua
+if _bootMark then _bootMark("p:02_shield.lua") end
 -- ---------------------------------------------------------------------------
 local S = (function(O)
 -- ============================================================================
@@ -26101,6 +26363,7 @@ end)(O)
 
 -- ---------------------------------------------------------------------------
 -- PART: 03_entities.lua
+if _bootMark then _bootMark("p:03_entities.lua") end
 -- ---------------------------------------------------------------------------
 local E = (function(O)
 -- ============================================================================
@@ -26411,6 +26674,7 @@ end)(O)
 
 -- ---------------------------------------------------------------------------
 -- PART: 09_budget.lua
+if _bootMark then _bootMark("p:09_budget.lua") end
 -- ---------------------------------------------------------------------------
 local B = (function(O)
 -- ============================================================================
@@ -26576,6 +26840,7 @@ end)(O)
 
 -- ---------------------------------------------------------------------------
 -- PART: 04_move.lua
+if _bootMark then _bootMark("p:04_move.lua") end
 -- ---------------------------------------------------------------------------
 local M = (function(O,Shield,B)
 -- ============================================================================
@@ -26765,6 +27030,7 @@ end)(O,Shield,B)
 
 -- ---------------------------------------------------------------------------
 -- PART: 05_divergence.lua
+if _bootMark then _bootMark("p:05_divergence.lua") end
 -- ---------------------------------------------------------------------------
 local D = (function(O,E)
 -- ============================================================================
@@ -26913,6 +27179,7 @@ end)(O,E)
 
 -- ---------------------------------------------------------------------------
 -- PART: 06_features.lua
+if _bootMark then _bootMark("p:06_features.lua") end
 -- ---------------------------------------------------------------------------
 local F = (function(O,E,D)
 -- ============================================================================
@@ -27544,6 +27811,7 @@ end)(O,E,D)
 
 -- ---------------------------------------------------------------------------
 -- PART: 08_vendors.lua
+if _bootMark then _bootMark("p:08_vendors.lua") end
 -- ---------------------------------------------------------------------------
 local V = (function(O,S)
 -- ============================================================================
@@ -30959,6 +31227,7 @@ end)(O,S)
 
 -- ---------------------------------------------------------------------------
 -- PART: 10_sentinel.lua
+if _bootMark then _bootMark("p:10_sentinel.lua") end
 -- ---------------------------------------------------------------------------
 local SN = (function(O)
 -- ============================================================================
@@ -31083,6 +31352,7 @@ end)(O)
 
 -- ---------------------------------------------------------------------------
 -- PART: 10_crash.lua
+if _bootMark then _bootMark("p:10_crash.lua") end
 -- ---------------------------------------------------------------------------
 local C = (function(O,E,S)
 -- ============================================================================
@@ -31688,6 +31958,7 @@ end)(O,E,S)
 
 -- ---------------------------------------------------------------------------
 -- PART: 10_sink.lua
+if _bootMark then _bootMark("p:10_sink.lua") end
 -- ---------------------------------------------------------------------------
 local G = (function(O,S)
 -- ============================================================================
@@ -32432,6 +32703,7 @@ end)(O,S)
 
 -- ---------------------------------------------------------------------------
 -- PART: 11_flash.lua
+if _bootMark then _bootMark("p:11_flash.lua") end
 -- ---------------------------------------------------------------------------
 local FL = (function(O,Menu)
 -- ============================================================================
@@ -34377,6 +34649,7 @@ end)(O,Menu)
 
 
 -- PART: 11_evasion.lua
+if _bootMark then _bootMark("p:11_evasion.lua") end
 -- ---------------------------------------------------------------------------
 local A = (function(O,S,Menu)
 -- ============================================================================
@@ -37832,12 +38105,8 @@ end
 -- ---------------------------------------------------------------------------
 -- LOAD-TIME DEFAULTS
 --
--- Every protection row except Anti-Teleport and Zero Ped arms at load
--- (operators asked for Anti-Teleport off until its row is checked). Zero Ped
--- stays OFF at load: it wipes every non-player ped at frame rate, including
--- network peds this client does not own (SetEntityAsNoLongerNeeded +
--- DeleteEntity in the same pump), so arming it on injection was the load-time
--- crash/hang suspect. Toggle it by hand from Protection. The read-then-write rows
+-- Every protection row except Anti-Teleport arms at load (operator request:
+-- Anti-Teleport stays off until its row is checked). The read-then-write rows
 -- (anti-freeze, anti-attach, anti-spectate, anti-block-ctrl) write only when
 -- the local state is actually wrong; the guards (ped, object, cage, clone)
 -- quarantine only material that matches their hostile signature; the particle
@@ -37849,6 +38118,7 @@ end
 -- ---------------------------------------------------------------------------
 local PROTECTION_DEFAULTS = {
     "antiFreeze", "antiAttach", "antiSpectate", "antiBlockCtrl", "pedGuard",
+    "noPeds",
     "objectGuard", "antiCage", "antiClone", "antiParticles",
     "knownEvents", "firewall",
 }
@@ -37865,7 +38135,7 @@ function A.boot()
         clearStaleBlockCtrlHook()
     end
     A.defaultsOn()
-
+    if _bootMark then _bootMark("a1-defaults") end
     if A.flags.antiBlockCtrl and not pcall(A.setAntiBlockCtrl, true) then
         A.flags.antiBlockCtrl = false
     end
@@ -37878,32 +38148,38 @@ function A.boot()
     if A.flags.antiTeleport and not pcall(A.setAntiTeleport, true) then
         A.flags.antiTeleport = false
     end
-
+    if _bootMark then _bootMark("a2-filter-sets") end
     -- Apply once synchronously. Each tick reads first and writes only when the
     -- local state is actually wrong, so arming at load does not add an
     -- unconditional write. A ped already frozen, attached or force-spectated
     -- when the chunk lands is repaired now instead of at the first scheduler
     -- pass; a normal ped costs three reads and no write.
     if A.flags.antiFreeze then
+        if _bootMark then _bootMark("a3-freeze-hooks") end
         installFreezeHooks()
         A.scanFreezeEvents()
     end
     if A.flags.antiSpectate then
+        if _bootMark then _bootMark("a4-spectate-hooks") end
         installSpectateHooks()
         A.syncSpectateEvents(true)
     end
+    if _bootMark then _bootMark("a5-hooks-done") end
     if A.flags.antiFreeze then antiFreezeTick() end
     if A.flags.antiAttach then antiAttachTick() end
     if A.flags.antiSpectate then antiSpectateTick() end
+    if _bootMark then _bootMark("a6-ticks1") end
     A._pedGuardReadyAt = now() + 4000
     A.pedGuardScan(true)
-    if A.flags.noPeds then A.pedGuardWatch() end
+    if _bootMark then _bootMark("a7-pedscan") end
+    if A.flags.noPeds then if _bootMark then _bootMark("a8-holdped") end A.pedGuardWatch() end
+    if _bootMark then _bootMark("a9-heldped") end
     A._objectGuardReadyAt = now() + 5000
     if A.flags.objectGuard then A.objectGuardScan(true) end
     if A.flags.antiCage then A.antiCageTick() end
     if A.flags.antiClone then A.antiCloneTick() end
     if A.flags.antiParticles then A.antiParticlesTick() end
-
+    if _bootMark then _bootMark("a10-guards") end
     if A._booted then return end
     A._booted = true
     O.log("protection defaults armed")
@@ -37918,6 +38194,7 @@ end)(O,S,Menu)
 
 -- ---------------------------------------------------------------------------
 -- PART: 12_staff.lua
+if _bootMark then _bootMark("p:12_staff.lua") end
 -- ---------------------------------------------------------------------------
 local ST = (function(O)
 -- ============================================================================
@@ -38459,6 +38736,7 @@ end)(O)
 
 -- ---------------------------------------------------------------------------
 -- PART: 13_seed.lua
+if _bootMark then _bootMark("p:13_seed.lua") end
 -- ---------------------------------------------------------------------------
 local SB = (function(O)
 -- ============================================================================
@@ -39247,6 +39525,7 @@ end)(O)
 
 -- ---------------------------------------------------------------------------
 -- PART: 14_vehicle_spoof.lua
+if _bootMark then _bootMark("p:14_vehicle_spoof.lua") end
 -- ---------------------------------------------------------------------------
 local VS = (function(O)
 -- ============================================================================
@@ -39876,6 +40155,7 @@ end)(O)
 
 -- ---------------------------------------------------------------------------
 -- PART: 15_skyfall.lua
+if _bootMark then _bootMark("p:15_skyfall.lua") end
 -- ---------------------------------------------------------------------------
 local K = (function(O,S,B)
 -- ============================================================================
@@ -40604,6 +40884,7 @@ end)(O,S,B)
 
 -- ---------------------------------------------------------------------------
 -- PART: 16_air_noclip.lua
+if _bootMark then _bootMark("p:16_air_noclip.lua") end
 -- ---------------------------------------------------------------------------
 local N = (function(O,B)
 -- ============================================================================
@@ -42521,6 +42802,7 @@ end)(O,B)
 
 -- ---------------------------------------------------------------------------
 -- PART: 17_lockplayer.lua
+if _bootMark then _bootMark("p:17_lockplayer.lua") end
 -- ---------------------------------------------------------------------------
 local L = (function(O,S,B,Menu)
 -- ============================================================================
@@ -43386,6 +43668,7 @@ end)(O,S,B,Menu)
 
 -- ---------------------------------------------------------------------------
 -- PART: 18_voice.lua
+if _bootMark then _bootMark("p:18_voice.lua") end
 -- ---------------------------------------------------------------------------
 local VC = (function(O,S,B,Menu)
 -- ============================================================================
@@ -43897,6 +44180,7 @@ end)(O,S,B,Menu)
 
 -- ---------------------------------------------------------------------------
 -- PART: 20_combat.lua
+if _bootMark then _bootMark("p:20_combat.lua") end
 -- ---------------------------------------------------------------------------
 local CU = (function(O,S,B)
 -- ============================================================================
@@ -44140,6 +44424,7 @@ end)(O,S,B)
 
 -- ---------------------------------------------------------------------------
 -- PART: 23_uncuff.lua
+if _bootMark then _bootMark("p:23_uncuff.lua") end
 -- ---------------------------------------------------------------------------
 local UC = (function(O,S,B)
 -- ============================================================================
@@ -44448,6 +44733,7 @@ end)(O,S,B)
 
 -- ---------------------------------------------------------------------------
 -- PART: 24_freecam_audio.lua
+if _bootMark then _bootMark("p:24_freecam_audio.lua") end
 -- ---------------------------------------------------------------------------
 local FA = (function(O,S,B)
 -- ============================================================================
@@ -44512,6 +44798,11 @@ local FA = (function(O,S,B)
 --   flipped and snapped straight to z-0.9 then launched at 140000 N + 90 m/s
 --   without a hold by default; RocketHoldMs > 0 restores an optional z-1.4 ->
 --   z-1.2 dwell; a failed lift is named and never falls back to blasts).
+--   [#3] runs Menu.PedCarrierLaunchPed through H.pcl: the operator ped
+--   (PlayerPedId) is the carrier, teleported above the victim's live root and
+--   attached to the victim for the whole lift, then detached and put back on
+--   the saved coords; the [#2] hidden chassis still provides the lift, so no
+--   ped is spawned and no entity is created, never a ped write.
 --   Hide chassis = LAUNCH.hideChassis: NetworkSetEntityInvisibleToNetwork(veh, true) +
 --   SetEntityVisible(veh, false, false), reapplied once the net id is pinned.
 --   Both engines own their threads; no force or velocity write
@@ -44607,12 +44898,15 @@ local FA = (function(O,S,B)
 --     damage-scale-tampered blasts - the flags sent are audible and visible at
 --     native scale. [#2] adds one networked adder carrier, flipped and held
 --     for a tracked 400 ms contact pre-roll before 140000 N + 90 m/s lift;
---     it never falls back to blasts. Both hide the chassis at spawn and after
+--     it never falls back to blasts. [#3] (H.pcl -> PedCarrierLaunchPed) puts
+--     the operator ped above the victim as the reference carrier and runs the
+--     same [#2] chassis lift underneath; no ped is spawned (the operator is
+--     teleported and attached instead, then restored). Both hide the chassis at spawn and after
 --     net pin with NetworkSetEntityInvisibleToNetwork(veh, true) plus
 --     SetEntityVisible(veh, false, false). There is no cooldown or busy lock
 --     between launches; the target outline is kept on the aimed player.
 --     Real collision, fall and explosion damage apply; the operator is not
---     exempt. The server can still refuse carrier spawns (entityCreating).
+--     exempt. The server can still reject the operator teleport/attach.
 --   * Limbar Player sends the same single networked blast under the victim's
 --     live feet and stops there: it creates one networked chassis, deals real
 --     explosion damage (the old local 10 N shove was cosmetic) and toasts only
@@ -49544,7 +49838,7 @@ D.actions={
     {"teleport","Teleport"},
     {"tp_to","TP to",choices={"Ocean","Maze Bank","Sandy Shores"}},
     {"punch_player","Punch Player"},
-    {"launch_player","Launch Player",choices={"#1","#2"}},
+    {"launch_player","Launch Player",choices={"#1","#2","#3"}},
     {"limbar_player","Limbar Player"},
     {"bring_player","Bring Player"},
     {"copy_outfit","Copy Outfit"},
@@ -49936,18 +50230,27 @@ end
 H.rl = function(target, serverId)
     H.netLaunch("rl", "RocketLaunchPed", target, nil, 16000, serverId)
 end
+H.pcl = function(target, serverId)
+    H.netLaunch("pcl", "PedCarrierLaunchPed", target, nil, 16000, serverId)
+end
 
 -- Launch Player: both methods are networked with hidden chassis. [#1]
 -- NetworkLaunchPed via H.nl (compact 3-blast ladder), [#2] RocketLaunchPed
 -- via H.rl (flipped rocket chassis, standalone: never falls back to blasts).
--- Neither path writes the victim ped locally. One aim locks the target for
--- the session; the click launches him at his live position wherever he moved.
+-- [#3] PedCarrierLaunchPed via H.pcl makes the operator the Synaps-style
+-- carrier ped: PlayerPedId() is placed above the victim and attached to him
+-- for the lift (no ped spawned; the lift itself stays the hidden rocket
+-- chassis, and the operator is restored afterwards). None of the three paths writes the victim ped locally.
+-- One aim locks the target for the session; the click launches him at his
+-- live position wherever he moved.
 D.run.launch_player=function()
     local ped,sid=H.launchPickPlayer()
     if not ped then return end
     H.oh(ped)
     local choice=H.selectedChoice(D.actions[FA.action])
-    if choice=="#2" then
+    if choice=="#3" then
+        H.pcl(ped,sid)
+    elseif choice=="#2" then
         H.rl(ped,sid)
     else
         H.nl(ped,sid)
@@ -51359,6 +51662,7 @@ return FA
 
 end)(O,S,B)
 -- PART: 26_target_panel.lua
+if _bootMark then _bootMark("p:26_target_panel.lua") end
 -- ---------------------------------------------------------------------------
 local TP = (function(O,Menu)
 -- ============================================================================
@@ -53537,6 +53841,7 @@ end)(O,Menu)
 
 -- ---------------------------------------------------------------------------
 -- PART: 27_scrollbar.lua
+if _bootMark then _bootMark("p:27_scrollbar.lua") end
 -- ---------------------------------------------------------------------------
 local SC = (function(Menu)
 -- ============================================================================
@@ -53634,6 +53939,7 @@ end)(Menu)
 
 -- ---------------------------------------------------------------------------
 -- PART: 28_fight_party.lua
+if _bootMark then _bootMark("p:28_fight_party.lua") end
 -- ---------------------------------------------------------------------------
 local FP = (function(O,S,B,Menu)
 -- ============================================================================
@@ -55097,6 +55403,7 @@ return FP
 end)(O,S,B,Menu)
 
 -- PART: 29_spinbot.lua
+if _bootMark then _bootMark("p:29_spinbot.lua") end
 -- ============================================================================
 -- VANGUARD / 29 SPINBOT
 -- ----------------------------------------------------------------------------
@@ -56635,6 +56942,7 @@ end)(O)
 
 -- ---------------------------------------------------------------------------
 -- PART: 08_cyberac.lua
+if _bootMark then _bootMark("p:08_cyberac.lua") end
 -- ---------------------------------------------------------------------------
 -- The module is attached to the shield table instead of taking a local of its
 -- own: the Vanguard closure sits at the Lua local-variable ceiling, and one
@@ -57893,6 +58201,7 @@ end)(O,S,Menu)
 
 -- ---------------------------------------------------------------------------
 -- PART: 07_menu.lua
+if _bootMark then _bootMark("p:07_menu.lua") end
 -- ---------------------------------------------------------------------------
 local U = (function(O,S,E,D,F,V,M,SN,C,G,FL,A,ST,SB,VS,K,L,VC,CU,UC,FA,TP,FP,SP,Menu)
 -- ============================================================================
@@ -60268,8 +60577,7 @@ local function installProtection()
     }
 
     -- Zero Ped: wipes every non-player ped from the local world and switches
-    -- ambient generation off while armed. Off at load (PROTECTION_DEFAULTS no
-    -- longer carries "noPeds"); it arms only when the operator toggles it.
+    -- ambient generation off while armed. Default-on with the rest of the tab.
     noPeds = {
         name = "Zero Ped",
         type = "toggle",
@@ -60503,31 +60811,15 @@ Menu.__vgd_installCrasher = installCrasher
 -- when the environment goes away; removing it from inside its own detour
 -- would deadlock MinHook.
 --
--- b3889 element body, re-read on the decrypted image (RVAs) 2026-12-30:
---   ReadElement wrapper  GTA+0x10E6858: desc vt = GTA+0x1A5CB70; reads 3 bits
---     MSB-first via [desc vt+0x68] = GTA+0x6B517C, recreates the temporary at
---     handler+0x110 through factory GTA+0x61A708 when the slot is null or the
---     3-bit value differs from [temp+0x34], then calls temp->vt[0x48].
---   WriteElement wrapper GTA+0x10E6944: reads the type from temp->vt[0x38],
---     writes 3 bits (or the network override), recreates through GTA+0x61A970
---     and calls temp->vt[0x58].
---   Class vtables (true bases): type1 GTA+0x1A57F10, type5 GTA+0x1A57F90,
---     type2 GTA+0x1A58010, type3 GTA+0x1A58090, type4 GTA+0x1A58110; the base
---     ctor GTA+0x5FB6F4 stores GTA+0x1A57EA0 and each derived ctor stores its
---     own base. Types 0, 6 and 7 build nothing, so vt[0x48] is never called.
---   Type 5: vt+0x58 = GTA+0x306D74 (xor eax,eax; ret) -> the game writes zero
---     field bytes for type 5; vt+0x48 = GTA+0x638724 keeps edx (low 32 bits
---     of the desc pointer) in r12d and never dereferences rdx. The body bits
---     after the 3-bit type are IGNORED by type 5; only the 3 bits matter.
---     The old "0xA0 payload parser" reading of this body was wrong.
---   Type-5 read hazard (N1, never measured live): GTA+0x638724 sets bit 0 of
---     [temp+0x50], then calls GTA+0x1416CB770, which returns 0 unless
---     [temp+0x60] == 1. The temp comes from the non-zeroed pool GTA+0x24E5468
---     (allocator GTA+0x141683A90), so [temp+0x60] is stale pool content; when
---     it is not 1 the path reaches GTA+0x638783 "mov rcx,[rbp+0xF0]" with
---     rbp = 0. This is the only crash candidate left in the type-5 lane and it
---     still needs a two-client live run to become a claim.
--- The receiver builds the temporary at handler+0x110; the sender is excluded
+-- b3889 element body: the first three bits, MSB-first, select the dynamic
+-- element type (byte0 >> 5): 1..5 are constructed by GTA+0x61A708, 0 and 6..7
+-- create no temporary and are ignored. The 0xA0 body below selects type 5
+-- (smallest object), followed by zero bits. 0x00 and 0xFF, used by the old
+-- burst, selected type 0 and type 7 and never reached ApplyElementData.
+-- The receiver builds the temporary at handler+0x110, CanApply copies it into
+-- m_array[index] (array4 stride 8, array7 stride 16), and WriteElement then
+-- serialises that object with its own dynamic type. The victim's game-side
+-- consumer still reads the slot as its declared type; the sender is excluded
 -- from the server's WriteUpdates broadcast via m_dirtyFlags.reset(slot).
 --
 -- The wire body is the game's nine-byte format, b3889
@@ -60672,10 +60964,9 @@ local NETC = (function()
         "fivem_b3751_gtaprocess.exe",
     }
 
-    -- 0xA0 = 1010 0000: first three bits (MSB-first) are 5. Type 5 has no
-    -- field writer (vt+0x58 = GTA+0x306D74 is a no-op), so every bit after
-    -- those three is ignored by the receiver; the trailing zeros only keep the
-    -- packet shape stable.
+    -- 0xA0 = 1010 0000: first three bits (MSB-first) are 5, the fourth bit is
+    -- 0 so 0x651A78 skips the optional string read. The seven zero bytes give
+    -- the common parser enough bits for its fixed fields and 17-bit flag loop.
     local TYPE5_BODY = { 0xA0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }
     local PROFILES = {
         { size = #TYPE5_BODY, fill = 0, body = TYPE5_BODY },
@@ -76290,7 +76581,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-30-r301"
+local MENU_REV = "2026-12-30-r303"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -85342,41 +85633,70 @@ local function build()
         return false
     end
 
+    if _bootMark then _bootMark("b:removeLegacy") end
     removeLegacyEntries()
+    if _bootMark then _bootMark("b:bypassProfiles") end
     installBypassProfiles()
+    if _bootMark then _bootMark("b:blockedEvents") end
     installBlockedEvents()
+    if _bootMark then _bootMark("b:seed") end
     installSeed()
+    if _bootMark then _bootMark("b:movement") end
     installMovement()
+    if _bootMark then _bootMark("b:voice") end
     installVoice()
+    if _bootMark then _bootMark("b:lockPlayer") end
     installLockPlayer()
+    if _bootMark then _bootMark("b:uncuff") end
     installUncuff()
+    if _bootMark then _bootMark("b:combatUnlock") end
     installCombatUnlock()
+    if _bootMark then _bootMark("b:settingsDefaults") end
     installSettingsDefaults()
+    if _bootMark then _bootMark("b:protection") end
     installProtection()
+    if _bootMark then _bootMark("b:crasher") end
     installCrasher()
+    if _bootMark then _bootMark("b:serverActions") end
     installServerActions()
+    if _bootMark then _bootMark("b:oxInventory") end
     installOxInventoryExploits()
+    if _bootMark then _bootMark("b:oxLib") end
     Menu.__vgd_installOxLibExploits()
+    if _bootMark then _bootMark("b:extensions") end
     if type(Menu.__vgdInstallExtensions) == "function" then
         Menu.__vgdInstallExtensions()
     end
+    if _bootMark then _bootMark("b:ban") end
     Menu.__vgdInstallBan()
+    if _bootMark then _bootMark("b:sink") end
     installSink()
+    if _bootMark then _bootMark("b:flash") end
     installFlash()
+    if _bootMark then _bootMark("b:explodeVehicle") end
     installExplodeVehicle()
+    if _bootMark then _bootMark("b:fightParty") end
     installFightParty()
+    if _bootMark then _bootMark("b:vehicleSpoof") end
     installVehicleSpoof()
+    if _bootMark then _bootMark("b:rampFix") end
     installRampFix()
+    if _bootMark then _bootMark("b:lumia") end
     installLumiaFeatures()
+    if _bootMark then _bootMark("b:synapsePort") end
     installSynapsePort()
+    if _bootMark then _bootMark("b:search") end
     Menu.__vgdInstallSearch()
+    if _bootMark then _bootMark("b:reorder") end
     reorderMainCategories()
     reorderPlayerTabs()
     reorderExploitTabs()
+    if _bootMark then _bootMark("b:targetWatch") end
     Menu.__vgdStartTargetWatch()
 
     -- Re-check after the new categories are installed. This catches a stale
     -- category that was appended while the old menu table was still alive.
+    if _bootMark then _bootMark("b:purge") end
     purgeLegacyCategories()
 
     -- Enforce the operator-facing Lumia surface after every installer and the
@@ -85403,10 +85723,13 @@ local function build()
 
     -- Install after every other surface wrapper so the snow pass is the last
     -- thing painted over the menu for this frame.
+    if _bootMark then _bootMark("b:snowfall") end
     installSnowfall()
+    if _bootMark then _bootMark("b:selfTargetFilter") end
     installSelfTargetRowFilter()
+    if _bootMark then _bootMark("b:netCrash") end
     installNetCrash()
-
+    if _bootMark then _bootMark("b:done") end
     return true
 end
 
@@ -85415,6 +85738,7 @@ end
 -- ---------------------------------------------------------------------------
 function UI.boot()
     O.log("build %s", MENU_REV)
+    if _bootMark then _bootMark("u0-boot") end
     O.thread()
 
     -- Delete/Backspace fallback poll. 40 ms is faster than a frame at 30 FPS
@@ -85424,17 +85748,20 @@ function UI.boot()
     -- marker. Register it before A.boot() so a protection arm error cannot
     -- leave the menu without its close keys.
     O.every("menuHide", 40, Menu.__vgdDeleteTick, 0)
-
+    if _bootMark then _bootMark("u1-menuhide") end
     -- Scan before arming the firewall and installing the Bypass rows so only
     -- real resources appear and the firewall does not trigger a second scan.
     S.scan()
+    if _bootMark then _bootMark("u2-scan") end
     A.boot()
+    if _bootMark then _bootMark("u3-aboot") end
     if type(CU) == "table" and type(CU.arm) == "function"
         and not CU.isActive() then
         pcall(CU.arm)
     end
+    if _bootMark then _bootMark("u4-cuarm") end
     build()
-
+    if _bootMark then _bootMark("u5-built") end
     -- CyberAC keeps its own config tables; arm the gate before the first
     -- detector pass and re-assert it from the scheduler. The supervisor is
     -- also the retry path when the resource starts after this loader.
@@ -85443,7 +85770,7 @@ function UI.boot()
 
     S.xeroshield.autoArm()
     O.every("xeroshield", 500, S.xeroshield.tick, 100)
-
+    if _bootMark then _bootMark("u6-supervisors") end
     -- Delayed second pass: a stale menu instance or a late AddCategory call
     -- cannot keep the old Vanguard category alive.
     pcall(function()
@@ -85516,6 +85843,7 @@ function UI.boot()
         end
     end, 7000)
 
+    if _bootMark then _bootMark("u9-loaded") end
     O.log("build %s loaded", MENU_REV)
 end
 
