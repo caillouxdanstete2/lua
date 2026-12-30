@@ -2964,7 +2964,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-5691"
+Menu.BuildTag = "B-5861"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -20314,8 +20314,10 @@ end
 -- victim's live anchor (ped on foot, vehicle when seated), spawns a hidden
 -- networked adder (fallback zentorno) at the anchor, runs a tracked 400 ms
 -- contact pre-roll (anchor re-followed every tick), requests control, then
--- applies 140000 N upward impulse + 90 m/s vertical velocity to the chassis
--- alone, holds 4.5 s and deletes the chassis. The victim ped is never written
+-- applies 220000 N upward impulse + 120 m/s initial vertical velocity to the
+-- chassis alone and keeps it pinned to the live target with a 110 m/s upward
+-- re-kick every 50 ms for a 5000 ms lift window (effect on the victim the
+-- whole 5 s), then deletes the chassis. The victim ped is never written
 -- (no coordinate, force, velocity, ragdoll, attach or visibility call).
 --
 -- Failure is named: Target invalid (missing/own/locked id out of range),
@@ -44631,11 +44633,12 @@ local FA = (function(O,S,B)
 --   rows (Punch Player, Launch Player, Limbar Player, Bring Player, Copy
 --   Outfit), weapons
 --   (Shoot, Rocket, Drop C4), then every vehicle row in one contiguous block
---   (Shoot Vehicle, Shoot Vehicles, Boost Vehicle, Break Wheels, Steal
+--   (Shoot Vehicles, Boost Vehicle, Break Wheels, Steal
 --   Vehicle, Kick From Vehicle, Npc Hijack, Explode Vehicle, Delete Vehicle,
 --   Launch Vehicle, Freeze Player Vehicle, Grab Vehicle, Disable vehicle P1,
---   Vehicle Lock, Heli Attacker, Helicopter Rain, Plane Rain, Shoot Plane,
---   Shoot Boat, Shoot Tank), then world rows (Spawn Objects, Black Hole,
+--   Vehicle Lock, Heli Attacker, Helicopter Rain, Plane Rain), then the four
+--   previewed model shoots (Shoot Plane, Shoot Boat, Shoot Tank, Shoot
+--   Vehicle), then world rows (Spawn Objects, Black Hole,
 --   Destroy Map, Fight Party last). Shoot, Shoot Vehicle and Heli Attacker
 --   carry one cycled inline option (weapon, speed ladder, airframe) stepped
 --   by Right/RMB; Rocket is the Manual/Automatic row. Punch Player uses
@@ -44660,8 +44663,10 @@ local FA = (function(O,S,B)
 --   to the standalone "launchPlayer" Destroyer Targets script injected into
 --   the host resource VM (plain natives, no menu state); the victim ped is
 --   never written, the script spawns a hidden networked chassis under the
---   victim's live anchor, lifts it at 140000 N + 90 m/s for 4.5 s and deletes
---   it, so the target launch still lands when every menu feature is down.
+--   victim's live anchor, lifts it at 220000 N + 120 m/s and keeps it pinned
+--   to the live target with 110 m/s upward re-kicks for a 5000 ms lift window
+--   (effect on the victim the whole 5 s), then deletes it, so the target
+--   launch still lands when every menu feature is down.
 --   Hide chassis = LAUNCH.hideChassis: NetworkSetEntityInvisibleToNetwork(veh, true) +
 --   SetEntityVisible(veh, false, false), reapplied once the net id is pinned.
 --   Both engines own their threads; no force or velocity write
@@ -44760,9 +44765,10 @@ local FA = (function(O,S,B)
 --     it never falls back to blasts. [#3] (H.sl -> Menu.SkyLaunchPed) injects
 --     the standalone "launchPlayer" DKS script with the locked server id; the
 --     script spawns and hides its own networked chassis under the victim's live
---     anchor, holds the 400 ms contact pre-roll, writes 140000 N + 90 m/s on
---     the chassis alone, holds 4.5 s and deletes the chassis. The victim ped is
---     never written. All methods hide the chassis at spawn and after net pin
+--     anchor, holds the 400 ms contact pre-roll, writes 220000 N + 120 m/s on
+--     the chassis alone then re-kicks 110 m/s upward every 50 ms while pinned
+--     to the live target for a 5000 ms lift window (effect on the victim the
+--     whole 5 s), then deletes the chassis. The victim ped is never written. All methods hide the chassis at spawn and after net pin
 --     with NetworkSetEntityInvisibleToNetwork(veh, true) plus
 --     SetEntityVisible(veh, false, false). There is no cooldown or busy lock
 --     between launches; the target outline is kept on the aimed player.
@@ -49585,9 +49591,10 @@ end
 -- Carousel order is thematic, not historical: movement (Teleport, TP to),
 -- player rows (Punch Player, Launch Player, Limbar Player, Bring Player,
 -- Copy Outfit), weapons (Shoot, Rocket, Drop C4), then every vehicle row in one contiguous
--- block (Shoot Vehicle through Shoot Tank: target effects, then control,
--- then airframe/vehicle spawns), then world rows (Spawn Objects, Black Hole,
--- Destroy Map, Fight Party last). Rocket is the only Manual/Automatic row
+-- block (Shoot Vehicles through Plane Rain: target effects, control then
+-- airframe spawns), then the four previewed model shoots (Shoot Plane, Shoot
+-- Boat, Shoot Tank, Shoot Vehicle), then world rows (Spawn Objects, Black
+-- Hole, Destroy Map, Fight Party last). Rocket is the only Manual/Automatic row
 -- left; Shoot, Shoot Vehicle and Heli Attacker print their cycled option
 -- inline. Fight Party holds the final position by operator order; Destroy
 -- Map stays above it as the riskiest spawn action, not as the final row.
@@ -49603,7 +49610,6 @@ D.actions={
     {"shoot","Shoot",pad="weapon"},
     {"rocket","Rocket",mode=true},
     {"c4","Drop C4"},
-    {"shoot_vehicle","Shoot Vehicle",pad="speed"},
     {"shoot_vehicles","Shoot Vehicles"},
     {"boost_vehicle","Boost Vehicle"},
     {"break_wheels","Break Wheels"},
@@ -49623,6 +49629,7 @@ D.actions={
     {"shoot_plane","Shoot Plane",model="plane"},
     {"shoot_boat","Shoot Boat",model="boat"},
     {"shoot_tank","Shoot Tank",model="tank"},
+    {"shoot_vehicle","Shoot Vehicle",pad="speed"},
     {"spawn_objects","Spawn Objects",model="prop"},
     {"black_hole","Black Hole"},
     {"destroy_map","Destroy Map (VERY RISKY)",model="destroy"},
@@ -49684,7 +49691,10 @@ end
 --   * Shoot Plane / Boat / Tank (cam): a ghost of the selected model at the
 --     exact H.spawnAtCam point - 6 m down the view line (+0 m / -1 m / +0.5 m)
 --     at camera yaw - tracked every frame as the camera moves and turns.
---     Ghost only: no blue zone / ring is drawn for these rows (noZone).
+--     Ghost only: no blue zone / ring is drawn for these rows (noZone). The
+--     ghost also carries the same entity outline flag as Shoot Vehicle
+--     (spec.outline): shader 1, C.DP_OUTLINE_RGB cold white-blue, refreshed
+--     every C.DP_OUTLINE_REFRESH_MS, cleared on hide/release/clear.
 --   * Shoot Vehicle (cam): the adder ghost C.SHOOT_VEHICLE_PREVIEW (12 m) down
 --     the view line, aligned to the camera rotation (pitch/roll/yaw) exactly
 --     like the real spawn (which lands at C.SHOOT_VEHICLE_DIST, 6 m). Ghost
@@ -49707,8 +49717,8 @@ end
 -- preview can never become another row's target.
 D.dpFixed = {
     heli_rain = { id = "heli_rain", kind = "drop", model = "supervolito2", height = 30.0, radius = C.DP_RADIUS_HELI }, plane_rain = { id = "plane_rain", kind = "drop", model = "vestra", height = 30.0, radius = C.DP_RADIUS_PLANE },
-    launch_veh = { id = "launch_veh", kind = "launch" }, shoot_plane = { id = "shoot_plane", kind = "cam", modelKind = "plane", radius = C.DP_RADIUS_PLANE, noZone = true },
-    shoot_boat = { id = "shoot_boat", kind = "cam", modelKind = "boat", dz = -1.0, radius = C.DP_RADIUS_BOAT, noZone = true }, shoot_tank = { id = "shoot_tank", kind = "cam", modelKind = "tank", dz = 0.5, radius = C.DP_RADIUS_TANK, noZone = true },
+    launch_veh = { id = "launch_veh", kind = "launch" }, shoot_plane = { id = "shoot_plane", kind = "cam", modelKind = "plane", radius = C.DP_RADIUS_PLANE, noZone = true, outline = true },
+    shoot_boat = { id = "shoot_boat", kind = "cam", modelKind = "boat", dz = -1.0, radius = C.DP_RADIUS_BOAT, noZone = true, outline = true }, shoot_tank = { id = "shoot_tank", kind = "cam", modelKind = "tank", dz = 0.5, radius = C.DP_RADIUS_TANK, noZone = true, outline = true },
     shoot_vehicle = { id = "shoot_vehicle", kind = "cam", model = "adder", dist = C.SHOOT_VEHICLE_PREVIEW, rot = true, radius = C.DP_RADIUS_VEH, noZone = true, outline = true }, spawn_objects = { id = "spawn_objects", kind = "prop", modelKind = "prop", radius = C.DP_RADIUS_PROP },
     destroy_map = { id = "destroy_map", kind = "prop", modelKind = "destroy", radius = C.DP_RADIUS_DESTROY },
 }
@@ -73424,24 +73434,6 @@ local function installLumiaFeatures()
             return false
         end
 
-        local vehicle = GetVehiclePedIsIn(me, false)
-        if not vehicle or vehicle == 0 or not DoesEntityExist(vehicle) then
-            LFNotify("Rappel crasher: enter a non-heli vehicle first", LF_COLORS.blue)
-            return false
-        end
-
-        local vehicleType = "unknown"
-        if type(GetVehicleType) == "function" then
-            local typeOk, typeValue = pcall(GetVehicleType, vehicle)
-            if typeOk and type(typeValue) == "string" then
-                vehicleType = typeValue
-            end
-        end
-        if vehicleType == "heli" then
-            LFNotify("Rappel crasher: heli is valid, use a car/boat/plane", LF_COLORS.blue)
-            return false
-        end
-
         local C = LF.rappelCrashConfig
         local pulses = math.max(1, math.min(16,
             math.floor(tonumber(Menu.__vgdRappelCrashPulses) or C.pulses)))
@@ -73452,17 +73444,29 @@ local function installLumiaFeatures()
 
         local function localTaskIndex(ped)
             if type(GetPedSpecificTaskType) ~= "function" then return nil end
-            for index = 0, 7 do
+            for index = 0, 15 do
                 local ok, taskType = pcall(GetPedSpecificTaskType, ped, index)
                 if ok and taskType == 67 then return index end
             end
             return -1
         end
 
+        local function localTaskSnapshot(ped)
+            local out = {}
+            if type(GetPedSpecificTaskType) ~= "function" then return out end
+            for index = 0, 15 do
+                local ok, taskType = pcall(GetPedSpecificTaskType, ped, index)
+                if ok and type(taskType) == "number" and taskType ~= 0 then
+                    out[#out + 1] = ("%d=%d"):format(index, taskType)
+                end
+            end
+            return out
+        end
+
         X.rappelCrashBusy = true
         X.rappelCrashRun = (tonumber(X.rappelCrashRun) or 0) + 1
         local runId = X.rappelCrashRun
-        local sent, observed = 0, nil
+        local sent, observed, snapshot, keepTask = 0, nil, {}, false
 
         local function run()
             local ok, err = pcall(function()
@@ -73470,25 +73474,31 @@ local function installLumiaFeatures()
                     if X.rappelCrashRun ~= runId or X.rappelCrashBusy ~= true then break end
                     local ped = PlayerPedId()
                     if ped ~= me or not LFIsPed(ped) or IsPedDeadOrDying(ped, true) then break end
-                    if GetVehiclePedIsIn(ped, false) ~= vehicle
-                        or not DoesEntityExist(vehicle) then
-                        break
-                    end
                     local callOk = pcall(TaskRappelFromHeli, ped, 10.0)
                     if not callOk then break end
                     sent = sent + 1
-                    Wait(pulseMs)
-                    local index = localTaskIndex(ped)
-                    if index ~= nil then
-                        observed = index
-                        if index >= 0 then break end
+                    for _, delay in ipairs({ 0, 32, 64 }) do
+                        if delay > 0 then Wait(delay) end
+                        local index = localTaskIndex(ped)
+                        if index ~= nil and index >= 0 then
+                            observed = index
+                            keepTask = true
+                            break
+                        end
+                        if #snapshot == 0 then snapshot = localTaskSnapshot(ped) end
+                        if #snapshot > 0 then
+                            keepTask = true
+                            break
+                        end
                     end
+                    if keepTask then break end
+                    Wait(pulseMs)
                 end
                 if sent > 0 and holdMs > 0 then Wait(holdMs) end
             end)
 
             local ped = PlayerPedId()
-            if ped == me and LFIsPed(ped) then
+            if not keepTask and ped == me and LFIsPed(ped) then
                 pcall(ClearPedTasks, ped)
                 local index = localTaskIndex(ped)
                 if index ~= nil and index >= 0 then
@@ -73497,8 +73507,10 @@ local function installLumiaFeatures()
             end
             X.rappelCrashBusy = false
             if type(O) == "table" and type(O.log) == "function" then
-                pcall(O.log, "rappel crasher: pulses=%d held=%s vehicle=%s type=%s",
-                    sent, tostring(observed ~= nil and observed >= 0), tostring(vehicle), vehicleType)
+                pcall(O.log, "rappel crasher: pulses=%d held=%s kept=%s onFoot=%s tasks=%s",
+                    sent, tostring(observed ~= nil and observed >= 0), tostring(keepTask),
+                    tostring(not IsPedInAnyVehicle(PlayerPedId(), false)),
+                    #snapshot > 0 and table.concat(snapshot, ",") or "none")
             end
             if ok and sent > 0 then
                 LFNotify(("Rappel crasher sent: %d pulse(s)"):format(sent), LF_COLORS.green)
@@ -76357,7 +76369,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-30-r308"
+local MENU_REV = "2026-12-30-r311"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -81171,14 +81183,21 @@ VGDScripts.table["launchPlayer"] = { pref = "any", code = [==[
     ActivatePhysics(veh)
     SetEntityAsMissionEntity(veh, true, true)
     SetEntityCollision(veh, true, true)
-    ApplyForceToEntity(veh, 1, 0.0, 0.0, 140000.0, 0.0, 0.0, 0.0,
+    ApplyForceToEntity(veh, 1, 0.0, 0.0, 220000.0, 0.0, 0.0, 0.0,
         0, false, true, true, false, true)
-    SetEntityVelocity(veh, 0.0, 0.0, 90.0)
+    SetEntityVelocity(veh, 0.0, 0.0, 120.0)
 
-    local lifeUntil = GetGameTimer() + 4500
+    local lifeUntil = GetGameTimer() + 5000
+    local nextKick = GetGameTimer() + 50
     while GetGameTimer() < lifeUntil do
         if not DoesEntityExist(veh) then break end
-        Wait(50)
+        snap()
+        local now = GetGameTimer()
+        if now >= nextKick then
+            SetEntityVelocity(veh, 0.0, 0.0, 110.0)
+            nextKick = now + 50
+        end
+        Wait(0)
     end
     if DoesEntityExist(veh) then
         FreezeEntityPosition(veh, false)
