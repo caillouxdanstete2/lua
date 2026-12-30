@@ -2964,7 +2964,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-6212"
+Menu.BuildTag = "B-6278"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -9862,7 +9862,9 @@ local SoloSession = (function()
     -- stayed set and the operator remained alone in the solo session around
     -- the other players after the action. The close now re-sends STOP until
     -- the transition is no longer pending and the tutorial flag is really off,
-    -- bounded (24 x 25 ms) so a stuck transition cannot hang a tick.
+    -- bounded (24 x 16 ms, one frame per retry) so a stuck transition cannot
+    -- hang a tick while the normal pending handoff resolves in fewer sleeps.
+    local CLOSE_POLL_MS = 16
     local function pause(ms)
         local citizen = rawget(_G, "Citizen")
         if type(citizen) == "table" and type(citizen.Wait) == "function" then
@@ -9896,7 +9898,7 @@ local SoloSession = (function()
                 state.active = false
                 if not flag(IN_TUT) then break end
             end
-            pause(25)
+            pause(CLOSE_POLL_MS)
         end
         -- Last resort: a transition still PENDING after the whole budget gets
         -- a bare STOP so the window this module opened never stays behind.
@@ -44843,17 +44845,26 @@ C.HOLD_MS       = 1000
 C.SEAT_MS       = 1500
 C.SEAT_POLL_MS  = 16
 C.SEAT_POLLS    = 100
-C.SEAT_REQ_MS   = 250
+C.SEAT_REQ_MS   = 100
+C.MODEL_POLL_MS = 16
 -- E on a live tow throws the towed chassis with the Self > Throw Vehicle
 -- impulse (force type 1, 500 along the camera vector) and stands the follow
 -- down for this window so the impulse is not zeroed by the next coordinate
 -- write; the link stays and the follow resumes by itself.
 C.TOW_THROW_FORCE = 500.0
 C.TOW_THROW_MS    = 2000
+-- Boost Vehicle: after SetVehicleForwardSpeed the chassis gets two physics
+-- frames to register the push, then the invisible driver is removed as soon
+-- as the 5 m/s read confirms it. The cap matches eight frames; a stuck or
+-- unimplemented speed read still terminates without the old fixed 500 ms.
+C.BOOST_MIN_SPEED      = 5.0
+C.BOOST_SETTLE_POLL_MS = 16
+C.BOOST_SETTLE_POLLS   = 8
+C.BOOST_MIN_FRAMES     = 2
 -- Minimum delay between two tow control-retake handoffs. The retake itself
 -- is unbounded while the link lives; only the seat-dance launch is paced so
 -- a losing grant cannot spin a handoff every frame.
-C.TOW_RETAKE_MS   = 750
+C.TOW_RETAKE_MS   = 250
 -- The local guards (bounded anti-teleport, LF anti-bring) read one shared
 -- window. A seat entry and its return are declared menu moves; the window is
 -- short on purpose, the guards resume right after the handoff.
@@ -44956,11 +44967,13 @@ C.GHOST_CONFIRM_MS = 250
 -- Steal Vehicle: the pilot is ejected through the leave task, but a remote
 -- pilot is only ejected on its own client a replication delay later.
 -- The chassis write waits until no remote player is observed inside for one
--- continuous settle window, bounded so a stuck remote passenger aborts the
--- steal with the body restored instead of being carried along.
-C.STEAL_CLEAR_SETTLE_MS = 750
-C.STEAL_CLEAR_POLL_MS   = 50
-C.STEAL_CLEAR_MS        = 3000
+    -- continuous 200 ms settle window, bounded so a stuck remote passenger aborts the
+-- steal with the body restored instead of being carried along. The clear
+-- clock already starts inside the seat-grant poll, so a normal 330 ms grant
+-- absorbs the 200 ms settle instead of paying it again after the handoff.
+C.STEAL_CLEAR_SETTLE_MS = 200
+C.STEAL_CLEAR_POLL_MS   = 16
+C.STEAL_CLEAR_MS        = 2000
 -- Steal Vehicle exclusive-driver claim (H.xdrClaim): the actual
 -- SET_VEHICLE_EXCLUSIVE_DRIVER native (_SET_VEHICLE_EXCLUSIVE_DRIVER_2,
 -- 0xB5C51B5502E85E83) takes (Vehicle, Ped, int index), index 0 = driver seat.
@@ -44968,7 +44981,7 @@ C.STEAL_CLEAR_MS        = 3000
 -- ped replaced), so the claim is resent at most once per refresh window while
 -- the grant is still outstanding; it is cleared (ped 0) on every exit.
 C.XDR_INDEX      = 0
-C.XDR_REFRESH_MS = 2000
+C.XDR_REFRESH_MS = 1000
 -- Bring Player: park the brought chassis ahead of the operator's baseline so
 -- neither car lands on the body: on foot, or ahead of the operator's car.
 C.BRING_GAP_FOOT    = 4.0
@@ -47125,19 +47138,28 @@ end
 --     the standalone row is never touched (the freecam only owns the window
 --     its own START opened).
 H.soloOpen = function()
+    local hasTable = type(SoloSession) == "table"
+    local hasFreecam = hasTable and type(SoloSession.freecam) == "function"
+    local active = false
     local ghosted = false
-    if type(SoloSession) == "table" and type(SoloSession.ghostFreecam) == "function" then
+    -- Arm the ghost first, start the session transition, then yield while the
+    -- ghost waits for its first outgoing write. The session transition now
+    -- overlaps that confirmation window instead of starting after it.
+    if hasTable and type(SoloSession.ghostFreecam) == "function" then
         local ok, value = pcall(SoloSession.ghostFreecam, true)
         ghosted = ok and value == true
-        if ghosted and type(SoloSession.ghostWait) == "function" then
-            pcall(SoloSession.ghostWait, C.GHOST_CONFIRM_MS)
-        end
     end
-    if type(SoloSession) ~= "table" or type(SoloSession.freecam) ~= "function" then
+    if hasFreecam then
+        local ok, value = pcall(SoloSession.freecam, true)
+        active = ok and value == true
+    end
+    if ghosted and type(SoloSession.ghostWait) == "function" then
+        pcall(SoloSession.ghostWait, C.GHOST_CONFIRM_MS)
+    end
+    if not hasFreecam then
         return ghosted
     end
-    local ok, active = pcall(SoloSession.freecam, true)
-    return ok and active == true
+    return active
 end
 
 H.soloClose = function()
@@ -47215,7 +47237,7 @@ end
 -- settle wait - straight into the driver seat plus the same chassis request
 -- nudge, and the poll loop still waits for the grant before anything is
 -- written.
-H.takeSeat = function(veh, gen)
+H.takeSeat = function(veh, gen, watch)
     local ped = PlayerPedId()
     local driver = 0
     if type(GetPedInVehicleSeat) == "function" then
@@ -47229,21 +47251,27 @@ H.takeSeat = function(veh, gen)
 
     if driver ~= ped then
         if driver ~= 0 then
-            -- Occupied car: passenger step, one chassis control request,
-            -- forced into the driver seat. The 10 ms settle is kept so the
-            -- passenger warp lands before the driver warp; no post-warp wait:
-            -- the poll below observes the grant on the first frame it lands
-            -- and re-requests it on a fixed cadence while still pending.
+            -- Occupied car: passenger warp, the one chassis control request
+            -- starts its server round-trip immediately, then the driver warp.
+            -- The old blind 10 ms settle is now a read: only yield one frame
+            -- when GetPedInVehicleSeat says the passenger warp has not landed
+            -- yet. The poll below still observes the grant on its first frame
+            -- and re-requests it on a fixed cadence while pending.
             pcall(SetPedIntoVehicle, ped, veh, 0)
-            H.wait(10)
             pcall(NetworkRequestControlOfEntity, veh)
+            local settled = false
+            if type(GetPedInVehicleSeat) == "function" then
+                local ok, who = pcall(GetPedInVehicleSeat, veh, 0)
+                settled = ok and who == ped
+            end
+            if not settled then H.wait(0) end
             pcall(SetPedIntoVehicle, ped, veh, -1)
         else
             -- Empty car: nobody to kick, so no passenger step and no settle
-            -- wait - straight into the driver seat, plus the same chassis
-            -- request nudge. The poll loop below waits for the grant.
-            pcall(SetPedIntoVehicle, ped, veh, -1)
+            -- wait - the control request starts before the driver warp so the
+            -- grant round-trip overlaps it. The poll loop below waits for it.
             pcall(NetworkRequestControlOfEntity, veh)
+            pcall(SetPedIntoVehicle, ped, veh, -1)
         end
     end
 
@@ -47266,6 +47294,16 @@ H.takeSeat = function(veh, gen)
     local polls = 0
     while true do
         if not H.alive(gen) then return false end
+        -- Steal clear clock: follow the original remote driver through the
+        -- grant poll, so the continuous clear window already runs while the
+        -- handoff is waiting and is not paid a second time afterwards.
+        if watch and watch.ped and type(H.pedInVehicle) == "function" then
+            if H.pedInVehicle(watch.ped, veh) then
+                watch.clearAt = nil
+            elseif not watch.clearAt then
+                watch.clearAt = GetGameTimer()
+            end
+        end
         -- Re-assert the chassis control request while the grant is pending:
         -- one request can be dropped during a busy server round-trip, which was
         -- the rare one-click miss. The poll still returns on the first frame
@@ -47320,7 +47358,7 @@ H.seatAvailable = function(veh)
     return FA.dance == nil
 end
 
-H.beginDance = function(veh, gen)
+H.beginDance = function(veh, gen, watch)
     if not veh or veh == 0 or not DoesEntityExist(veh) then return false, "entity" end
     local ped = PlayerPedId()
     if not ped or ped == 0 or not DoesEntityExist(ped) then return false, "ped" end
@@ -47378,7 +47416,7 @@ H.beginDance = function(veh, gen)
     H.releaseBody()
     if type(H.netHide) == "function" then H.netHide() end
     H.soloOpen()
-    if not H.takeSeat(veh, gen) then
+    if not H.takeSeat(veh, gen, watch) then
         H.endDance()
         return false, (H.alive(gen) and "control") or "gen"
     end
@@ -48188,10 +48226,10 @@ end
 -- can be stolen, they ride along and are named residual. An empty driver seat
 -- or an NPC/local driver answers at once; a remote driver who never leaves
 -- aborts at the bounded deadline.
-H.waitStealClear=function(veh,driverPed,gen)
+H.waitStealClear=function(veh,driverPed,gen,clearAt)
     if not driverPed or driverPed==0 or not H.remotePlayerPed(driverPed) then return true end
     local start=Tm()
-    local clearAt=nil
+    if ty(clearAt)~="number" or clearAt<=0 or clearAt>start then clearAt=nil end
     while true do
         if not Al(gen) then return false,"gen" end
         if not Ex(veh) then return false,"entity" end
@@ -48301,7 +48339,8 @@ H.sv=function(veh,gen)
     -- client eject its driver and refuse the seat. Released on every exit
     -- below so a failed capture leaves no lockout behind.
     H.xdrClaim(veh,Pp())
-    local ok,why=Bd(veh,gen)
+    local watch=(driverPed~=0) and { ped=driverPed } or nil
+    local ok,why=Bd(veh,gen,watch)
     if not ok then
         H.xdrClear(veh)
         if Al(gen) then
@@ -48311,7 +48350,7 @@ H.sv=function(veh,gen)
     end
     local snap=FA.dance
     if not snap then H.xdrClear(veh) Ed() Ts("Carjack failed") return false end
-    local clear,clearWhy=H.waitStealClear(veh,driverPed,gen)
+    local clear,clearWhy=H.waitStealClear(veh,driverPed,gen,watch and watch.clearAt)
     if not clear then
         H.xdrClear(veh)
         if Al(gen) then
@@ -48583,7 +48622,7 @@ H.loadModel = function(hash, timeout, gen)
         if not H.alive(gen) or GetGameTimer() - start > (timeout or 4000) then
             return false
         end
-        H.wait(50)
+        H.wait(C.MODEL_POLL_MS)
     end
     return true
 end
@@ -50292,7 +50331,16 @@ D.run.boost_vehicle=function()
         end
         pc(Me,npc,true,true)
         pc(Vf,veh,90.0)
-        Wt(500)
+        -- Two frames minimum so the speed write lands in physics, then stop
+        -- waiting as soon as the speed read confirms the push; the old blind
+        -- 500 ms tail held the job long after the car was already moving.
+        for frame=1,C.BOOST_SETTLE_POLLS do
+            Wt(C.BOOST_SETTLE_POLL_MS)
+            if frame>=C.BOOST_MIN_FRAMES then
+                local okSpeed,speed=pc(GetEntitySpeed,veh)
+                if okSpeed and ty(speed)=="number" and speed>=C.BOOST_MIN_SPEED then break end
+            end
+        end
         pc(De,npc)
     end)
 end
@@ -50500,8 +50548,7 @@ D.run.heli_attacker=function()
         pc(Sn,hash)
         if not ok or ty(veh)~="number" or veh==0 then Ts("Spawn failed") return end
         pc(Rc,veh)
-        Wt(200)
-        if not Ex(veh) then return end
+        if not Al(gen) or not Ex(veh) then return end
         pc(Cs,veh,aim.x,aim.y,aim.z+30.0,false,false,false,true)
         pc(SetVehicleEngineHealth,veh,-4000.0)
         pc(SetVehicleBodyHealth,veh,0.0)
@@ -76569,7 +76616,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-30-r315"
+local MENU_REV = "2026-12-30-r316"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
