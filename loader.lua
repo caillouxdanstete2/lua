@@ -2950,7 +2950,7 @@ Menu.FooterLogoTex = nil
 -- Le numero est strictement croissant d'un build a l'autre, jamais reutilise
 -- ni a la baisse : plus le numero est grand, plus le build est recent.
 -- Chaque livraison change ce tag et le cite en fin de reponse (`Build: B-####`).
-Menu.BuildTag = "B-4884"
+Menu.BuildTag = "B-4763"
 Menu.FooterText = Menu.BuildTag
 Menu.CategoryLabels = {
     Player = "Self",
@@ -4569,13 +4569,12 @@ end },
                          local vehData = foundVehicles[selector.selected]
                          if vehData then
                              local veh = vehData.entity
-                             if veh and DoesEntityExist(veh)
-                                 and type(Menu.__vgd_vehicleEffect) == "function" then
-                                 Menu.__vgd_vehicleEffect(veh, "delete", {
-                                     success = "Vehicle deleted",
-                                     fail = "Delete refused",
-                                     forceBackMs = 2500,
-                                 })
+                             if veh and DoesEntityExist(veh) then
+                                 local ped = PlayerPedId()
+                                 if IsPedInAnyVehicle(ped, false) then ClearPedTasksImmediately(ped) end
+                                 SetPedIntoVehicle(ped, veh, -1)
+                                 SetEntityAsMissionEntity(veh, true, true)
+                                 DeleteVehicle(veh)
                              end
                          end
                     end
@@ -12157,24 +12156,33 @@ end)
     end
 end
 
--- Vehicle > Performance > Delete Vehicle: own car when seated, otherwise the
--- closest chassis around the operator. Shares the freecam Break Wheels /
--- Explode seat gate through the PART 24 seam.
-function Menu.ActionDeleteOwnVehicle()
-    if type(Menu.__vgd_vehicleEffect) ~= "function" then return end
-    local ped = PlayerPedId()
-    if not ped or ped == 0 or not DoesEntityExist(ped) then return end
-    local veh = GetVehiclePedIsIn(ped, false)
-    if not veh or veh == 0 or not DoesEntityExist(veh) then
-        local c = GetEntityCoords(ped)
-        veh = GetClosestVehicle(c.x, c.y, c.z, 10.0, 0, 70)
+function Menu.ActionDeleteVehicle()
+    if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
+        RunInSandbox([[
+            local playerPed = PlayerPedId()
+            if not playerPed or not DoesEntityExist(playerPed) then return end
+            
+            local vehicle = GetVehiclePedIsIn(playerPed, false)
+            if vehicle == 0 or not DoesEntityExist(vehicle) then
+                local coords = GetEntityCoords(playerPed)
+                vehicle = GetClosestVehicle(coords.x, coords.y, coords.z, 10.0, 0, 70)
+            end
+            
+            if vehicle ~= 0 and DoesEntityExist(vehicle) then
+                SetEntityAsMissionEntity(vehicle, true, true)
+                if NetworkGetEntityIsNetworked(vehicle) then
+                    NetworkRequestControlOfEntity(vehicle)
+                    local attempts = 0
+                    while not NetworkHasControlOfEntity(vehicle) and attempts < 50 do
+                        Wait(0)
+                        attempts = attempts + 1
+                        NetworkRequestControlOfEntity(vehicle)
+                    end
+                end
+                DeleteEntity(vehicle)
+            end
+        ]])
     end
-    Menu.__vgd_vehicleEffect(veh, "delete", {
-        missing = "No vehicle nearby",
-        success = "Vehicle deleted",
-        fail = "Delete refused",
-        forceBackMs = 2500,
-    })
 end
 
 CreateThread(function()
@@ -12363,7 +12371,7 @@ end
 Actions.deleteVehicleItem = FindItem("Vehicle", "Performance", "Delete Vehicle")
 if Actions.deleteVehicleItem then
     Actions.deleteVehicleItem.onClick = function()
-        Menu.ActionDeleteOwnVehicle()
+        Menu.ActionDeleteVehicle()
     end
 end
 
@@ -14557,34 +14565,138 @@ function StealVehicleFromFreecam()
 end
 
 function DeleteVehicleFromFreecam()
-    if type(Menu.__vgd_vehicleEffect) ~= "function" then return end
-    local ped = PlayerPedId()
-    local cam = cam_pos
-    local rot = cam_rot
-    local veh = 0
-    if ped and ped ~= 0 and type(cam) == "table" and type(rot) == "table" then
-        local pitch = math.rad(tonumber(rot.x) or 0.0)
-        local yaw = math.rad(tonumber(rot.z) or 0.0)
-        local dirX = -math.sin(yaw) * math.cos(pitch)
-        local dirY = math.cos(yaw) * math.cos(pitch)
-        local dirZ = math.sin(pitch)
-        local ok, ray = pcall(StartExpensiveSynchronousShapeTestLosProbe,
-            cam.x, cam.y, cam.z,
-            cam.x + dirX * 1000.0, cam.y + dirY * 1000.0, cam.z + dirZ * 1000.0,
-            -1, ped, 7)
-        if ok and ray then
-            local got, _, hit, _, _, entityHit = pcall(GetShapeTestResult, ray)
-            if got and (hit == 1 or hit == true) and entityHit
-                and DoesEntityExist(entityHit) and GetEntityType(entityHit) == 2 then
-                veh = entityHit
-            end
-        end
+    if type(Susano) ~= "table" or type(Susano.InjectResource) ~= "function" then
+        return
     end
-    Menu.__vgd_vehicleEffect(veh, "delete", {
-        success = "Vehicle deleted",
-        fail = "Delete refused",
-        forceBackMs = 2500,
-    })
+    
+    local ped = PlayerPedId()
+    local playerCoords = GetEntityCoords(ped)
+    local playerHeading = GetEntityHeading(ped)
+    local currentCamCoords = cam_pos
+    local currentCamRot = cam_rot
+    
+    local pitch = math.rad(currentCamRot.x)
+    local yaw = math.rad(currentCamRot.z)
+    
+    local dirX = -math.sin(yaw) * math.cos(pitch)
+    local dirY = math.cos(yaw) * math.cos(pitch)
+    local dirZ = math.sin(pitch)
+    
+    local direction = vector3(dirX, dirY, dirZ)
+    
+    RunInSandbox(string.format([[
+        local ped = PlayerPedId()
+        local playerCoords = vector3(%f, %f, %f)
+        local playerHeading = %f
+        local camCoords = vector3(%f, %f, %f)
+        local direction = vector3(%f, %f, %f)
+        
+        local raycastStart = camCoords
+        local raycastEnd = vector3(
+            camCoords.x + direction.x * 1000.0,
+            camCoords.y + direction.y * 1000.0,
+            camCoords.z + direction.z * 1000.0
+        )
+        
+        local raycast = StartExpensiveSynchronousShapeTestLosProbe(
+            raycastStart.x, raycastStart.y, raycastStart.z,
+            raycastEnd.x, raycastEnd.y, raycastEnd.z,
+            -1, ped, 7
+        )
+        
+        local _, hit, endCoords, surfaceNormal, entityHit = GetShapeTestResult(raycast)
+        
+        if hit and entityHit and DoesEntityExist(entityHit) and GetEntityType(entityHit) == 2 then
+            local targetVehicle = entityHit
+            local playerPed = ped
+            
+            local function RequestControl(entity, timeoutMs)
+                if not entity or not DoesEntityExist(entity) then return false end
+                local start = GetGameTimer()
+                NetworkRequestControlOfEntity(entity)
+                while not NetworkHasControlOfEntity(entity) do
+                    Wait(0)
+                    if GetGameTimer() - start > (timeoutMs or 750) then
+                        return false
+                    end
+                    NetworkRequestControlOfEntity(entity)
+                end
+                return true
+            end
+            
+            local function tryEnterSeat(seatIndex)
+                SetPedIntoVehicle(playerPed, targetVehicle, seatIndex)
+                Wait(0)
+                return IsPedInVehicle(playerPed, targetVehicle, false) and GetPedInVehicleSeat(targetVehicle, seatIndex) == playerPed
+            end
+            
+            local function getFirstFreeSeat(v)
+                local numSeats = GetVehicleModelNumberOfSeats(GetEntityModel(v))
+                if not numSeats or numSeats <= 0 then return -1 end
+                for seat = 0, (numSeats - 2) do
+                    if IsVehicleSeatFree(v, seat) then return seat end
+                end
+                return -1
+            end
+            
+            if RequestControl(targetVehicle, 750) then
+                ClearPedTasks(playerPed)
+                SetVehicleDoorsLocked(targetVehicle, 1)
+                SetVehicleDoorsLockedForAllPlayers(targetVehicle, false)
+                
+                local success = false
+                if IsVehicleSeatFree(targetVehicle, -1) and tryEnterSeat(-1) then
+                    success = true
+                end
+                
+                if not success and GetPedInVehicleSeat(targetVehicle, -1) == playerPed then
+                    success = true
+                end
+                
+                if not success then
+                    local fallbackSeat = getFirstFreeSeat(targetVehicle)
+                    if fallbackSeat ~= -1 and tryEnterSeat(fallbackSeat) then
+                        local drv = GetPedInVehicleSeat(targetVehicle, -1)
+                        if drv ~= 0 and drv ~= playerPed and DoesEntityExist(drv) then
+                            RequestControl(drv, 750)
+                            ClearPedTasksImmediately(drv)
+                            SetEntityAsMissionEntity(drv, true, true)
+                            SetEntityCoords(drv, 0.0, 0.0, -100.0, false, false, false, false)
+                            Wait(50)
+                            DeleteEntity(drv)
+                            
+                            for i=1,80 do
+                                local occ = GetPedInVehicleSeat(targetVehicle, -1)
+                                if occ == 0 or (occ ~= 0 and not DoesEntityExist(occ)) then break end
+                                Wait(0)
+                            end
+                        end
+                        
+                        for attempt = 1, 30 do
+                            if IsVehicleSeatFree(targetVehicle, -1) and tryEnterSeat(-1) then
+                                break
+                            end
+                            Wait(0)
+                        end
+                    end
+                end
+                
+                Wait(200)
+                
+                SetEntityAsMissionEntity(targetVehicle, true, true)
+                RequestControl(targetVehicle, 1000)
+                if NetworkHasControlOfEntity(targetVehicle) then
+                    DeleteEntity(targetVehicle)
+                end
+            end
+            
+            SetEntityCoordsNoOffset(playerPed, playerCoords.x, playerCoords.y, playerCoords.z, false, false, false)
+            SetEntityHeading(playerPed, playerHeading)
+        else
+            SetEntityCoordsNoOffset(ped, playerCoords.x, playerCoords.y, playerCoords.z, false, false, false)
+            SetEntityHeading(ped, playerHeading)
+        end
+    ]], playerCoords.x, playerCoords.y, playerCoords.z, playerHeading, currentCamCoords.x, currentCamCoords.y, currentCamCoords.z, direction.x, direction.y, direction.z))
 end
 
 function HandleInput()
@@ -17931,21 +18043,131 @@ function Menu.ActionBugVehicle()
 end
 
 function Menu.ActionKickVehicle()
-    if type(Menu.__vgd_selectedVehicleEffect) ~= "function" then return end
-    Menu.__vgd_selectedVehicleEffect(Menu.SelectedPlayer, "kick", {
-        success = "Driver kicked",
-        fail = "No driver in vehicle",
-        forceBackMs = 2500,
-    })
+    if not Menu.SelectedPlayer then return end
+    
+    local targetServerId = Menu.SelectedPlayer
+    local kickMode = Menu.KickVehicleMode or "#1"
+    
+    if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
+        RunInSandbox(string.format([[
+            local targetServerId = %d
+            local kickMode = "%s"
+            
+            local targetPlayerId = nil
+            for _, player in ipairs(GetActivePlayers()) do
+                if GetPlayerServerId(player) == targetServerId then
+                    targetPlayerId = player
+                    break
+                end
+            end
+            
+            if not targetPlayerId then return end
+            
+            local targetPed = GetPlayerPed(targetPlayerId)
+            if not DoesEntityExist(targetPed) or not IsPedInAnyVehicle(targetPed, false) then
+                return
+            end
+            
+            local targetVehicle = GetVehiclePedIsIn(targetPed, false)
+            if not DoesEntityExist(targetVehicle) then return end
+            
+            CreateThread(function()
+                local player = PlayerPedId()
+                
+                if DoesEntityExist(targetVehicle) then
+                    local driver = GetPedInVehicleSeat(targetVehicle, -1)
+                    if driver ~= 0 and DoesEntityExist(driver) then
+                        SetPedIntoVehicle(player, targetVehicle, 0)
+                        Wait(10)
+                        NetworkRequestControlOfEntity(targetVehicle)
+                        DeletePed(driver)
+                        SetPedIntoVehicle(player, targetVehicle, -1)
+                        Wait(25)
+                        TaskLeaveVehicle(player, targetVehicle, 16)
+                        Wait(450)
+                    end
+                end
+            end)
+        ]], targetServerId, kickMode))
+    end
 end
 
 function Menu.ActionRemoveAllTires()
-    if type(Menu.__vgd_selectedVehicleEffect) ~= "function" then return end
-    Menu.__vgd_selectedVehicleEffect(Menu.SelectedPlayer, "break_wheels", {
-        success = "Wheels broken",
-        fail = "Wheel break failed",
-        forceBackMs = 2500,
-    })
+    if not Menu.SelectedPlayer then return end
+
+    local targetServerId = Menu.SelectedPlayer
+
+    if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
+        RunInSandbox(string.format([[
+            local targetServerId = %d
+
+            local targetPlayerId = nil
+            for _, player in ipairs(GetActivePlayers()) do
+                if GetPlayerServerId(player) == targetServerId then
+                    targetPlayerId = player
+                    break
+                end
+            end
+
+            if not targetPlayerId then return end
+
+            local targetPed = GetPlayerPed(targetPlayerId)
+            if not DoesEntityExist(targetPed) or not IsPedInAnyVehicle(targetPed, false) then
+                return
+            end
+
+            local targetVehicle = GetVehiclePedIsIn(targetPed, false)
+            if not DoesEntityExist(targetVehicle) then return end
+
+            CreateThread(function()
+                local player = PlayerPedId()
+                local playerCoords = GetEntityCoords(player)
+                local playerHeading = GetEntityHeading(player)
+
+                if DoesEntityExist(targetVehicle) then
+                    local driver = GetPedInVehicleSeat(targetVehicle, -1)
+                    if driver ~= 0 and DoesEntityExist(driver) then
+                        SetPedIntoVehicle(player, targetVehicle, 0)
+                        Wait(10)
+                        NetworkRequestControlOfEntity(targetVehicle)
+                        DeletePed(driver)
+                        SetPedIntoVehicle(player, targetVehicle, -1)
+                        Wait(25)
+                        TaskLeaveVehicle(player, targetVehicle, 16)
+                        Wait(450)
+                    end
+
+                    NetworkRequestControlOfEntity(targetVehicle)
+                    local timeout = 0
+                    while not NetworkHasControlOfEntity(targetVehicle) and timeout < 50 do
+                        NetworkRequestControlOfEntity(targetVehicle)
+                        Wait(10)
+                        timeout = timeout + 1
+                    end
+
+                    if NetworkHasControlOfEntity(targetVehicle) then
+                        for wheel = 0, 3 do
+                            SetVehicleTyreBurst(targetVehicle, wheel, true, 1000.0)
+                            SetVehicleWheelHealth(targetVehicle, wheel, -1000.0)
+                            SetVehicleTyreBurst(targetVehicle, wheel, true, 1000.0)
+                        end
+                        SetVehicleWheelType(targetVehicle, 7)
+                        Wait(50)
+                        for wheel = 0, 3 do
+                            SetVehicleTyreBurst(targetVehicle, wheel, true, 1000.0)
+                            SetVehicleWheelHealth(targetVehicle, wheel, -1000.0)
+                        end
+                    end
+                end
+
+                SetEntityCoordsNoOffset(player, playerCoords.x, playerCoords.y, playerCoords.z, false, false, false)
+                SetEntityHeading(player, playerHeading)
+                Wait(50)
+                SetEntityCoordsNoOffset(player, playerCoords.x, playerCoords.y, playerCoords.z, false, false, false)
+                SetEntityHeading(player, playerHeading)
+            end)
+        ]], targetServerId))
+    end
 end
 
 function Menu.ActionGiveVehicle()
@@ -19183,12 +19405,158 @@ function Menu.ActionStealVehicle()
 end
 
 function Menu.ActionDeleteVehicle()
-    if type(Menu.__vgd_selectedVehicleEffect) ~= "function" then return end
-    Menu.__vgd_selectedVehicleEffect(Menu.SelectedPlayer, "delete", {
-        success = "Vehicle deleted",
-        fail = "Delete refused",
-        forceBackMs = 2500,
-    })
+    if not Menu.SelectedPlayer then return end
+
+    local targetServerId = Menu.SelectedPlayer
+
+    if type(Susano) == "table" and type(Susano.InjectResource) == "function" then
+        local code = string.format([[
+CreateThread(function()
+    if rawget(_G, 'warp_boost_busy') then return end
+    rawset(_G, 'warp_boost_busy', true)
+
+    local targetServerId = %d
+
+    local targetPlayerId = nil
+    for _, player in ipairs(GetActivePlayers()) do
+        if GetPlayerServerId(player) == targetServerId then
+            targetPlayerId = player
+            break
+    end
+end
+
+    if not targetPlayerId then
+        rawset(_G, 'warp_boost_busy', false)
+        return
+    end
+
+    local targetPed = GetPlayerPed(targetPlayerId)
+    if not DoesEntityExist(targetPed) then
+        rawset(_G, 'warp_boost_busy', false)
+        return
+    end
+
+    if not IsPedInAnyVehicle(targetPed, false) then
+        rawset(_G, 'warp_boost_busy', false)
+        return
+    end
+
+    local targetVehicle = GetVehiclePedIsIn(targetPed, false)
+    if not DoesEntityExist(targetVehicle) then
+        rawset(_G, 'warp_boost_busy', false)
+        return
+    end
+
+    local playerPed = PlayerPedId()
+    local initialCoords = GetEntityCoords(playerPed)
+    local initialHeading = GetEntityHeading(playerPed)
+
+    local function RequestControl(entity, timeoutMs)
+        if not entity or not DoesEntityExist(entity) then return false end
+        local start = GetGameTimer()
+        NetworkRequestControlOfEntity(entity)
+        while not NetworkHasControlOfEntity(entity) do
+            Wait(0)
+            if GetGameTimer() - start > (timeoutMs or 500) then
+                return false
+            end
+            NetworkRequestControlOfEntity(entity)
+        end
+        return true
+    end
+
+    RequestControl(targetVehicle, 800)
+    SetVehicleDoorsLocked(targetVehicle, 1)
+    SetVehicleDoorsLockedForAllPlayers(targetVehicle, false)
+
+    local function tryEnterSeat(seatIndex)
+        SetPedIntoVehicle(playerPed, targetVehicle, seatIndex)
+        Wait(0)
+        return IsPedInVehicle(playerPed, targetVehicle, false) and GetPedInVehicleSeat(targetVehicle, seatIndex) == playerPed
+    end
+
+    local function getFirstFreeSeat(v)
+        local numSeats = GetVehicleModelNumberOfSeats(GetEntityModel(v))
+        if not numSeats or numSeats <= 0 then return -1 end
+        for seat = 0, (numSeats - 2) do
+            if IsVehicleSeatFree(v, seat) then return seat end
+        end
+        return -1
+    end
+
+    ClearPedTasks(playerPed)
+    SetVehicleDoorsLocked(targetVehicle, 1)
+    SetVehicleDoorsLockedForAllPlayers(targetVehicle, false)
+
+    local takeoverSuccess = false
+    local tStart = GetGameTimer()
+
+    while (GetGameTimer() - tStart) < 1000 do
+        RequestControl(targetVehicle, 400)
+
+        if IsVehicleSeatFree(targetVehicle, -1) and tryEnterSeat(-1) then
+            takeoverSuccess = true
+            break
+        end
+
+        if not IsPedInVehicle(playerPed, targetVehicle, false) then
+            local fs = getFirstFreeSeat(targetVehicle)
+            if fs ~= -1 then
+                tryEnterSeat(fs)
+            end
+        end
+
+        local drv = GetPedInVehicleSeat(targetVehicle, -1)
+        if drv ~= 0 and drv ~= playerPed and DoesEntityExist(drv) then
+            RequestControl(drv, 400)
+            ClearPedTasksImmediately(drv)
+            SetEntityAsMissionEntity(drv, true, true)
+            SetEntityCoords(drv, 0.0, 0.0, -100.0, false, false, false, false)
+            Wait(20)
+            DeleteEntity(drv)
+        end
+
+        local t0 = GetGameTimer()
+        while (GetGameTimer() - t0) < 400 do
+            local occ = GetPedInVehicleSeat(targetVehicle, -1)
+            if occ == 0 or (occ ~= 0 and not DoesEntityExist(occ)) then break end
+            Wait(0)
+        end
+
+        local t1 = GetGameTimer()
+        while (GetGameTimer() - t1) < 500 do
+            if IsVehicleSeatFree(targetVehicle, -1) and tryEnterSeat(-1) then
+                takeoverSuccess = true
+                break
+            end
+            Wait(0)
+        end
+        if takeoverSuccess then break end
+        Wait(0)
+    end
+
+    if takeoverSuccess then
+        if DoesEntityExist(targetVehicle) then
+            RequestControl(targetVehicle, 1000)
+            SetEntityAsMissionEntity(targetVehicle, true, true)
+            DeleteEntity(targetVehicle)
+
+            SetEntityCoordsNoOffset(playerPed, initialCoords.x, initialCoords.y, initialCoords.z, false, false, false, false)
+            SetEntityHeading(playerPed, initialHeading)
+        end
+    end
+
+    local dist = #(GetEntityCoords(playerPed) - initialCoords)
+    if dist > 10.0 then
+        SetEntityCoordsNoOffset(playerPed, initialCoords.x, initialCoords.y, initialCoords.z, false, false, false, false)
+    end
+
+    rawset(_G, 'warp_boost_busy', false)
+end)
+        ]], targetServerId)
+
+        RunInSandbox(WrapWithVehicleHooks(code))
+    end
 end
 
 do
@@ -34567,7 +34935,7 @@ local PED_GUARD = {
     radius = 70.0,
     denseRadius = 30.0,
     maxScan = 4096,
-    maxQuarantine = 2048,
+    maxQuarantine = 256,
     maxCullPerPass = 64,
     ttl = 15000,
     softCount = 24,
@@ -35046,29 +35414,21 @@ local function holdPed(entity, selfPed, entry)
 
     if not entry.deleteAt then entry.deleteAt = clock end
 
-    -- Crash and hostile entries are culled at maximum rate: the ownership
-    -- request goes out every pump instead of every 300 ms, and the local
-    -- delete attempt fires on the first pass instead of after a 900 ms wait.
-    -- A player-model crash flood can cross the engine's crash threshold in a
-    -- few frames, so waiting for control migration is not affordable.
-    local urgent = entry.crash == true or entry.hostile == true
-
     if control == false then
-        local requestGap = urgent and 150 or 300
         if type(NetworkRequestControlOfEntity) == "function"
-            and (not entry.controlAt
-                or clock - entry.controlAt >= requestGap) then
+            and (not entry.controlAt or clock - entry.controlAt >= 300) then
             entry.controlAt = clock
             pcall(NetworkRequestControlOfEntity, entity)
         end
-        if urgent or (clock - entry.deleteAt >= 900
-            and (not entry.fallbackAt or clock - entry.fallbackAt >= 1000)) then
+        -- Last resort for an entity whose migration is pinned: after a 900 ms
+        -- control window, try the local delete anyway. It is a no-op if the
+        -- engine refuses; it is the only remaining way to free the copy when
+        -- the sender refuses to hand over control.
+        if clock - entry.deleteAt >= 900
+            and (not entry.fallbackAt or clock - entry.fallbackAt >= 1000) then
             entry.fallbackAt = clock
             if type(SetEntityAsMissionEntity) == "function" then
                 pcall(SetEntityAsMissionEntity, entity, true, true)
-            end
-            if type(SetEntityAsNoLongerNeeded) == "function" then
-                pcall(SetEntityAsNoLongerNeeded, entity)
             end
             pcall(DeleteEntity, entity)
         end
@@ -36513,10 +36873,7 @@ function A.pedGuardScan(warmup)
     end
 
     stats.quarantined = count
-    if count > 0 then
-        ensurePedHold()
-        A.pedGuardHold()
-    end
+    if count > 0 then ensurePedHold() end
     return added
 end
 
@@ -36541,35 +36898,16 @@ function A.pedGuardHold()
         end
         local story = (mission or inVehicle)
             and storyModel(modelOf(entity)) or false
-        -- Crash and hostile entries stay quarantined for as long as the
-        -- entity exists. Expiring them was the leak: a ped that survived the
-        -- delete window became visible again and stayed in the world.
-        local permanent = entry.crash == true or entry.hostile == true
 
-        if not exists
+        if clock >= entry.untilAt
+            or not exists
             or entity == selfPed
             or isPlayerEntity(entity)
             or ((mission or inVehicle) and not story) then
             expired[#expired + 1] = entity
-        elseif clock >= entry.untilAt and not permanent then
-            expired[#expired + 1] = entity
-            -- A non-permanent ambient entry that times out must be handed
-            -- back visibly instead of staying ghosted in the world.
-            if type(SetEntityLocallyVisible) == "function" then
-                pcall(SetEntityLocallyVisible, entity)
-            end
-            if type(SetEntityNoCollisionEntity) == "function" then
-                pcall(SetEntityNoCollisionEntity, entity, selfPed, false)
-            end
         else
-            local deleteIt = entry.delete == true
-            if deleteIt and not permanent then
-                if budget > 0 then
-                    budget = budget - 1
-                else
-                    deleteIt = false
-                end
-            end
+            local deleteIt = entry.delete == true and budget > 0
+            if deleteIt then budget = budget - 1 end
             holdPed(entity, selfPed, deleteIt and entry or nil)
         end
     end
@@ -36592,67 +36930,8 @@ function A.pedGuardWatch()
 
     local count = #pool
     local previous = A._pedPoolLast or 0
-    local changed = count ~= previous
     local jump = previous > 0 and count - previous >= PED_GUARD.burstDelta
     A._pedPoolLast = count
-
-    -- Every-pump crash-model sweep. The 900 ms evasion tick and the 120 ms
-    -- scan throttle are far too slow for a player-model flood, and the
-    -- engine crashes around the mid-thirties of story peds. This pass reads
-    -- only the model of each ped and quarantines every crash/story model the
-    -- moment the pool changes, with no coordinate or owner work. The hold
-    -- loop then deletes it without budget or control-wait. Runs only when
-    -- the pool changed or a quarantine is already active, so a stable scene
-    -- pays one table lookup per pump.
-    if changed or next(A._pedQuarantine) ~= nil then
-        local clock = now()
-        local selfPed = PlayerPedId()
-        if type(selfPed) ~= "number" then selfPed = 0 end
-        local added = 0
-        if selfPed ~= 0 and type(GetEntityModel) == "function" then
-            local ownCenter = ownFloodTarget()
-            local limit = count
-            if limit > PED_GUARD.maxScan then limit = PED_GUARD.maxScan end
-            for i = 1, limit do
-                local entity = pool[i]
-                if type(entity) == "number" and entity ~= 0
-                    and entity ~= selfPed and DoesEntityExist(entity)
-                    and not isPlayerEntity(entity) then
-                    local hash = modelOf(entity)
-                    if hash and crashModel(hash) then
-                        local skip = false
-                        if ownCenter then
-                            local okPos, coords = pcall(GetEntityCoords, entity)
-                            if okPos and coords and coords.x ~= nil
-                                and O.distance(coords, ownCenter) <= 30.0 then
-                                skip = true
-                            end
-                        end
-                        if not skip then
-                            local entry = A._pedQuarantine[entity]
-                            if not entry then
-                                entry = { untilAt = clock + PED_GUARD.ttl }
-                                A._pedQuarantine[entity] = entry
-                                added = added + 1
-                            end
-                            entry.untilAt = clock + PED_GUARD.ttl
-                            entry.crash = true
-                            entry.delete = true
-                            if entry.dist == nil then entry.dist = 0.0 end
-                            if entry.hostile == nil then entry.hostile = false end
-                            if entry.known == nil then entry.known = false end
-                        end
-                    end
-                end
-            end
-        end
-        if added > 0 then
-            A.stats.pedGuard.triggers = A.stats.pedGuard.triggers + 1
-            A.stats.pedGuard.lastTrigger = clock
-            ensurePedHold()
-            A.pedGuardHold()
-        end
-    end
 
     if count < PED_GUARD.softCount and not jump then return end
 
@@ -37747,7 +38026,7 @@ function A.boot()
     A._booted = true
     O.log("protection defaults armed")
     O.every("evasion", 900, A.tick, 350)
-    O.every("pedGuardWatch", 0, A.pedGuardWatch, 0)
+    O.every("pedGuardWatch", 25, A.pedGuardWatch, 0)
     O.every("protectionWatch", 250, A.protectionWatch, 0)
 end
 
@@ -44514,13 +44793,10 @@ C.HOLD_MS       = 1000
 -- wait loops poll for the grant every SEAT_POLL_MS - one frame per poll, so a
 -- grant is seen on the first frame it lands instead of up to a 50 ms tick
 -- later - inside SEAT_MS, and are capped at SEAT_POLLS iterations (100 x 16 ms
--- covers the 1500 ms window) so a frozen mock clock still terminates. The
--- control request is re-sent every SEAT_REQ_MS while the grant is pending:
--- a single request lost in a busy server round-trip was the rare one-click miss.
+-- covers the 1500 ms window) so a frozen mock clock still terminates.
 C.SEAT_MS       = 1500
 C.SEAT_POLL_MS  = 16
 C.SEAT_POLLS    = 100
-C.SEAT_REQ_MS   = 250
 -- E on a live tow throws the towed chassis with the Self > Throw Vehicle
 -- impulse (force type 1, 500 along the camera vector) and stands the follow
 -- down for this window so the impulse is not zeroed by the next coordinate
@@ -46980,14 +47256,13 @@ H.takeSeat = function(veh, gen)
     if driver ~= ped then
         if driver ~= 0 then
             -- Occupied car: passenger step, one chassis control request,
-            -- forced into the driver seat. The 10 ms settle is kept so the
-            -- passenger warp lands before the driver warp; no post-warp wait:
-            -- the poll below observes the grant on the first frame it lands
-            -- and re-requests it on a fixed cadence while still pending.
+            -- forced into the driver seat. The 10/25 ms cadence is the
+            -- reference Kick timing and is kept as-is.
             pcall(SetPedIntoVehicle, ped, veh, 0)
             H.wait(10)
             pcall(NetworkRequestControlOfEntity, veh)
             pcall(SetPedIntoVehicle, ped, veh, -1)
+            H.wait(25)
         else
             -- Empty car: nobody to kick, so no passenger step and no settle
             -- wait - straight into the driver seat, plus the same chassis
@@ -47012,18 +47287,9 @@ H.takeSeat = function(veh, gen)
     -- already in the driver seat without ownership still gets one request.
     if driver == ped then pcall(NetworkRequestControlOfEntity, veh) end
     local start = GetGameTimer()
-    local lastReq = GetGameTimer()
     local polls = 0
     while true do
         if not H.alive(gen) then return false end
-        -- Re-assert the chassis control request while the grant is pending:
-        -- one request can be dropped during a busy server round-trip, which was
-        -- the rare one-click miss. The poll still returns on the first frame
-        -- the grant lands; the cadence only bounds the retry traffic.
-        if GetGameTimer() - lastReq >= C.SEAT_REQ_MS then
-            pcall(NetworkRequestControlOfEntity, veh)
-            lastReq = GetGameTimer()
-        end
         -- Exclusive-driver refresh (H.xdrClaim claim held on this chassis): the
         -- engine drops an exclusive driver on its own (chassis streamed out/in,
         -- ped replaced), so the claim is resent at most once per refresh window
@@ -47617,242 +47883,6 @@ end
 local pc,ty,Ex,Co,Cs,Rr,Vl,Af,Fz,Me,Rc,On,Hk,Cv,Cp,Tm,Hd=pcall,type,DoesEntityExist,GetEntityCoords,SetEntityCoords,SetEntityRotation,SetEntityVelocity,ApplyForceToEntity,FreezeEntityPosition,SetEntityAsMissionEntity,NetworkRequestControlOfEntity,SetVehicleEngineOn,GetHashKey,CreateVehicle,CreatePed,GetGameTimer,GetEntityHeading
 local Pp,Sn,De,Se,Nm,Gi,Tw,Si,Vf,Bh,Vu,Ia,Iv=PlayerPedId,SetModelAsNoLongerNeeded,DeleteEntity,SetEntityVisible,SetNetworkIdCanMigrate,NetworkGetNetworkIdFromEntity,TaskWarpPedIntoVehicle,SetPedIntoVehicle,SetVehicleForwardSpeed,SetVehicleHandbrake,SetVehicleUndriveable,IsPedAPlayer,IsPedInVehicle
 local Ts,Wt,Al,Hc,Rd,Bd,Ed,Ra,Jb=H.toast,H.wait,H.alive,H.hasControl,O.rotToDir,H.beginDance,H.endDance,H.rayAim,H.job
-
--- Shared destructive effects. Every row that removes, burns, launches or
--- disables a chassis runs through the SAME owned-seat gate (H.vehicleEffect
--- for freecam, H.menuVehicleEffect for menu rows): the effect only fires while
--- this client owns the entity, the body is restored to its baseline after the
--- write, and the cleanup is identical for every entry point.
-H.effectBreakWheels=function(veh)
-    if not veh or veh==0 or not Ex(veh) then return false end
-    pc(SetVehicleWheelsCanBreak,veh,true)
-    pc(SetVehicleWheelsCanBreakOffWhenBlowUp,veh,true)
-    return H.bw~=nil and H.bw(veh)==true
-end
-
-H.effectBurstTires=function(veh)
-    if not veh or veh==0 or not Ex(veh) then return false end
-    for wheel=0,7 do
-        pc(BreakOffVehicleWheel,veh,wheel,true,false,false,true)
-        pc(SetVehicleTyreBurst,veh,wheel,true,1000.0)
-        pc(SetVehicleWheelHealth,veh,wheel,0.0)
-    end
-    return true
-end
-
-H.effectKickVehicle=function(veh)
-    if not veh or veh==0 or not Ex(veh) then return false end
-    local driver=H.dv(veh)
-    -- Handoff path: beginDance seated the operator in the driver seat after
-    -- ejecting the pilot; the ejection already succeeded.
-    if driver==Pp() then return true end
-    if driver==0 or not Ex(driver) then return false end
-    return H.kickOwned(veh)
-end
-
-H.effectLaunchVehicle=function(veh)
-    if not veh or veh==0 or not Ex(veh) then return false end
-    pc(Vl,veh,0.0,0.0,32.0)
-    pc(Af,veh,1,0.0,0.0,35.0,0.0,0.0,0.0,0,false,true,true,false,true)
-    return true
-end
-
-H.effectSendOcean=function(veh)
-    if not veh or veh==0 or not Ex(veh) then return false end
-    pc(Vu,veh,true)
-    pc(Cs,veh,0.0,0.0,-100.0,false,false,false,false)
-    pc(Vl,veh,0.0,0.0,-20.0)
-    return true
-end
-
-H.effectDeleteVehicle=function(veh)
-    if not veh or veh==0 or not Ex(veh) then return true end
-    pc(Me,veh,true,true)
-    -- Frame-paced retry: the old 50 ms wait added up to a full second of dead
-    -- time before a local delete was even retried. The first DeleteEntity
-    -- usually removes the chassis on the same frame; every retry is one frame.
-    local untilAt=GetGameTimer()+1500
-    while DoesEntityExist(veh) and GetGameTimer()<untilAt do
-        pc(De,veh)
-        if DoesEntityExist(veh) and ty(DeleteVehicle)=="function" then
-            pc(DeleteVehicle,veh)
-        end
-        if not DoesEntityExist(veh) then break end
-        Wt(0)
-    end
-    return not DoesEntityExist(veh)
-end
-
-H.effectExplodeVehicle=function(veh)
-    if not veh or veh==0 or not Ex(veh) then return false end
-    local ok=pc(NetworkExplodeVehicle,veh,true,false,false)
-    if not ok and ty(ExplodeVehicle)=="function" then
-        ok=pc(ExplodeVehicle,veh,true,false)
-    end
-    if not ok and ty(ExplodeVehicleInCutscene)=="function" then
-        ok=pc(ExplodeVehicleInCutscene,veh,true)
-    end
-    if not ok and ty(AddExplosion)=="function" then
-        local okC,c=pc(Co,veh)
-        if okC and c and ty(c.x)=="number" then
-            ok=pc(AddExplosion,c.x,c.y,c.z+0.6,2,1.0,true,false,1.0)
-        end
-    end
-    return ok==true
-end
-
--- Menu-side seat gate. One click starts one job: guards are read synchronously
--- (no overlap with freecam, steal, handoff or another menu job), the body
--- baseline is captured before any warp, the job waits until the handoff owns
--- the chassis, runs the effect on that ownership, then restores the body.
--- return true from the effect means accepted; false is reported to the user.
--- The caller's selected-vehicle resolver is outside so freecam, Online, Radar
--- and Lumia share the exact same timing and cleanup.
-H.menuVehicleEffect=function(veh,direct,opts)
-    opts=(ty(opts)=="table") and opts or {}
-    if not veh or veh==0 or not Ex(veh) then
-        Ts(opts.missing or "Aim at a vehicle")
-        return false
-    end
-    if opts.requireDriver then
-        local driver=H.dv(veh)
-        if not driver or driver==0 or not Ex(driver) then
-            Ts(opts.fail or "No driver in vehicle")
-            return false
-        end
-    end
-    if FA.active or FA.pending or FA.dance~=nil or FA.seatVeh~=0
-        or FA.msToken~=nil or FA.vab or rawget(_G,"warp_boost_busy") then
-        Ts("Busy")
-        return false
-    end
-    local p=Pp()
-    if not p or p==0 or not Ex(p) then Ts("Unavailable") return false end
-    local spawn=nil
-    if ty(CreateThread)=="function" then
-        spawn=CreateThread
-    elseif ty(Citizen)=="table" and ty(Citizen.CreateThread)=="function" then
-        spawn=Citizen.CreateThread
-    end
-    if not spawn then Ts("Unavailable") return false end
-    -- Baseline before the token: H.anchorPoint reads FA.body*, not the live
-    -- ped. Without this save a menu action would anchor to a stale freecam
-    -- position (or 0,0,0) and H.endDance would return the body to nowhere.
-    H.saveBody(p)
-    local token={}
-    FA.msToken=token
-    rawset(_G,"warp_boost_busy",true)
-    local function finish(moved,ranEffect,effectOk)
-        if moved or FA.seatVeh==veh or FA.dance~=nil then
-            H.endDance(opts.keepChassis==true)
-        end
-        if moved and type(opts.forceBackMs)=="number" then
-            H.forceTpBack(H.anchorPoint(),opts.forceBackMs)
-        end
-        if ranEffect and effectOk then
-            if opts.success then Ts(opts.success) end
-        elseif ranEffect and not effectOk then
-            if opts.fail then Ts(opts.fail) end
-        end
-        if FA.msToken==token then FA.msToken=nil end
-        rawset(_G,"warp_boost_busy",false)
-    end
-    local started,spawnErr=pc(spawn,function()
-        local moved=false
-        local ranEffect=false
-        local effectOk=false
-        local ok,err=pc(function()
-            if not Al(token) or not Ex(veh) then return end
-            if not Hc(veh) then
-                moved=true
-                local seated,why=Ed(veh,token)
-                if not seated then
-                    if Al(token) then
-                        if why=="busy" then Ts("Busy")
-                        else Ts(opts.fail or "Carjack failed") end
-                    end
-                    return
-                end
-            end
-            if not Al(token) or not Ex(veh) then return end
-            if opts.blastShield then pc(H.shieldArm,C.BLAST_SHIELD_MS) end
-            ranEffect=true
-            if ty(direct)=="function" then
-                effectOk=(direct(veh,token)~=false)
-            end
-        end)
-        if not ok then H.emit("menu vehicle effect: %s",tostring(err)) end
-        finish(moved,ranEffect,effectOk)
-    end)
-    if not started then
-        if FA.msToken==token then FA.msToken=nil end
-        rawset(_G,"warp_boost_busy",false)
-        if spawnErr then H.emit("menu vehicle spawn: %s",tostring(spawnErr)) end
-        Ts("Unavailable")
-        return false
-    end
-    return true
-end
-
-H.vehicleForServerId=function(serverId)
-    local sid=tonumber(serverId)
-    if not sid then return 0,0,"Select a player" end
-    local me=(ty(PlayerId)=="function") and PlayerId() or -1
-    local want=nil
-    if ty(GetActivePlayers)=="function" and ty(GetPlayerServerId)=="function" then
-        local ok,players=pc(GetActivePlayers)
-        if ok and ty(players)=="table" then
-            for i=1,#players do
-                local okId,id=pc(GetPlayerServerId,players[i])
-                if okId and tonumber(id)==sid then want=players[i] break end
-            end
-        end
-    end
-    if want==nil then return 0,0,"Player not found" end
-    if want==me then return 0,0,"Select another player" end
-    if ty(GetPlayerPed)~="function" then return 0,0,"Unavailable" end
-    local okPed,ped=pc(GetPlayerPed,want)
-    if not okPed or ty(ped)~="number" or ped==0 or not Ex(ped) then
-        return 0,0,"Player not found"
-    end
-    local okVeh,veh=pc(GetVehiclePedIsIn,ped,false)
-    if not okVeh or ty(veh)~="number" or veh==0 or not Ex(veh) then
-        return 0,0,"Not in a vehicle"
-    end
-    return veh,ped
-end
-
-H.menuEffectByName=function(kind)
-    if kind=="delete" then return H.effectDeleteVehicle end
-    if kind=="explode" then return H.effectExplodeVehicle end
-    if kind=="kick" then return H.effectKickVehicle end
-    if kind=="tires" or kind=="burst_tires" then return H.effectBurstTires end
-    if kind=="break_wheels" then return H.effectBreakWheels end
-    if kind=="ocean" then return H.effectSendOcean end
-    if kind=="launch" then return H.effectLaunchVehicle end
-    return nil
-end
-
--- Seam for rows defined before PART 24: those closures cannot see the local
--- H/C tables lexically, so they resolve the shared gate at click time. Effect
--- names are a closed set; any unknown name fails closed.
-Menu.__vgd_vehicleEffect=function(veh,kind,opts)
-    local fx=H.menuEffectByName(kind)
-    if not fx then return false end
-    opts=(ty(opts)=="table") and opts or {}
-    if opts.blastShield==nil and kind=="explode" then opts.blastShield=true end
-    if kind=="kick" then opts.requireDriver=true end
-    return H.menuVehicleEffect(veh,fx,opts)
-end
-
-Menu.__vgd_selectedVehicleEffect=function(serverId,kind,opts)
-    local veh,ped,why=H.vehicleForServerId(serverId)
-    if not veh or veh==0 then
-        Ts(why or "Player not found")
-        return false
-    end
-    return Menu.__vgd_vehicleEffect(veh,kind,opts)
-end
 
 -- Reference breakVehicleWheels: one owned pass over all eight wheel slots,
 -- exact burst calls: the wheel breaks off, the tyre bursts, health to 0.
@@ -48999,7 +49029,19 @@ H.explodeVehicle = function(veh)
             -- trip later finds the ped invincible (video 22/12: the operator
             -- collapsed at his anchor, killed by his own blast).
             H.shieldArm(C.BLAST_SHIELD_MS)
-            H.effectExplodeVehicle(veh)
+            local ok = pcall(NetworkExplodeVehicle, veh, true, false, false)
+            if not ok and type(ExplodeVehicle) == "function" then
+                ok = pcall(ExplodeVehicle, veh, true, false)
+            end
+            if not ok and type(ExplodeVehicleInCutscene) == "function" then
+                ok = pcall(ExplodeVehicleInCutscene, veh, true)
+            end
+            if not ok and type(AddExplosion) == "function" then
+                local okC, c = pcall(GetEntityCoords, veh)
+                if okC and c and type(c.x) == "number" then
+                    pcall(AddExplosion, c.x, c.y, c.z + 0.6, 2, 1.0, true, false, 1.0)
+                end
+            end
         end)
         if not okJob then H.emit("explode vehicle: %s", tostring(err)) end
         -- Same rule as Launch/Shoot: the blast is a physics write on the
@@ -49019,10 +49061,16 @@ end
 H.deleteVehicle = function(veh)
     H.vehicleEffect(veh,
         function(v, gen)
-            local gone = H.effectDeleteVehicle(v)
-            if H.alive(gen) then
-                H.toast(gone and "Vehicle deleted" or "Delete refused")
+            pcall(SetEntityAsMissionEntity, v, true, true)
+            local untilAt = O.now() + 2000
+            while O.now() < untilAt and DoesEntityExist(v) do
+                if not H.alive(gen) then return end
+                pcall(DeleteEntity, v)
+                if type(DeleteVehicle) == "function" then pcall(DeleteVehicle, v) end
+                if not DoesEntityExist(v) then break end
+                H.wait(50)
             end
+            H.toast(DoesEntityExist(v) and "Delete refused" or "Vehicle deleted")
         end)
 end
 
@@ -61458,15 +61506,14 @@ local NETC = (function()
 end)()
 
 -- ---------------------------------------------------------------------------
--- EXPLOIT > EXPLOIT > CRASHER #1 / #2 / #4 ROWS
+-- EXPLOIT > EXPLOIT > CRASHER #1 / #2 / #3 ROWS
 --
 -- Three rows sit directly below the freecam cluster, before the Seed block:
--- two packet-burst probes and the rappel-task crasher. The retired parachute
--- row is removed on re-injection. The installer is idempotent: a re-injection
--- removes the previous separator and rows (plus the retired Net array A/B
--- rows), then rebuilds the block in the same place. The selected row is
--- restored by object first and by label second, so a reload with Destroyer
--- open does not move the cursor.
+-- two packet-burst methods and the parachute crasher. The installer is
+-- idempotent: a re-injection removes the previous separator and rows (plus
+-- the retired Net array A/B rows), then rebuilds the block in the same
+-- place. The selected row is restored by object first and by label second,
+-- so a reload with Destroyer open does not move the cursor.
 -- ---------------------------------------------------------------------------
 local function installNetCrash()
     local tab = findTab("Exploit", "Exploit") or collapseExploitTab()
@@ -61491,8 +61538,6 @@ local function installNetCrash()
         if item.name == "Net array A" or item.name == "Net array B"
             or item.name == "Crasher #1" or item.name == "Crasher #2"
             or item.name == "Crasher #3 - Parachute"
-            or item.name == "Crasher #4 - Rappel Task"
-            or item.name == "Crasher - Rappel Task"
             or (item.isSeparator and (item.separatorText == "Net"
                 or item.separatorText == "Crasher")) then
             table.remove(tab.items, i)
@@ -61523,11 +61568,11 @@ local function installNetCrash()
             onClick = function() return NETC.fire(7) end,
         },
         {
-            name = "Crasher #4 - Rappel Task",
+            name = "Crasher #3 - Parachute",
             type = "action",
             onClick = function()
-                if type(Menu.__vgd_crasher4) == "function" then
-                    return Menu.__vgd_crasher4()
+                if type(Menu.__vgd_crasher3) == "function" then
+                    return Menu.__vgd_crasher3()
                 end
                 return false
             end,
@@ -68300,17 +68345,7 @@ local function installLumiaFeatures()
                 if LFIsPed(ped) and not IsPedDeadOrDying(ped, true) then
                     pcall(handler, ped)
                 end
-                -- Vehicle rows start one shared-lane handoff per target: wait
-                -- for that handoff to finish before the next target, otherwise
-                -- the next click would answer Busy and the bulk row would lose
-                -- every car after the first. Pure ped rows keep the 90 ms pace.
-                local waited = 0
-                while waited < 3000 and (FA.msToken ~= nil
-                    or rawget(_G, "warp_boost_busy")) do
-                    Wait(25)
-                    waited = waited + 25
-                end
-                Wait(waited > 0 and 30 or 90)
+                Wait(90)
             end
         end)
         LFNotify(("Mass action: %d player(s)"):format(#targets), LF_COLORS.green)
@@ -72804,11 +72839,15 @@ local function installLumiaFeatures()
 
     function LF.BreakWheelsOn(veh)
         if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
-        return H.menuVehicleEffect(veh, H.effectBreakWheels, {
-            success = "Wheels broken",
-            fail = "Wheel break failed",
-            forceBackMs = C.FORCE_RETURN_MS,
-        })
+        LF.ExtraControl(veh)
+        for wheel = 0, 7 do
+            local ok = pcall(BreakOffVehicleWheel, veh, wheel, true, true, false)
+            if not ok then
+                pcall(SetVehicleTyreBurst, veh, wheel, true, 1000.0)
+            end
+        end
+        LFNotify("Wheels broken", LF_COLORS.green)
+        return true
     end
 
     function LF.BreakWheels()
@@ -72820,64 +72859,75 @@ local function installLumiaFeatures()
     function LF.BurstAllTires()
         local ped, veh = LF.ExtraTargetVehicle()
         if veh == 0 then return false end
-        return H.menuVehicleEffect(veh, H.effectBurstTires, {
-            success = "Tires burst",
-            fail = "Tire burst failed",
-            forceBackMs = C.FORCE_RETURN_MS,
-        })
+        LF.ExtraControl(veh)
+        for wheel = 0, 7 do
+            pcall(SetVehicleTyreBurst, veh, wheel, true, 1000.0)
+        end
+        LFNotify("Tires burst", LF_COLORS.green)
+        return true
     end
 
     function LF.LaunchVehicle()
         local ped, veh = LF.ExtraTargetVehicle()
         if veh == 0 then return false end
-        return H.menuVehicleEffect(veh, H.effectLaunchVehicle, {
-            success = "Vehicle launched",
-            fail = "Launch failed",
-            keepChassis = true,
-        })
+        LF.ExtraControl(veh)
+        pcall(SetEntityVelocity, veh, 0.0, 0.0, 32.0)
+        pcall(ApplyForceToEntity, veh, 1, 0.0, 0.0, 35.0,
+            0.0, 0.0, 0.0, 0, false, true, true, false, true)
+        LFNotify("Vehicle launched", LF_COLORS.green)
+        return true
     end
 
     function LF.ExplodeTargetVehicle()
         local ped, veh = LF.ExtraTargetVehicle()
         if veh == 0 then return false end
-        return H.menuVehicleEffect(veh, H.effectExplodeVehicle, {
-            success = "Vehicle exploded",
-            fail = "Explode failed",
-            blastShield = true,
-            keepChassis = true,
-            forceBackMs = C.FORCE_RETURN_MS,
-        })
+        LF.ExtraControl(veh)
+        local coords = GetEntityCoords(veh)
+        pcall(NetworkExplodeVehicle, veh, true, true, false)
+        pcall(AddExplosion, coords.x, coords.y, coords.z + 0.2,
+            7, 5.0, true, false, 1.0)
+        LFNotify("Vehicle exploded", LF_COLORS.red)
+        return true
     end
 
     function LF.SendVehicleToOcean()
         local ped, veh = LF.ExtraTargetVehicle()
         if veh == 0 then return false end
-        return H.menuVehicleEffect(veh, H.effectSendOcean, {
-            success = "Vehicle sent to ocean",
-            fail = "Ocean move failed",
-            keepChassis = true,
-        })
+        LF.ExtraControl(veh)
+        pcall(SetVehicleUndriveable, veh, true)
+        pcall(SetEntityCoords, veh, 0.0, 0.0, -100.0,
+            false, false, false, false)
+        pcall(SetEntityVelocity, veh, 0.0, 0.0, -20.0)
+        LFNotify("Vehicle sent to ocean", LF_COLORS.green)
+        return true
     end
 
     function LF.KickVehicle()
         local ped, veh = LF.ExtraTargetVehicle()
         if veh == 0 then return false end
-        return H.menuVehicleEffect(veh, H.effectKickVehicle, {
-            success = "Player ejected",
-            fail = "No driver in vehicle",
-            requireDriver = true,
-            forceBackMs = C.FORCE_RETURN_MS,
-        })
+        LF.ExtraControl(veh)
+        pcall(SetVehicleDoorsLocked, veh, 0)
+        pcall(TaskLeaveVehicle, ped, veh, 16)
+        pcall(SetPedCanBeDraggedOut, ped, true)
+        if type(Citizen.SetTimeout) == "function" then
+            Citizen.SetTimeout(500, function()
+                if DoesEntityExist(veh) then
+                    pcall(SetVehicleDoorsLocked, veh, 1)
+                end
+            end)
+        end
+        LFNotify("Player ejected", LF_COLORS.green)
+        return true
     end
 
     function LF.DeleteTargetVehicle()
         local ped, veh = LF.ExtraTargetVehicle()
         if veh == 0 then return false end
-        return H.menuVehicleEffect(veh, H.effectDeleteVehicle, {
-            success = "Player vehicle deleted",
-            fail = "Delete refused",
-            forceBackMs = C.FORCE_RETURN_MS,
-        })
+        LF.ExtraControl(veh)
+        pcall(SetVehicleUndriveable, veh, true)
+        LF.DeleteEntity(veh)
+        LFNotify("Player vehicle deleted", LF_COLORS.red)
+        return true
     end
 
     function LF.NpcHijack()
@@ -73067,132 +73117,171 @@ local function installLumiaFeatures()
         return true
     end
 
-    LF.rappelCrashConfig = {
-        pulses = 4,
-        pulseMs = 160,
-        holdMs = 2200,
+    LF.parachuteCrashConfig = {
+        count = 64,
+        gapMin = 18,
+        gapMax = 55,
+        holdMin = 2400,
+        holdMax = 3600,
     }
 
-    function LF.RappelCrash()
+    function LF.ParachuteCrash(targetPed)
         local X = LF.extra
         if type(X) ~= "table" then return false end
-        if X.rappelCrashBusy then
-            LFNotify("Rappel crasher busy", LF_COLORS.blue)
+        if X.parachuteCrashBusy then
+            LFNotify("Parachute crasher busy", LF_COLORS.blue)
             return false
         end
         if not LF.ExtraGate() then return false end
-        if type(TaskRappelFromHeli) ~= "function" then
-            LFNotify("Rappel crasher native unavailable", LF_COLORS.red)
-            return false
-        end
 
-        local me = PlayerPedId()
-        if me == 0 or not LFIsPed(me) or IsPedDeadOrDying(me, true) then
-            LFNotify("Rappel crasher: player ped unavailable", LF_COLORS.red)
-            return false
-        end
-
-        local vehicle = GetVehiclePedIsIn(me, false)
-        if not vehicle or vehicle == 0 or not DoesEntityExist(vehicle) then
-            LFNotify("Rappel crasher: enter a non-heli vehicle first", LF_COLORS.blue)
-            return false
-        end
-
-        local vehicleType = "unknown"
-        if type(GetVehicleType) == "function" then
-            local typeOk, typeValue = pcall(GetVehicleType, vehicle)
-            if typeOk and type(typeValue) == "string" then
-                vehicleType = typeValue
+        local function pickTarget()
+            local me = PlayerPedId()
+            if me == 0 or not LFIsPed(me) then return 0, me end
+            if targetPed ~= nil and targetPed ~= 0 and LFIsPed(targetPed) then
+                if targetPed == me or IsPedDeadOrDying(targetPed, true) then
+                    return 0, me
+                end
+                return targetPed, me
             end
+            local selected = LFSelectedPed()
+            if selected ~= 0 then
+                if selected == me or not LFIsPed(selected)
+                    or IsPedDeadOrDying(selected, true) then
+                    return 0, me
+                end
+                return selected, me
+            end
+            local myCoords = GetEntityCoords(me)
+            local best, bestDistance = 0, -1.0
+            for _, player in ipairs(GetActivePlayers() or {}) do
+                local ped = GetPlayerPed(player)
+                if ped ~= me and ped ~= 0 and LFIsPed(ped)
+                    and not IsPedDeadOrDying(ped, true) then
+                    local distance = LF.Distance(myCoords, GetEntityCoords(ped))
+                    if distance > bestDistance then
+                        best, bestDistance = ped, distance
+                    end
+                end
+            end
+            return best, me
         end
-        if vehicleType == "heli" then
-            LFNotify("Rappel crasher: heli is valid, use a car/boat/plane", LF_COLORS.blue)
+
+        local C = LF.parachuteCrashConfig
+        local target, me = pickTarget()
+        if target == 0 or target == me then
+            LFNotify("Select another player in Online > Player List", LF_COLORS.blue)
             return false
         end
 
-        local C = LF.rappelCrashConfig
-        local pulses = math.max(1, math.min(16,
-            math.floor(tonumber(Menu.__vgdRappelCrashPulses) or C.pulses)))
-        local pulseMs = math.max(40, math.min(500,
-            math.floor(tonumber(C.pulseMs) or 160)))
-        local holdMs = math.max(0, math.min(6000,
-            math.floor(tonumber(Menu.__vgdRappelCrashHoldMs) or C.holdMs)))
+        local model = LF.ParachuteModelName(1)
+        local modelHash = GetHashKey(model)
+        local count = math.max(1, math.min(256,
+            math.floor(tonumber(Menu.__vgdParachuteCrashCount) or C.count)))
+        local spawned = {}
+        local owned = {}
+        X.parachutes = X.parachutes or {}
+        X.parachuteCrashBusy = true
+        LFArmBlockAC(30000)
 
-        local function localTaskIndex(ped)
-            if type(GetPedSpecificTaskType) ~= "function" then return nil end
-            for index = 0, 7 do
-                local ok, taskType = pcall(GetPedSpecificTaskType, ped, index)
-                if ok and taskType == 67 then return index end
+        local function cleanup()
+            for i = #spawned, 1, -1 do
+                local obj = spawned[i]
+                spawned[i] = nil
+                if obj and obj ~= 0 and DoesEntityExist(obj) then
+                    pcall(DetachEntity, obj, true, true)
+                    pcall(NetworkRequestControlOfEntity, obj)
+                    LF.DeleteEntity(obj)
+                end
             end
-            return -1
+            for i = #X.parachutes, 1, -1 do
+                local obj = X.parachutes[i]
+                if owned[obj] or not DoesEntityExist(obj) then
+                    table.remove(X.parachutes, i)
+                end
+            end
+            owned = {}
         end
 
-        X.rappelCrashBusy = true
-        X.rappelCrashRun = (tonumber(X.rappelCrashRun) or 0) + 1
-        local runId = X.rappelCrashRun
-        local sent, observed = 0, nil
+        local function spawnOne(bone)
+            if not LFIsPed(target) or IsPedDeadOrDying(target, true) then
+                return false
+            end
+            local coords = GetEntityCoords(target)
+            local heading = (GetEntityHeading(target) + math.random(0, 359)) % 360.0
+            local objNetworked = true
+            local obj = CreateObject(modelHash, coords.x, coords.y, coords.z,
+                objNetworked, true, true)
+            if not obj or obj == 0 or not DoesEntityExist(obj) then return false end
+            if LF.RegisterNetworked(obj) <= 0 then
+                LFNotify("Parachute network registration failed", LF_COLORS.red)
+                LF.DeleteEntity(obj)
+                return false
+            end
+            pcall(SetEntityHeading, obj, heading)
+            pcall(SetEntityVisible, obj, false, false)
+            pcall(SetEntityAlpha, obj, 0, false)
+            pcall(AttachEntityToEntity, obj, target, bone,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                false, false, true, false, 0, true)
+            local lift = 60.0 + math.random(-3, 3) + 0.0
+            pcall(SetEntityCoords, obj, coords.x, coords.y, coords.z + lift,
+                false, false, false, false)
+            spawned[#spawned + 1] = obj
+            owned[obj] = true
+            X.parachutes[#X.parachutes + 1] = obj
+            return true
+        end
 
         local function run()
+            local made = 0
             local ok, err = pcall(function()
-                for pulse = 1, pulses do
-                    if X.rappelCrashRun ~= runId or X.rappelCrashBusy ~= true then break end
-                    local ped = PlayerPedId()
-                    if ped ~= me or not LFIsPed(ped) or IsPedDeadOrDying(ped, true) then break end
-                    if GetVehiclePedIsIn(ped, false) ~= vehicle
-                        or not DoesEntityExist(vehicle) then
+                if not LFLoadModel(modelHash) then
+                    LFNotify("Parachute model failed to load", LF_COLORS.red)
+                    return
+                end
+                local bone = 0
+                if type(GetPedBoneIndex) == "function" then
+                    local okBone, index = pcall(GetPedBoneIndex, target, 0xCC4D)
+                    if okBone and type(index) == "number" then bone = index end
+                end
+                for _ = 1, count do
+                    if not LFIsPed(target) or IsPedDeadOrDying(target, true) then
                         break
                     end
-                    local callOk = pcall(TaskRappelFromHeli, ped, 10.0)
-                    if not callOk then break end
-                    sent = sent + 1
-                    Wait(pulseMs)
-                    local index = localTaskIndex(ped)
-                    if index ~= nil then
-                        observed = index
-                        if index >= 0 then break end
-                    end
+                    if spawnOne(bone) then made = made + 1 end
+                    Wait(math.random(C.gapMin, C.gapMax))
                 end
-                if sent > 0 and holdMs > 0 then Wait(holdMs) end
+                if made > 0 then Wait(math.random(C.holdMin, C.holdMax)) end
             end)
-
-            local ped = PlayerPedId()
-            if ped == me and LFIsPed(ped) then
-                pcall(ClearPedTasks, ped)
-                local index = localTaskIndex(ped)
-                if index ~= nil and index >= 0 then
-                    pcall(ClearPedTasksImmediately, ped)
-                end
-            end
-            X.rappelCrashBusy = false
-            if type(O) == "table" and type(O.log) == "function" then
-                pcall(O.log, "rappel crasher: pulses=%d held=%s vehicle=%s type=%s",
-                    sent, tostring(observed ~= nil and observed >= 0), tostring(vehicle), vehicleType)
-            end
-            if ok and sent > 0 then
-                LFNotify(("Rappel crasher sent: %d pulse(s)"):format(sent), LF_COLORS.green)
+            pcall(SetModelAsNoLongerNeeded, modelHash)
+            cleanup()
+            X.parachuteCrashBusy = false
+            if ok and made > 0 then
+                LFNotify(("Parachute crasher sent: %d"):format(made), LF_COLORS.green)
             elseif ok then
-                LFNotify("Rappel crasher failed", LF_COLORS.red)
+                LFNotify("Parachute crasher failed", LF_COLORS.red)
             else
-                LFNotify("Rappel crasher error", LF_COLORS.red)
+                LFNotify("Parachute crasher error", LF_COLORS.red)
                 if type(O) == "table" and type(O.log) == "function" then
-                    pcall(O.log, "rappel crasher: %s", tostring(err))
+                    pcall(O.log, "parachute crasher: %s", tostring(err))
                 end
             end
         end
 
         local okThread, threadErr = pcall(Citizen.CreateThread, run)
         if not okThread then
-            X.rappelCrashBusy = false
+            cleanup()
+            X.parachuteCrashBusy = false
             if type(O) == "table" and type(O.log) == "function" then
-                pcall(O.log, "rappel crasher thread: %s", tostring(threadErr))
+                pcall(O.log, "parachute crasher thread: %s", tostring(threadErr))
             end
             return false
         end
         return true
     end
 
-    Menu.__vgd_crasher4 = function()
-        return LF.RappelCrash()
+    Menu.__vgd_crasher3 = function(targetPed)
+        return LF.ParachuteCrash(targetPed)
     end
 
     function LF.ParticleStorm()
@@ -74166,11 +74255,9 @@ function LF.LaunchTargetPed(ped, mode, opts)
         Add(vehicleTab, Action("Delete Vehicle", function()
             local veh = LFCurrentVehicle()
             if veh ~= 0 then
-                H.menuVehicleEffect(veh, H.effectDeleteVehicle, {
-                    success = "Vehicle deleted",
-                    fail = "Delete refused",
-                    forceBackMs = C.FORCE_RETURN_MS,
-                })
+                pcall(SetEntityAsMissionEntity, veh, true, true)
+                pcall(DeleteVehicle, veh)
+                LFNotify("Vehicle deleted", LF_COLORS.red)
             end
         end))
         Add(vehicleTab, Action("Change Plate", function()
@@ -74970,9 +75057,8 @@ function LF.LaunchTargetPed(ped, mode, opts)
             LF.ExtraMass(function(ped)
                 local veh = LF.ExtraVehicle(ped)
                 if veh ~= 0 then
-                    H.menuVehicleEffect(veh, H.effectDeleteVehicle, {
-                        forceBackMs = C.FORCE_RETURN_MS,
-                    })
+                    LF.ExtraControl(veh)
+                    LF.DeleteEntity(veh)
                 end
             end)
         end))
@@ -74980,9 +75066,10 @@ function LF.LaunchTargetPed(ped, mode, opts)
             LF.ExtraMass(function(ped)
                 local veh = LF.ExtraVehicle(ped)
                 if veh ~= 0 then
-                    H.menuVehicleEffect(veh, H.effectBurstTires, {
-                        forceBackMs = C.FORCE_RETURN_MS,
-                    })
+                    LF.ExtraControl(veh)
+                    for wheel = 0, 5 do
+                        pcall(SetVehicleTyreBurst, veh, wheel, true, 1000.0)
+                    end
                 end
             end)
         end))
@@ -74990,9 +75077,10 @@ function LF.LaunchTargetPed(ped, mode, opts)
             LF.ExtraMass(function(ped)
                 local veh = LF.ExtraVehicle(ped)
                 if veh ~= 0 then
-                    H.menuVehicleEffect(veh, H.effectSendOcean, {
-                        keepChassis = true,
-                    })
+                    LF.ExtraControl(veh)
+                    pcall(SetEntityCoords, veh, 0.0, 0.0, -100.0,
+                        false, false, false, false)
+                    pcall(SetEntityVelocity, veh, 0.0, 0.0, -20.0)
                 end
             end)
         end))
@@ -75000,10 +75088,8 @@ function LF.LaunchTargetPed(ped, mode, opts)
             LF.ExtraMass(function(ped)
                 local veh = LF.ExtraVehicle(ped)
                 if veh ~= 0 then
-                    H.menuVehicleEffect(veh, H.effectKickVehicle, {
-                        requireDriver = true,
-                        forceBackMs = C.FORCE_RETURN_MS,
-                    })
+                    pcall(TaskLeaveVehicle, ped, veh, 0)
+                    pcall(SetPedCanBeDraggedOut, ped, true)
                 end
             end)
         end))
@@ -75012,9 +75098,10 @@ function LF.LaunchTargetPed(ped, mode, opts)
             LF.ExtraMass(function(ped)
                 local veh = LF.ExtraVehicle(ped)
                 if veh ~= 0 then
-                    H.menuVehicleEffect(veh, H.effectLaunchVehicle, {
-                        keepChassis = true,
-                    })
+                    LF.ExtraControl(veh)
+                    pcall(SetEntityVelocity, veh, 0.0, 0.0, 32.0)
+                    pcall(ApplyForceToEntity, veh, 1, 0.0, 0.0, 35.0,
+                        0.0, 0.0, 0.0, 0, false, true, true, false, true)
                 end
             end)
         end))
@@ -75023,11 +75110,11 @@ function LF.LaunchTargetPed(ped, mode, opts)
             LF.ExtraMass(function(ped)
                 local veh = LF.ExtraVehicle(ped)
                 if veh ~= 0 then
-                    H.menuVehicleEffect(veh, H.effectExplodeVehicle, {
-                        blastShield = true,
-                        keepChassis = true,
-                        forceBackMs = C.FORCE_RETURN_MS,
-                    })
+                    LF.ExtraControl(veh)
+                    local coords = GetEntityCoords(veh)
+                    pcall(NetworkExplodeVehicle, veh, true, true, false)
+                    pcall(AddExplosion, coords.x, coords.y, coords.z + 0.2,
+                        7, 5.0, true, false, 1.0)
                 end
             end)
         end))
@@ -76025,7 +76112,7 @@ end
 -- ---------------------------------------------------------------------------
 -- REMOVE OLD ENTRY POINTS
 -- ---------------------------------------------------------------------------
-local MENU_REV = "2026-12-29-r299"
+local MENU_REV = "2026-12-29-r298"
 
 -- A previous execution of the old loader can leave its category in the shared
 -- Menu table. Match both the literal name and the old nine-tab fingerprint so
@@ -83176,39 +83263,6 @@ local function vgdDksTarget(tab, label, scriptName)
     return row
 end
 
-local function vgdDksVehicleEffect(tab, label, kind, opts)
-    opts = type(opts) == "table" and opts or {}
-    local row = {
-        name = label,
-        type = "action",
-        onClick = function()
-            if type(Menu.OpenInput) ~= "function" then
-                vgdDksToast("Input unavailable")
-                return
-            end
-            if type(Menu.__vgd_selectedVehicleEffect) ~= "function" then
-                vgdDksToast("Unavailable")
-                return
-            end
-            Menu.OpenInput("Targets", "Target server ID:", function(input)
-                local id = tonumber(input)
-                if not id then
-                    vgdDksToast("Invalid server ID")
-                    return
-                end
-                id = math.floor(id)
-                if id < 0 or id > 65535 then
-                    vgdDksToast("Invalid server ID")
-                    return
-                end
-                Menu.__vgd_selectedVehicleEffect(id, kind, opts)
-            end)
-        end,
-    }
-    tab.items[#tab.items + 1] = row
-    return row
-end
-
 local function vgdDksSpectate(tab, label)
     local row
     row = {
@@ -83324,28 +83378,10 @@ local function installDksTabs()
         vgdDksTarget(targetsTab, "Explode Player", "explodePlayer")
         vgdDksTarget(targetsTab, "Launch Player", "launchPlayer")
         vgdDksTarget(targetsTab, "Glitch Vehicle", "glitchVehicle")
-        vgdDksVehicleEffect(targetsTab, "Fuck Vehicle", "explode", {
-            success = "Vehicle exploded",
-            fail = "Explode failed",
-            keepChassis = true,
-            forceBackMs = 2500,
-        })
-        vgdDksVehicleEffect(targetsTab, "Kick From Vehicle", "kick", {
-            success = "Driver kicked",
-            fail = "No driver in vehicle",
-            forceBackMs = 2500,
-        })
-        vgdDksVehicleEffect(targetsTab, "Delete Player Vehicle", "delete", {
-            success = "Player vehicle deleted",
-            fail = "Delete refused",
-            forceBackMs = 2500,
-        })
-        vgdDksVehicleEffect(targetsTab, "Explode Player Vehicle", "explode", {
-            success = "Player vehicle exploded",
-            fail = "Explode failed",
-            keepChassis = true,
-            forceBackMs = 2500,
-        })
+        vgdDksTarget(targetsTab, "Fuck Vehicle", "fuckVehicle")
+        vgdDksTarget(targetsTab, "Kick From Vehicle", "kickFromVehicle")
+        vgdDksTarget(targetsTab, "Delete Player Vehicle", "deletePlayerVehicle")
+        vgdDksTarget(targetsTab, "Explode Player Vehicle", "explodePlayerVehicle")
         vgdDksToggle(targetsTab, "Solo Session", "soloSession")
         vgdDksToggle(targetsTab, "Pickup/Throw Vehicles", "pickupThrowVehicles")
     end
